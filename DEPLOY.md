@@ -32,7 +32,6 @@ Settings > Secrets and variables > Actions > Repository secrets. They start as `
 | `DB_PASSWORD` | yes | Postgres password. Set it before the first deploy: the database keeps the first one |
 | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` | | SMTP fallback; email can also be set on the Settings page |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `PUBLIC_DEVELOPMENT_URL` | | Cloudflare R2 file storage. Without them, files stay on the server (volume `media`) |
-| `ORBITCHAT_API_URL`, `ORBITCHAT_EMAIL`, `ORBITCHAT_PASSWORD` | | OrbitChat |
 | `PUBLIC_COURSE_API_URL` | | Website course list |
 | `LEAD_INTAKE_TOKEN` | | Token the website sends to add leads |
 | `GUNICORN_WORKERS` | | API worker processes. Default `3` |

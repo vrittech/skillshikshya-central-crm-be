@@ -35,7 +35,7 @@ from apps.lead.models import (
     LeadCourseInterest, LeadSource, Notification, Payment, PaymentPlan, Placement,
     ReminderLog, TeamsAccount, TeamsLicence,
 )
-from apps.orbitchat.models import SyncState
+from apps.orbitchat.models import OrbitChatSettings
 from apps.student.models import BranchMove, Student
 
 WEBSITE = 'Website'
@@ -121,9 +121,8 @@ class Command(BaseCommand):
         counts = [(label, qs.count()) for label, qs in steps]
         for label, count in counts:
             self.stdout.write(f'  {count:>7}  {label}')
-        sync = SyncState.objects.filter(is_enabled=True).values_list('key', flat=True)
-        if sync:
-            self.stdout.write(f'\nNote: automatic sync is on for {", ".join(sync)}; it may bring in new leads.')
+        if OrbitChatSettings.objects.filter(is_enabled=True).exists():
+            self.stdout.write('\nNote: Orbit chat leads are on; new chat contacts may bring in new leads.')
 
         if not confirm:
             self.stdout.write(self.style.WARNING('\nNothing was removed. Run again with --confirm to remove it.'))

@@ -1,9 +1,11 @@
 from django.contrib import admin
 
-from apps.orbitchat.models import SyncState
+from apps.orbitchat.models import OrbitChatContact
 
 
-@admin.register(SyncState)
-class SyncStateAdmin(admin.ModelAdmin):
-    list_display = ('key', 'is_enabled', 'last_sync_at', 'updated_at')
-    readonly_fields = ('key', 'last_sync_at', 'updated_at')
+@admin.register(OrbitChatContact)
+class OrbitChatContactAdmin(admin.ModelAdmin):
+    list_display = ('orbit_id', 'lead', 'made_lead', 'created_at')
+    list_filter = ('made_lead',)
+    search_fields = ('orbit_id', 'lead__full_name', 'lead__phone')
+    readonly_fields = ('orbit_id', 'lead', 'made_lead', 'created_at')

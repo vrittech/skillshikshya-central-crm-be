@@ -35,13 +35,17 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.lead.tasks.send_payment_reminders_task',
         'schedule': crontab(hour=3, minute=15),
     },
-    # OrbitChat lead sync — runs hourly on NPT hour boundaries.
-    # minute=15 UTC == minute 0 Nepal time (UTC+5:45).
-    # Enable/disable via Django Admin -> Orbitchat -> Sync states -> is_enabled
-    # (no restart needed; automatic runs no-op while disabled).
-    'poll-orbitchat-leads-hourly': {
+    # Orbit chat: new contacts with a phone number become leads. Off until
+    # turned on in Settings › Orbit chat. Every 5 minutes over the last 2 days,
+    # and nightly at UTC 20:45 == NPT 02:30 over the last 30 days.
+    'poll-orbitchat-leads': {
         'task': 'apps.orbitchat.tasks.poll_orbitchat_leads_task',
-        'schedule': crontab(minute=15),  # UTC 07:15 == NPT 13:00
+        'schedule': 300,
+    },
+    'recheck-orbitchat-leads-nightly': {
+        'task': 'apps.orbitchat.tasks.poll_orbitchat_leads_task',
+        'schedule': crontab(hour=20, minute=45),
+        'kwargs': {'days': 30},
     },
     # Voice note recordings that no voice note points to: nightly at
     # UTC 20:15 == NPT 02:00, when nobody is recording. See apps/lead/voice_sweep.py.
@@ -233,11 +237,10 @@ AUTH_USER_MODEL = 'account.User'
 
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5173')
 
-# OrbitChat Integration
+# Orbit chat API. The account is saved on Settings › Orbit chat; this only
+# changes the address (for a local copy of Orbit chat, say).
 
-ORBITCHAT_API_URL = os.environ.get('ORBITCHAT_API_URL', 'https://base.orbitchat.ai')
-ORBITCHAT_EMAIL = os.environ.get('ORBITCHAT_EMAIL', '')
-ORBITCHAT_PASSWORD = os.environ.get('ORBITCHAT_PASSWORD', '')
+ORBITCHAT_API_URL = os.environ.get('ORBITCHAT_API_URL') or 'https://workspace.orbitchat.ai'
 
 # Public Skill Shikshya course catalog
 PUBLIC_COURSE_API_URL = os.environ.get('PUBLIC_COURSE_API_URL', 'https://base.skillshikshya.com/api/course/')

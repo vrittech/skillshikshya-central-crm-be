@@ -40,7 +40,8 @@ def token_ok(request):
     return hmac.compare_digest(given.encode(), expected.encode())
 
 
-def _branch():
+def website_branch():
+    """The branch new website leads go to (LEAD_INTAKE_BRANCH_CODE)."""
     code = settings.LEAD_INTAKE_BRANCH_CODE
     return Branch.objects.filter(code__iexact=code, is_active=True).first() if code else None
 
@@ -143,7 +144,7 @@ def lead_intake(request):
         email=email,
         address=address,
         source=source,
-        branch=_branch(),
+        branch=website_branch(),
         heard_from=heard_from,
         custom_data=custom_data,
         notes=data.get('notes', ''),

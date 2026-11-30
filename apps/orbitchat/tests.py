@@ -2,42 +2,335 @@ from datetime import timedelta
 from io import StringIO
 from unittest import mock
 
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase, override_settings
-from rest_framework.test import APITestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
+from apps.account.models import User
+from apps.branch.models import Branch
 from apps.course.models import Course
-from apps.lead.intake import lead_intake  # noqa: F401  (import sanity)
 from apps.lead.models import Lead, LeadCourseInterest
-from apps.orbitchat.models import SyncState
-from apps.orbitchat.services import create_lead_from_orbitchat_contact
-from apps.orbitchat.tasks import poll_orbitchat_leads_task
+from apps.orbitchat.client import PAGE_SIZE, orbitchat_config, page_of
+from apps.orbitchat.contacts import read_contact
+from apps.orbitchat.models import OrbitChatContact, OrbitChatSettings
+from apps.orbitchat.services import (
+    CREATED, LOCK_KEY, MATCHED, NO_PHONE, SEEN, handle_contact, run_sync,
+)
+
+LOCMEM = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 
 
-class OrbitchatPrimaryCourseTests(TestCase):
-    def setUp(self):
-        self.course = Course.objects.create(
-            name='Data Science and Machine Learning Diploma Course',
+class FakeResponse:
+    def __init__(self, status_code=200, data=None):
+        self.status_code = status_code
+        self._data = data
+
+    def json(self):
+        if self._data is None:
+            raise ValueError('no json')
+        return self._data
+
+
+def contact(n, phone='9800000001', **extra):
+    return {'id': f'c-{n}', 'name': f'Person {n}', 'phone': phone, 'channel_type': 'instagram', **extra}
+
+
+class FakeOrbitChat:
+    """Stands in for requests.request: a login, then pages of contacts."""
+
+    def __init__(self, contacts=(), total=None, login_status=200, contacts_status=None):
+        self.contacts = list(contacts)
+        self.total = total
+        self.login_status = login_status
+        self.contacts_status = list(contacts_status or [])
+        self.calls = []
+
+    def __call__(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        if url.endswith('/api/auth/user/login'):
+            if self.login_status != 200:
+                return FakeResponse(self.login_status, {'detail': 'Invalid credentials'})
+            return FakeResponse(200, {'status': 'success', 'tokens': {'access_token': f'tok{len(self.calls)}'}})
+        if self.contacts_status:
+            code = self.contacts_status.pop(0)
+            if code != 200:
+                return FakeResponse(code, {'detail': 'Token expired'})
+        params = kwargs['params']
+        page = self.contacts[params['skip']:params['skip'] + params['limit']]
+        total = len(self.contacts) if self.total is None else self.total
+        return FakeResponse(200, {'status': 'success', 'data': {'contacts': page, 'total': total}})
+
+    def contact_calls(self):
+        return [c for c in self.calls if c[1].endswith('/api/contacts')]
+
+    def logins(self):
+        return [c for c in self.calls if c[1].endswith('/api/auth/user/login')]
+
+
+class ReadContactTests(TestCase):
+    def test_reads_the_basic_fields(self):
+        c = read_contact({
+            'id': 'abc', 'name': ' Sita ', 'phone': '+977 980-000-0001', 'email': 's@x.com',
+            'address': 'Lalitpur', 'channel_type': 'WhatsApp',
+        })
+        self.assertEqual(
+            (c.orbit_id, c.name, c.phone, c.email, c.address, c.channel),
+            ('abc', 'Sita', '+977 980-000-0001', 's@x.com', 'Lalitpur', 'whatsapp'),
         )
 
-    def test_contact_sets_interest_and_primary_course(self):
-        contact = {
-            'id': '52be7ae7-fcf7-4578-b61c-6079b0e155a1',
-            'name': 'Rajan Khatri',
-            'phone': None,
-            'email': '',
-            'channel_type': 'facebook',
-            'notes': 'Data Science and Machine Learning Diploma Course',
-        }
-        lead = create_lead_from_orbitchat_contact(contact)
+    def test_course_comes_from_a_course_answer(self):
+        self.assertEqual(read_contact({'leads_fields': {'course_interest': 'Python'}}).course, 'Python')
+        self.assertEqual(
+            read_contact({'leads_fields': {'f1': {'label': 'Course', 'value': ['Flutter']}}}).course, 'Flutter',
+        )
+        self.assertEqual(read_contact({'leads_fields': [{'key': 'course', 'value': 'UI/UX'}]}).course, 'UI/UX')
+        self.assertEqual(read_contact({'notes': 'Data Science'}).course, 'Data Science')
 
-        self.assertIsNotNone(lead)
-        self.assertEqual(lead.primary_course_id, self.course.id)
+    def test_phone_from_an_answer_and_short_numbers_ignored(self):
+        self.assertEqual(read_contact({'leads_fields': {'phone_number': '9811111111'}}).phone, '9811111111')
+        self.assertEqual(read_contact({'phone': '12345'}).phone, '')
+        self.assertEqual(read_contact({'phone': None}).phone, '')
 
-        interest = LeadCourseInterest.objects.get(lead=lead)
-        self.assertTrue(interest.is_primary)
-        self.assertEqual(interest.course_id, self.course.id)
+    def test_long_phone_is_cut_to_fit(self):
+        phone = read_contact({'phone': '+977 (980) 000 0001 ext. 22'}).phone
+        self.assertLessEqual(len(phone), 20)
+        self.assertTrue(phone.startswith('+977980'))
+
+
+class PageOfTests(TestCase):
+    def test_shapes(self):
+        self.assertEqual(page_of({'data': {'contacts': [{'id': 1}], 'total': 9}}), ([{'id': 1}], 9))
+        self.assertEqual(page_of({'items': [{'id': 1}, 'x'], 'total': 2}), ([{'id': 1}], 2))
+        self.assertEqual(page_of([{'id': 1}]), ([{'id': 1}], None))
+        self.assertEqual(page_of({'total': 0, 'data': []}), ([], 0))
+        self.assertEqual(page_of('nope'), ([], None))
+
+
+class HandleContactTests(TestCase):
+    def setUp(self):
+        self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
+        self.course = Course.objects.create(name='Python Advanced')
+
+    def test_new_contact_with_a_phone_makes_a_lead(self):
+        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}), self.branch)
+        self.assertEqual(result, CREATED)
+        lead = Lead.objects.get()
+        self.assertEqual((lead.full_name, lead.phone, lead.branch), ('Person 1', '9800000001', self.branch))
+        self.assertEqual(lead.source.name, 'Instagram')
+        self.assertEqual(lead.heard_from, 'Instagram')
+        self.assertEqual(lead.custom_data['orbitchat_id'], 'c-1')
+        self.assertEqual(lead.primary_course, self.course)
+        self.assertTrue(lead.course_interests.get().is_primary)
+        self.assertTrue(OrbitChatContact.objects.get(orbit_id='c-1').made_lead)
+
+    def test_unknown_channel_is_orbit_chat(self):
+        handle_contact(contact(1, channel_type='email'), self.branch)
+        self.assertEqual(Lead.objects.get().source.name, 'Orbit chat')
+
+    def test_no_phone_waits_until_one_is_shared(self):
+        self.assertEqual(handle_contact(contact(1, phone=None), self.branch), NO_PHONE)
+        self.assertFalse(Lead.objects.exists())
+        self.assertFalse(OrbitChatContact.objects.exists())
+        self.assertEqual(handle_contact(contact(1), self.branch), CREATED)
+
+    def test_handled_once(self):
+        handle_contact(contact(1), self.branch)
+        self.assertEqual(handle_contact(contact(1), self.branch), SEEN)
+        self.assertEqual(Lead.objects.count(), 1)
+
+    def test_matching_phone_adds_the_course_to_the_lead(self):
+        existing = Lead.objects.create(full_name='Ram', phone='+977-9800000001')
+        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}), self.branch)
+        self.assertEqual(result, MATCHED)
+        self.assertEqual(Lead.objects.count(), 1)
+        enquiry = existing.course_interests.get()
+        self.assertEqual(enquiry.course, self.course)
+        self.assertEqual(enquiry.source.name, 'Instagram')
+        record = OrbitChatContact.objects.get()
+        self.assertEqual((record.lead, record.made_lead), (existing, False))
+
+    def test_unknown_course_is_kept_as_text_without_a_new_course(self):
+        handle_contact(contact(1, leads_fields={'course': 'Robotics for kids'}), self.branch)
+        enquiry = LeadCourseInterest.objects.get()
+        self.assertIsNone(enquiry.course)
+        self.assertEqual(enquiry.course_name, 'Robotics for kids')
+        self.assertEqual(Course.objects.count(), 1)
+
+    def test_long_free_text_goes_to_notes(self):
+        text = 'I want to know about ' + 'everything ' * 40
+        handle_contact(contact(1, notes=text), self.branch)
+        self.assertFalse(LeadCourseInterest.objects.exists())
+        self.assertEqual(Lead.objects.get().notes, text.strip())
+
+
+@override_settings(CACHES=LOCMEM, ORBITCHAT_API_URL='https://orbit.test')
+class RunSyncTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.branch = Branch.objects.create(name='Pokhara', code='PKR')
+        self.row = OrbitChatSettings(email='bot@skillshikshya.com', branch=self.branch)
+        self.row.password = 'secret-pass'
+        self.row.is_enabled = True
+        self.row.sync_from = timezone.now() - timedelta(hours=1)
+        self.row.save()
+
+    def run_with(self, fake, **kwargs):
+        with mock.patch('apps.orbitchat.client.requests.request', side_effect=fake):
+            return run_sync(**kwargs)
+
+    def test_off_does_nothing(self):
+        OrbitChatSettings.objects.update(is_enabled=False)
+        fake = FakeOrbitChat([contact(1)])
+        self.assertEqual(self.run_with(fake), {'status': 'off'})
+        self.assertEqual(fake.calls, [])
+
+    def test_reads_only_since_the_switch_went_on(self):
+        fake = FakeOrbitChat([contact(1), contact(2, phone=None)])
+        result = self.run_with(fake)
+        self.assertEqual((result['status'], result['created'], result['no_phone']), ('ok', 1, 1))
+        params = fake.contact_calls()[0][2]['params']
+        self.assertEqual(params['date_from'], self.row.sync_from.isoformat(timespec='seconds'))
+        self.assertEqual(params['ordering'], 'date_created')
+        self.assertEqual(fake.contact_calls()[0][2]['headers']['Authorization'], 'Bearer tok1')
+        lead = Lead.objects.get()
+        self.assertEqual(lead.branch, self.branch)
+        self.row.refresh_from_db()
+        self.assertIsNotNone(self.row.last_run_at)
+        self.assertEqual(self.row.last_error, '')
+
+    def test_window_is_at_most_the_last_days(self):
+        OrbitChatSettings.objects.update(sync_from=timezone.now() - timedelta(days=90))
+        fake = FakeOrbitChat([])
+        before = timezone.now()
+        self.run_with(fake, days=30)
+        since = fake.contact_calls()[0][2]['params']['date_from']
+        self.assertGreaterEqual(since, (before - timedelta(days=30, seconds=5)).isoformat(timespec='seconds'))
+
+    def test_reads_every_page(self):
+        many = [contact(i, phone=f'98{i:08d}') for i in range(PAGE_SIZE + 3)]
+        fake = FakeOrbitChat(many)
+        result = self.run_with(fake)
+        self.assertEqual(result['created'], PAGE_SIZE + 3)
+        self.assertEqual([c[2]['params']['skip'] for c in fake.contact_calls()], [0, PAGE_SIZE])
+
+    def test_token_is_kept_and_renewed_once_on_401(self):
+        self.run_with(FakeOrbitChat([]))
+        fake = FakeOrbitChat([contact(1)], contacts_status=[401, 200])
+        result = self.run_with(fake)
+        self.assertEqual(result['created'], 1)
+        self.assertEqual(len(fake.logins()), 1)  # the kept token was tried first
+
+    def test_refused_sign_in_is_shown(self):
+        result = self.run_with(FakeOrbitChat([contact(1)], login_status=401))
+        self.assertEqual(result['status'], 'error')
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.last_error, "Orbit chat didn't accept the email or password.")
+        self.assertFalse(Lead.objects.exists())
+        self.assertIsNone(cache.get(LOCK_KEY))
+
+    def test_one_run_at_a_time(self):
+        cache.add(LOCK_KEY, 1, 60)
+        fake = FakeOrbitChat([contact(1)])
+        self.assertEqual(self.run_with(fake), {'status': 'busy'})
+        self.assertEqual(fake.calls, [])
+
+    def test_branch_defaults_to_the_website_branch(self):
+        ktm = Branch.objects.create(name='Kathmandu', code='KTM')
+        OrbitChatSettings.objects.update(branch=None)
+        self.run_with(FakeOrbitChat([contact(1)]))
+        self.assertEqual(Lead.objects.get().branch, ktm)
+
+
+@override_settings(CACHES=LOCMEM, ORBITCHAT_API_URL='https://orbit.test')
+class OrbitChatSettingsAPITests(TestCase):
+    URL = '/api/settings/orbitchat/'
+
+    def setUp(self):
+        cache.clear()
+        self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
+        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass')
+        self.admin.is_staff = True
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+
+    def save(self, **extra):
+        body = {'email': 'bot@skillshikshya.com', 'password': 'secret-pass', 'branch_id': self.branch.id, **extra}
+        return self.client.put(self.URL, body, format='json')
+
+    def test_admins_only(self):
+        user = User.objects.create_user(email='u@test.com', name='User', password='pass', branch=self.branch)
+        client = APIClient()
+        client.force_authenticate(user)
+        self.assertEqual(client.get(self.URL).status_code, 403)
+        self.assertEqual(client.post(self.URL + 'switch/').status_code, 403)
+
+    def test_save_keeps_the_password_secret(self):
+        response = self.save()
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('password', response.data)
+        self.assertTrue(response.data['password_set'])
+        self.assertEqual(response.data['branch'], {'id': self.branch.id, 'name': 'Kathmandu'})
+        row = OrbitChatSettings.load()
+        self.assertNotIn('secret-pass', row.password_encrypted)
+        self.assertEqual(orbitchat_config().password, 'secret-pass')
+        # A blank password keeps the saved one.
+        self.assertEqual(self.save(password='', email='new@skillshikshya.com').status_code, 200)
+        self.assertEqual(orbitchat_config().password, 'secret-pass')
+
+    def test_save_needs_a_password_and_a_branch(self):
+        self.assertEqual(self.save(password='').data['password'], ['Enter the password.'])
+        response = self.save(branch_id=None)
+        self.assertEqual(response.data['branch_id'], ['Pick a branch.'])
+
+    def test_switch_starts_from_now(self):
+        self.assertEqual(self.client.post(self.URL + 'switch/').status_code, 400)
+        self.save()
+        before = timezone.now()
+        response = self.client.post(self.URL + 'switch/')
+        self.assertTrue(response.data['is_enabled'])
+        self.assertGreaterEqual(OrbitChatSettings.load().sync_from, before)
+        # Turning it on again while on keeps the start.
+        start = OrbitChatSettings.load().sync_from
+        self.client.post(self.URL + 'switch/')
+        self.assertEqual(OrbitChatSettings.load().sync_from, start)
+        self.assertFalse(self.client.delete(self.URL + 'switch/').data['is_enabled'])
+
+    def test_check_now(self):
+        self.save()
+        self.assertEqual(self.client.post(self.URL + 'check-now/').status_code, 400)
+        self.client.post(self.URL + 'switch/')
+        fake = FakeOrbitChat([contact(1)])
+        with mock.patch('apps.orbitchat.client.requests.request', side_effect=fake):
+            response = self.client.post(self.URL + 'check-now/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['result']['created'], 1)
+        self.assertEqual(response.data['settings']['leads_made'], 1)
+        self.assertIsNotNone(response.data['settings']['last_run_at'])
+
+    def test_test_connection(self):
+        fake = FakeOrbitChat([contact(1), contact(2, phone=None)], total=1500)
+        with mock.patch('apps.orbitchat.client.requests.request', side_effect=fake):
+            response = self.client.post(self.URL + 'test/', {'email': 'bot@x.com', 'password': 'typed'}, format='json')
+        self.assertEqual(response.data['ok'], True)
+        self.assertEqual((response.data['total'], response.data['latest'], response.data['with_phone']), (1500, 2, 1))
+        self.assertEqual(fake.logins()[0][2]['json'], {'email': 'bot@x.com', 'password': 'typed'})
+        self.assertEqual(fake.contact_calls()[0][2]['params']['ordering'], '-date_created')
+
+    def test_test_connection_refused(self):
+        with mock.patch('apps.orbitchat.client.requests.request', side_effect=FakeOrbitChat(login_status=401)):
+            response = self.client.post(self.URL + 'test/', {'email': 'bot@x.com', 'password': 'bad'}, format='json')
+        self.assertEqual(response.data['ok'], False)
+        self.assertEqual(response.data['error'], "Orbit chat didn't accept the email or password.")
+
+    def test_remove_turns_it_off(self):
+        self.save()
+        self.client.post(self.URL + 'switch/')
+        response = self.client.delete(self.URL)
+        self.assertEqual((response.data['ready'], response.data['is_enabled']), (False, False))
 
 
 class PublicIntakePrimaryCourseTests(TestCase):
@@ -90,180 +383,3 @@ class BackfillCommandTests(TestCase):
 
         lead.refresh_from_db()
         self.assertEqual(lead.primary_course_id, keep.id)
-
-class WatermarkSyncTests(TestCase):
-    def _run_task(self, contacts, **kwargs):
-        kwargs.setdefault('force', True)  # bypass toggle; gating tested separately
-        with mock.patch(
-            'apps.orbitchat.client.OrbitChatClient.login', return_value='tok',
-        ), mock.patch(
-            'apps.orbitchat.client.OrbitChatClient.fetch_contacts',
-            return_value=contacts,
-        ) as mock_fetch:
-            result = poll_orbitchat_leads_task(**kwargs)
-        return result, mock_fetch
-
-    def test_first_run_uses_default_window_and_sets_watermark(self):
-        state = SyncState.get()
-        self.assertIsNone(state.last_sync_at)
-
-        result, fetch = self._run_task([])
-        kwargs = fetch.call_args.kwargs
-        self.assertEqual(
-            (kwargs['end_date'] - kwargs['start_date']).days, 1,
-        )
-        SyncState.get().refresh_from_db()
-        self.assertIsNotNone(SyncState.get().last_sync_at)
-        self.assertTrue(result['watermark_updated'])
-
-    def test_steady_state_fetches_today_only(self):
-        SyncState.get()  # create row
-        yesterday = timezone.now() - timedelta(hours=2)
-        SyncState.objects.update(last_sync_at=yesterday)
-
-        _, fetch = self._run_task([])
-        kwargs = fetch.call_args.kwargs
-        today = timezone.now().date()
-        self.assertEqual(kwargs['start_date'], today)
-        self.assertEqual(kwargs['end_date'], today)
-
-    def test_manual_window_does_not_move_watermark(self):
-        before = timezone.now() - timedelta(days=5)
-        state = SyncState.get()  # ensure the row exists
-        state.last_sync_at = before
-        state.save(update_fields=['last_sync_at'])
-
-        result, _ = self._run_task(
-            [], start_date='2026-08-01', end_date='2026-08-02',
-        )
-        SyncState.get().refresh_from_db()
-        self.assertEqual(SyncState.get().last_sync_at, before)
-        self.assertFalse(result['watermark_updated'])
-
-    def test_failed_run_keeps_watermark(self):
-        SyncState.get()
-        before = timezone.now() - timedelta(hours=3)
-        SyncState.objects.update(last_sync_at=before)
-
-        with mock.patch(
-            'apps.orbitchat.client.OrbitChatClient.login',
-            side_effect=Exception('api down'),
-        ):
-            with self.assertRaises(Exception):
-                poll_orbitchat_leads_task(force=True)
-
-        SyncState.get().refresh_from_db()
-        self.assertEqual(SyncState.get().last_sync_at, before)
-
-    def test_dedup_across_repeated_runs(self):
-        contact = {
-            'id': 'dup-1', 'name': 'Repeat Person', 'phone': None,
-            'channel_type': 'facebook', 'notes': '',
-        }
-        self._run_task([contact])
-        created_first = Lead.objects.count()
-
-        # second run re-fetches the same window; dedup must skip
-        result, _ = self._run_task([contact])
-        self.assertEqual(Lead.objects.count(), created_first)
-        self.assertEqual(result['skipped'], 1)
-
-class SyncToggleTests(TestCase):
-    def _run_task(self, contacts, **kwargs):
-        with mock.patch(
-            'apps.orbitchat.client.OrbitChatClient.login', return_value='tok',
-        ), mock.patch(
-            'apps.orbitchat.client.OrbitChatClient.fetch_contacts',
-            return_value=contacts,
-        ):
-            return poll_orbitchat_leads_task(**kwargs)
-
-    def test_disabled_auto_run_is_noop(self):
-        state = SyncState.get()  # is_enabled defaults False
-        before = timezone.now()
-        state.last_sync_at = before
-        state.save(update_fields=['last_sync_at'])
-
-        result = self._run_task([])
-        self.assertEqual(result['status'], 'disabled')
-        state.refresh_from_db()
-        self.assertEqual(state.last_sync_at, before)
-
-    def test_enabled_runs(self):
-        state = SyncState.get()
-        state.is_enabled = True
-        state.save(update_fields=['is_enabled'])
-
-        result = self._run_task([])
-        self.assertNotEqual(result.get('status'), 'disabled')
-        self.assertTrue(result['watermark_updated'])
-
-    def test_force_bypasses_disabled(self):
-        SyncState.get()  # disabled
-
-        result = self._run_task([], force=True)
-        self.assertNotEqual(result.get('status'), 'disabled')
-
-    def test_manual_dates_respect_disabled_flag(self):
-        # manual backfills without force are also gated by the flag
-        result = self._run_task(
-            [], start_date='2026-08-01', end_date='2026-08-02',
-        )
-        self.assertEqual(result['status'], 'disabled')
-
-        forced = self._run_task(
-            [], start_date='2026-08-01', end_date='2026-08-02', force=True,
-        )
-        self.assertNotEqual(forced.get('status'), 'disabled')
-
-
-class SyncStateAPITests(APITestCase):
-    def _client(self, staff):
-        from django.contrib.auth import get_user_model
-        from rest_framework.test import APIClient
-        User = get_user_model()
-        user = User.objects.create_user(
-            email=f'{"admin" if staff else "c"}@t.com', name='U',
-            password='x', is_staff=staff,
-        )
-        client = APIClient()
-        client.force_authenticate(user)
-        return client
-
-    def test_staff_can_get_state(self):
-        client = self._client(staff=True)
-        response = client.get('/api/orbitchat/sync-state/')
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data['is_enabled'])
-        self.assertEqual(response.data['key'], 'orbitchat_leads')
-
-    def test_staff_can_toggle_enabled(self):
-        from apps.orbitchat.models import SyncState
-        client = self._client(staff=True)
-        response = client.patch(
-            '/api/orbitchat/sync-state/', {'is_enabled': True}, format='json',
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data['is_enabled'])
-        self.assertTrue(SyncState.get().is_enabled)
-
-    def test_non_staff_denied(self):
-        client = self._client(staff=False)
-        get = client.get('/api/orbitchat/sync-state/')
-        patch = client.patch(
-            '/api/orbitchat/sync-state/', {'is_enabled': True}, format='json',
-        )
-        self.assertIn(get.status_code, (403, 401))
-        self.assertIn(patch.status_code, (403, 401))
-
-    def test_key_and_last_sync_read_only(self):
-        client = self._client(staff=True)
-        response = client.patch('/api/orbitchat/sync-state/', {
-            'key': 'hacked',
-            'last_sync_at': '2020-01-01T00:00:00Z',
-            'is_enabled': True,
-        }, format='json')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['key'], 'orbitchat_leads')
-        self.assertIsNone(response.data['last_sync_at'])
-
