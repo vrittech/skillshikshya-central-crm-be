@@ -109,6 +109,73 @@ class LeadSourceDeletionTests(APITestCase):
         response = self.client.delete(f'/api/lead-sources/{self.free.id}/')
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
+    def test_leads_action_lists_the_blocking_leads(self):
+        response = self.client.get(f'/api/lead-sources/{self.used.id}/leads/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['full_name'], 'Someone')
+
+    def test_delete_error_carries_the_lead_count(self):
+        response = self.client.delete(f'/api/lead-sources/{self.used.id}/')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data['reason'], 'in_use')
+        self.assertEqual(response.data['lead_count'], 1)
+
+    def test_reassign_then_delete(self):
+        moved = self.client.post(
+            f'/api/lead-sources/{self.used.id}/reassign/',
+            {'to': self.free.id}, format='json',
+        )
+        self.assertEqual(moved.status_code, status.HTTP_200_OK)
+        self.assertEqual(moved.data, {'moved': 1, 'remaining': 0})
+        self.assertEqual(Lead.objects.filter(source=self.free).count(), 1)
+
+        gone = self.client.delete(f'/api/lead-sources/{self.used.id}/')
+        self.assertEqual(gone.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_reassign_per_lead_and_to_no_source(self):
+        from apps.lead.models import LeadSource
+        second = Lead.objects.create(full_name='Other', phone='2', source=self.used)
+        elsewhere = LeadSource.objects.create(name='Elsewhere')
+
+        response = self.client.post(
+            f'/api/lead-sources/{self.used.id}/reassign/',
+            {'to': None, 'moves': [{'lead': second.id, 'to': elsewhere.id}]},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['remaining'], 0)
+        second.refresh_from_db()
+        self.assertEqual(second.source_id, elsewhere.id)
+        self.assertEqual(Lead.objects.filter(source__isnull=True).count(), 1)
+
+    def test_reassign_refuses_the_source_being_deleted(self):
+        response = self.client.post(
+            f'/api/lead-sources/{self.used.id}/reassign/',
+            {'to': self.used.id}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Lead.objects.filter(source=self.used).count(), 1)
+
+    def test_reassign_refuses_an_unknown_target(self):
+        response = self.client.post(
+            f'/api/lead-sources/{self.used.id}/reassign/',
+            {'to': 999999}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_reassign_leaves_other_sources_leads_alone(self):
+        mine = Lead.objects.create(full_name='Theirs', phone='3', source=self.free)
+        response = self.client.post(
+            f'/api/lead-sources/{self.used.id}/reassign/',
+            {'moves': [{'lead': mine.id, 'to': self.protected.id}]},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['moved'], 0)
+        mine.refresh_from_db()
+        self.assertEqual(mine.source_id, self.free.id)
+
     def test_is_protected_toggle_via_patch(self):
         response = self.client.patch(
             f'/api/lead-sources/{self.free.id}/',
