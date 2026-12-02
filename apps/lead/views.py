@@ -124,19 +124,146 @@ class LeadSourceViewSet(ConfigViewSet):
     ordering_fields = ['id', 'name', 'is_active']
     ordering = ['name']
 
+    def get_permissions(self):
+        # Reassign moves leads, so it asks for the lead right, not the source one.
+        if self.action == 'reassign':
+            return [IsAuthenticated(), needs('lead.change_lead')()]
+        return super().get_permissions()
+
+    # Seeing which leads hold a source needs the lead read right, not the OPEN
+    # one the pick list itself has.
+    read_perms = {'leads': 'lead.view_lead'}
+
+    @action(detail=True, methods=['get'])
+    def leads(self, request, pk=None):
+        """The leads holding this source — exactly the ones that block deleting it.
+
+        Archived and recycled leads are in here too, because they keep the
+        source and so keep the delete blocked.
+        """
+        source = self.get_object()
+        rows = (
+            Lead.objects.filter(source=source)
+            .select_related('status', 'assigned_counselor', 'branch')
+            .order_by('-created_at')
+        )
+        page = self.paginate_queryset(rows)
+        data = [
+            {
+                'id': lead.pk,
+                'reference_number': lead.reference_number,
+                'full_name': lead.full_name,
+                'username': lead.username,
+                'phone': lead.phone,
+                'status_name': lead.status.name if lead.status else None,
+                'status_color': lead.status.color if lead.status else None,
+                'assigned_counselor_name': (
+                    lead.assigned_counselor.name if lead.assigned_counselor else None
+                ),
+                'branch_name': lead.branch.name if lead.branch else None,
+                'created_at': lead.created_at,
+                'is_archived': lead.is_archived,
+                'is_deleted': lead.is_deleted,
+            }
+            for lead in (page if page is not None else rows)
+        ]
+        if page is not None:
+            return self.get_paginated_response(data)
+        return Response({'count': len(data), 'results': data})
+
     def destroy(self, request, *args, **kwargs):
         source = self.get_object()
         if source.is_protected:
             return Response(
-                {'detail': 'This lead source is protected and cannot be deleted.'},
+                {
+                    'detail': 'This lead source is protected and cannot be deleted.',
+                    'reason': 'protected',
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if Lead.objects.filter(source=source).exists():
+        in_use = Lead.objects.filter(source=source).count()
+        if in_use:
             return Response(
-                {'detail': "This source is used in leads so it cannot be deleted."},
+                {
+                    'detail': f"This source is used in leads ({in_use}) so it cannot be deleted. "
+                              'Move those leads to another source first.',
+                    'reason': 'in_use',
+                    'lead_count': in_use,
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'])
+    def reassign(self, request, pk=None):
+        """Move this source's leads onto other sources, so the source can be deleted.
+
+        Body:
+            {"to": <source id or null>}            every lead on this source
+            {"moves": [{"lead": 1, "to": 5}, ...]} one target per lead
+        Both may be given: `moves` wins per lead, `to` takes the rest. A null
+        target leaves the lead with no source.
+        """
+        source = self.get_object()
+        mine = Lead.objects.filter(source=source)
+
+        moves = request.data.get('moves') or []
+        if not isinstance(moves, list):
+            return Response(
+                {'detail': '`moves` must be a list of {lead, to} objects.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        has_default = 'to' in request.data
+        if not moves and not has_default:
+            return Response(
+                {'detail': 'Give a target source as `to`, or a list of `moves`.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Targets must be real sources of this workspace, and never this one.
+        wanted, by_lead = set(), {}
+        for move in moves:
+            if not isinstance(move, dict) or 'lead' not in move:
+                return Response(
+                    {'detail': 'Each move needs a `lead` id and a `to` source id.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            by_lead[move['lead']] = move.get('to')
+            if move.get('to') is not None:
+                wanted.add(move['to'])
+        default_to = request.data.get('to') if has_default else None
+        if default_to is not None:
+            wanted.add(default_to)
+
+        if source.pk in wanted:
+            return Response(
+                {'detail': 'Leads cannot be moved to the source being deleted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        found = set(LeadSource.objects.filter(pk__in=wanted).values_list('pk', flat=True))
+        missing = wanted - found
+        if missing:
+            return Response(
+                {'detail': f'Unknown lead source: {sorted(missing)[0]}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Only this source's leads move, whatever the body asks for.
+        named = set(mine.filter(pk__in=by_lead).values_list('pk', flat=True))
+
+        moved = 0
+        with transaction.atomic():
+            for lead_id in named:
+                moved += mine.filter(pk=lead_id).update(
+                    source_id=by_lead[lead_id], updated_at=timezone.now(),
+                )
+            if has_default:
+                moved += mine.exclude(pk__in=named).update(
+                    source_id=default_to, updated_at=timezone.now(),
+                )
+
+        remaining = Lead.objects.filter(source=source).count()
+        return Response({'moved': moved, 'remaining': remaining})
 
 
 class CampaignViewSet(ConfigViewSet):
