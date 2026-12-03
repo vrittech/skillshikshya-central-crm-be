@@ -885,7 +885,8 @@ class NoBranchScopingTests(APITestCase):
         return {
             '/api/courses/': {'Shared course', 'Ktm course', 'Pkr course'},
             '/api/batches/': {'Shared shift', 'Pkr shift'},
-            '/api/lead-statuses/': {'New', 'Pkr only'},
+            # Call not received comes with every workspace (lead migration 0055).
+            '/api/lead-statuses/': {'New', 'Pkr only', 'Call not received'},
             '/api/course-batches/': {'Ktm batch', 'Pkr batch'},
         }
 

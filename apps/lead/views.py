@@ -18,13 +18,13 @@ from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
-from apps.lead import services
+from apps.lead import dead, services
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
-    PaymentAccount,
+    PaymentAccount, EnquiryStageChange,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -34,7 +34,7 @@ from apps.lead.serializers import (
     LeadPrioritySerializer, LeadTagSerializer, LeadSerializer,
     LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
-    ChangeAccountSerializer, MovePaymentsSerializer,
+    ChangeAccountSerializer, MovePaymentsSerializer, MarkDeadSerializer,
     SeatActionSerializer,
     StatusChangeSerializer,
     DueDatesSerializer, ReminderLogSerializer, GiveLicenceSerializer, TeamsLicenceSerializer,
@@ -345,7 +345,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     search_fields = ['full_name', 'username', 'phone', 'email', 'notes', 'reference_number']
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
-        'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at',
+        'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at',
         'address', 'landmark',
     ]
     ordering = ['-created_at']
@@ -386,6 +386,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             done = followups.filter(
                 status=FollowUp.Status.COMPLETED, completed_at__isnull=False,
             ).order_by('-completed_at', '-id')
+            enquiries = LeadCourseInterest.objects.filter(lead=OuterRef('pk')).order_by('-created_at', '-id')
+            stages = EnquiryStageChange.objects.filter(enquiry__lead=OuterRef('pk')).order_by('-created_at', '-id')
             qs = qs.annotate(
                 last_call_at=Subquery(newest.values('call_timestamp')[:1]),
                 last_call_outcome=Subquery(newest.values('outcome')[:1]),
@@ -396,6 +398,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 last_change_to=Subquery(change.values('to_value')[:1]),
                 followup_added_at=Subquery(added.values('created_at')[:1]),
                 followup_done_at=Subquery(done.values('completed_at')[:1]),
+                enquiry_added_at=Subquery(enquiries.values('created_at')[:1]),
+                enquiry_stage_at=Subquery(stages.values('created_at')[:1]),
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),
@@ -461,7 +465,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         instance.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
 
     def get_permissions(self):
-        if self.action in ['archive', 'restore']:
+        if self.action in ['archive', 'restore', 'mark_dead', 'bring_back']:
             return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action in [
             'create', 'update', 'partial_update', 'destroy', 'import_preview', 'import_leads',
@@ -574,6 +578,22 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         lead.is_archived = True
         lead.save(update_fields=['is_archived'])
         return Response({'detail': 'Lead archived.'})
+
+    @action(detail=True, methods=['post'], url_path='mark-dead')
+    @transaction.atomic
+    def mark_dead(self, request, pk=None):
+        """Move the lead to the Dead tab with a reason. Pending follow-ups are cancelled."""
+        body = MarkDeadSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        lead = dead.mark_dead(self.get_object(), reason=body.validated_data['reason'].strip(), user=request.user)
+        return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=['post'], url_path='bring-back')
+    @transaction.atomic
+    def bring_back(self, request, pk=None):
+        """Take a dead lead back to Responded."""
+        lead = dead.bring_back(self.get_object(), user=request.user)
+        return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'])
     def restore(self, request, pk=None):
@@ -1338,15 +1358,21 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.callminutes.services import charge_for_call
 
         lead = lead_or_404(self.kwargs['lead_pk'])
+        outcome_status = serializer.validated_data.get('status')
         instance = charge_for_call(
             user=self.request.user,
             duration_seconds=serializer.validated_data.get('duration_seconds'),
             create_call=lambda: serializer.save(lead=lead, created_by=self.request.user),
         )
         lead = instance.lead
+        fields = ['lead_score', 'last_contact_at']
         if lead.last_contact_at is None or instance.call_timestamp > lead.last_contact_at:
             lead.last_contact_at = instance.call_timestamp
-        lead.save(update_fields=['lead_score', 'last_contact_at'])
+        if outcome_status is not None:
+            lead.status = outcome_status
+            lead._changed_by = self.request.user
+            fields.append('status')
+        lead.save(update_fields=fields)
         lead.mark_responded()
         if instance.next_followup_at:
             from apps.lead.call_followups import sync_call_followup
@@ -1357,9 +1383,17 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.lead.call_followups import sync_call_followup
 
         before = (serializer.instance.next_followup_at, serializer.instance.next_action)
+        outcome_status = serializer.validated_data.get('status')
         call = serializer.save()
         if (call.next_followup_at, call.next_action) != before:
             sync_call_followup(call, self.request.user)
+        # A new outcome on the lead's newest call is its status now too.
+        newest = LeadCall.objects.filter(lead=call.lead).order_by('-call_timestamp', '-id').first()
+        if outcome_status is not None and newest == call and call.lead.status_id != outcome_status.pk:
+            lead = call.lead
+            lead.status = outcome_status
+            lead._changed_by = self.request.user
+            lead.save(update_fields=['status', 'lead_score'])
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

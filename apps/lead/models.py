@@ -266,6 +266,13 @@ class Lead(models.Model):
     # When someone first answered the lead: logged a call, set a follow-up or
     # added an enquiry. Leads without it make the New tab of the lead list.
     responded_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # Marked dead: off New and Responded, onto the Dead tab, until brought back.
+    dead_at = models.DateTimeField(null=True, blank=True, db_index=True, editable=False)
+    dead_reason = models.CharField(max_length=255, blank=True, default='', editable=False)
+    dead_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='leads_marked_dead', editable=False,
+    )
     notes = models.TextField(null=True, blank=True)
     tags = models.ManyToManyField(LeadTag, blank=True, related_name='leads')
     is_converted = models.BooleanField(default=False)
@@ -437,11 +444,12 @@ class Lead(models.Model):
 
 
 class LeadChange(models.Model):
-    """One row each time a lead's status or counselor changes. Rows are only ever added.
+    """One row each time a lead's status or counselor changes, or it is marked dead or brought back.
 
-    Lead.save() writes them, so every way of editing a lead is covered. The
-    names are kept as they were then, so a renamed status or user doesn't
-    rewrite the past.
+    Rows are only ever added. Lead.save() writes the status and counselor
+    rows, so every way of editing a lead is covered; services.mark_dead and
+    bring_back write the dead rows. The names are kept as they were then, so
+    a renamed status or user doesn't rewrite the past.
     """
 
     objects = ByLead()
@@ -449,6 +457,8 @@ class LeadChange(models.Model):
     class Field(models.TextChoices):
         STATUS = 'status', 'Status'
         COUNSELOR = 'counselor', 'Counselor'
+        # Marked dead: to_value is the reason. Brought back: from_value is it.
+        DEAD = 'dead', 'Dead'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
