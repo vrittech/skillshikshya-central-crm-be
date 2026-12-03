@@ -42,12 +42,11 @@ class LeadAdmin(admin.ModelAdmin):
 @admin.register(Enrollment)
 class EnrollmentAdmin(ReadOnlyAdmin):
     list_display = [
-        'id', 'lead', 'course', 'batch', 'current_batch', 'status', 'agreed_amount',
-        'branch', 'created_at',
+        'id', 'lead', 'course', 'batch', 'current_batch', 'status', 'agreed_amount', 'created_at',
     ]
-    list_filter = ['status', 'branch']
+    list_filter = ['status']
     search_fields = ['lead__full_name', 'lead__phone', 'course__name']
-    list_select_related = ['lead', 'course', 'batch', 'current_batch', 'branch']
+    list_select_related = ['lead', 'course', 'batch', 'current_batch']
 
 
 @admin.register(Payment)
@@ -127,8 +126,8 @@ class ReminderLogAdmin(ReadOnlyAdmin):
 
 @admin.register(TeamsAccount)
 class TeamsAccountAdmin(admin.ModelAdmin):
-    list_display = ('email', 'branch', 'is_active', 'created_at')
-    list_filter = ('is_active', 'branch')
+    list_display = ('email', 'is_active', 'created_at')
+    list_filter = ('is_active',)
     search_fields = ('email',)
     readonly_fields = ('retired_at', 'retired_by', 'created_by', 'created_at')
 
@@ -166,8 +165,8 @@ admin.site.register(Notification)
 class EnquiryAdmin(admin.ModelAdmin):
     """The stage changes only in the app, so it is shown here but not edited."""
 
-    list_display = ['lead', 'course', 'stage', 'counselor', 'source', 'branch', 'created_at']
-    list_filter = ['stage', 'lost_reason', 'branch']
+    list_display = ['lead', 'course', 'stage', 'counselor', 'source', 'created_at']
+    list_filter = ['stage', 'lost_reason']
     search_fields = ['lead__full_name', 'lead__phone', 'course__name', 'course_name']
     readonly_fields = [
         'stage', 'stage_changed_at', 'lost_reason', 'lost_note', 'lost_at_stage', 'enrollment',

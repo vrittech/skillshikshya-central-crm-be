@@ -1,10 +1,11 @@
 """Lead flows end to end, through the HTTP API, the way staff use them.
 
 These tests drive real URLs as users with the default roles (account
-migration 0010), across two branches. They cover flows that cross features
-(a lead, its enquiries, calls, notes, follow-ups, documents and history),
-the read and write rights of every lead address for every default role, the
-branch walls, the public intake, and signing in.
+migration 0010). Old data still has two branches; they no longer wall
+anything off. The tests cover flows that cross features (a lead, its
+enquiries, calls, notes, follow-ups, documents and history), the read and
+write rights of every lead address for every default role, the public
+intake, and signing in.
 """
 from datetime import date, timedelta
 from decimal import Decimal
@@ -37,7 +38,7 @@ def ids(response):
 
 
 class FlowTestCase(APITestCase):
-    """Two branches, an admin, a shared course, and helpers to make people and leads."""
+    """Two old branches, an admin, a course, and helpers to make people and leads."""
 
     def setUp(self):
         cache.clear()  # sign in and the intake are rate limited
@@ -100,7 +101,7 @@ class LeadWorkFlowTests(FlowTestCase):
         self.assertEqual(response.status_code, 201, response.data)
         base = f'/api/leads/{response.data["id"]}/'
         enquiry = LeadCourseInterest.objects.get(lead_id=response.data['id'])
-        self.assertEqual((enquiry.is_primary, enquiry.branch, enquiry.source), (True, self.ktm, facebook))
+        self.assertEqual((enquiry.is_primary, enquiry.branch, enquiry.source), (True, None, facebook))
 
         self.assertEqual(self.client.patch(base, {'status': contacted.id}, format='json').status_code, 200)
         self.assertEqual(self.client.patch(base, {'assigned_counselor': sita.id}, format='json').status_code, 200)
@@ -135,9 +136,8 @@ class LeadWorkFlowTests(FlowTestCase):
         lead = self.client.get(base).data
         self.assertIsNone(lead['next_followup'])
         self.assertEqual(lead['call_count'], 1)
-        self.assertEqual(
-            (lead['branch'], lead['assigned_counselor'], lead['status']), (self.ktm.id, sita.id, contacted.id),
-        )
+        self.assertEqual((lead['assigned_counselor'], lead['status']), (sita.id, contacted.id))
+        self.assertNotIn('branch', lead)
         self.assertIsNotNone(lead['last_contact_at'])
 
         items = self.client.get(f'{base}timeline/').data['results']
@@ -159,7 +159,7 @@ class RoleRouteWalkTests(FlowTestCase):
     def setUp(self):
         super().setUp()
         self.lead = self._lead(self.ktm, full_name='Walk Lead')
-        self.enquiry = add_enquiry(self.lead, course=self.python, user=self.admin, branch=self.ktm)
+        self.enquiry = add_enquiry(self.lead, course=self.python, user=self.admin)
         self.followup = FollowUp.objects.create(
             lead=self.lead, scheduled_at=timezone.now() + timedelta(days=1), branch=self.ktm,
         )
@@ -315,14 +315,17 @@ class TimelineRightsTests(FlowTestCase):
         self.assertEqual(self._kinds('Accountant'), {'lead', 'enrollment', 'money'})
 
 
-class BranchWallTests(FlowTestCase):
-    """A branch user reads, adds and changes only their branch's records."""
+class NoBranchWallTests(FlowTestCase):
+    """Branches are gone: any user reads, adds and changes any record, and nothing gets a branch."""
 
-    def test_new_lead_from_a_branch_user_belongs_to_their_branch(self):
+    def test_new_lead_has_no_branch(self):
         self._as(self._user('Counselor'))
-        response = self.client.post('/api/leads/', {'full_name': 'Walk In', 'phone': self._phone()}, format='json')
+        response = self.client.post('/api/leads/', {
+            'full_name': 'Walk In', 'phone': self._phone(), 'branch': self.pkr.id,
+        }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(Lead.objects.get(pk=response.data['id']).branch, self.ktm)
+        self.assertNotIn('branch', response.data)
+        self.assertIsNone(Lead.objects.get(pk=response.data['id']).branch)
         self.assertEqual(self.client.get(f'/api/leads/{response.data["id"]}/').status_code, 200)
 
     def test_visited_office_is_set_on_the_lead_form_and_filters_the_list(self):
@@ -338,28 +341,22 @@ class BranchWallTests(FlowTestCase):
         changed = self.client.patch(f'/api/leads/{made.data["id"]}/', {'visited_office': False}, format='json')
         self.assertFalse(changed.data['visited_office'])
 
-    def test_branch_user_cannot_add_a_lead_to_another_branch(self):
-        self._as(self._user('Counselor'))
-        self.client.post('/api/leads/', {
-            'full_name': 'Planted', 'phone': self._phone(), 'branch': self.pkr.id,
-        }, format='json')
-        self.assertFalse(Lead.objects.filter(branch=self.pkr).exists())
-
-    def test_branch_user_cannot_move_a_lead_to_another_branch(self):
+    def test_a_sent_branch_does_not_change_a_lead(self):
         lead = self._lead(self.ktm)
         self._as(self._user('Counselor'))
-        self.client.patch(f'/api/leads/{lead.id}/', {'branch': self.pkr.id}, format='json')
+        response = self.client.patch(f'/api/leads/{lead.id}/', {'branch': self.pkr.id}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
         lead.refresh_from_db()
         self.assertEqual(lead.branch, self.ktm)
 
-    def test_lead_counselor_must_work_in_the_lead_branch(self):
+    def test_a_counselor_of_another_branch_can_be_given_the_lead(self):
         pkr_counselor = self._user('Counselor', branch='pkr')
         self._as(self._user('Counselor'))
         response = self.client.post('/api/leads/', {
-            'full_name': 'Ram', 'phone': self._phone(), 'branch': self.ktm.id,
-            'assigned_counselor': pkr_counselor.id,
+            'full_name': 'Ram', 'phone': self._phone(), 'assigned_counselor': pkr_counselor.id,
         }, format='json')
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Lead.objects.get(pk=response.data['id']).assigned_counselor, pkr_counselor)
 
     def test_lead_counselor_must_be_an_active_user(self):
         gone = self._user('Counselor', is_active=False)
@@ -369,25 +366,17 @@ class BranchWallTests(FlowTestCase):
         }, format='json')
         self.assertEqual(response.status_code, 400)
 
-    def test_follow_up_cannot_go_to_a_counselor_of_another_branch(self):
+    def test_follow_up_goes_to_a_counselor_of_another_branch_and_has_no_branch(self):
         lead = self._lead(self.ktm)
         pkr_counselor = self._user('Counselor', branch='pkr')
         self._as(self._user('Counselor'))
-        response = self.client.post(f'/api/leads/{lead.id}/followups/', {
-            'scheduled_at': (self._now() + timedelta(days=1)).isoformat(), 'assigned_to': pkr_counselor.id,
-        }, format='json')
-        self.assertEqual(response.status_code, 400)
-
-    def test_a_follow_up_stays_in_its_branch_when_a_branch_user_edits_it(self):
-        lead = self._lead(self.ktm)
-        self._as(self._user('Counselor'))
         created = self.client.post(f'/api/leads/{lead.id}/followups/', {
-            'scheduled_at': (self._now() + timedelta(days=1)).isoformat(),
+            'scheduled_at': (self._now() + timedelta(days=1)).isoformat(), 'assigned_to': pkr_counselor.id,
         }, format='json')
         self.assertEqual(created.status_code, 201, created.data)
         url = f'/api/leads/{lead.id}/followups/{created.data["id"]}/'
-        self.client.patch(url, {'branch': self.pkr.id}, format='json')
-        self.assertEqual(FollowUp.objects.get(pk=created.data['id']).branch, self.ktm)
+        self.assertEqual(self.client.patch(url, {'branch': self.pkr.id}, format='json').status_code, 200)
+        self.assertIsNone(FollowUp.objects.get(pk=created.data['id']).branch)
 
     def test_note_author_stays_who_wrote_it(self):
         lead = self._lead(self.ktm)
@@ -403,51 +392,45 @@ class BranchWallTests(FlowTestCase):
         )
         self.assertEqual(LeadActivity.objects.get(pk=note.data['id']).performed_by_id, manager.id)
 
-    def test_lead_detail_shows_only_own_branch_follow_up_and_calls(self):
+    def test_lead_detail_shows_follow_ups_and_calls_of_every_branch(self):
         lead = self._lead(self.pkr, full_name='Shared Person')
         pkr_counselor = self._user('Counselor', branch='pkr', name='Pkr Counselor')
-        add_enquiry(lead, course=self.java, user=pkr_counselor)
-        FollowUp.objects.create(
+        followup = FollowUp.objects.create(
             lead=lead, scheduled_at=timezone.now() + timedelta(days=1), purpose='Pokhara: offer 20% off',
             assigned_to=pkr_counselor, branch=self.pkr,
         )
         LeadCall.objects.create(
             lead=lead, call_timestamp=timezone.now(), caller='Pkr', phone_number=lead.phone, branch=self.pkr,
         )
-        ktm_counselor = self._as(self._user('Counselor'))
-        add_enquiry(lead, course=self.python, user=ktm_counselor)  # now Kathmandu sees the lead
+        self._as(self._user('Counselor'))
 
         detail = self.client.get(f'/api/leads/{lead.id}/').data
-        self.assertEqual(self.client.get(f'/api/leads/{lead.id}/followups/').data['results'], [])
-        self.assertIsNone(detail['next_followup'])
-        self.assertEqual(detail['call_count'], 0)
+        self.assertEqual(ids(self.client.get(f'/api/leads/{lead.id}/followups/')), [followup.id])
+        self.assertEqual(detail['next_followup']['id'], followup.id)
+        self.assertEqual(detail['call_count'], 1)
 
-    def test_course_of_another_branch_cannot_be_picked(self):
+    def test_course_of_another_branch_can_be_picked(self):
         pkr_course = Course.objects.create(name='Pokhara Only', full_amount=10000, branch=self.pkr)
         self._as(self._user('Counselor'))
         listed = [c['id'] for c in self.client.get('/api/courses/', {'page_size': 100}).data['results']]
-        self.assertNotIn(pkr_course.id, listed)
+        self.assertIn(pkr_course.id, listed)
         response = self.client.post('/api/leads/', {
-            'full_name': 'Ram', 'phone': self._phone(), 'branch': self.ktm.id, 'primary_course': pkr_course.id,
+            'full_name': 'Ram', 'phone': self._phone(), 'primary_course': pkr_course.id,
         }, format='json')
-        self.assertEqual(response.status_code, 400)
-
-    def test_new_lead_source_from_a_branch_user_belongs_to_their_branch(self):
-        self._as(self._user('Counselor'))
-        response = self.client.post('/api/lead-sources/', {'name': 'Kathmandu Fair'}, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(LeadSource.objects.get(pk=response.data['id']).branch, self.ktm)
 
-    def test_branch_users_see_shared_and_own_lead_sources_only(self):
+    def test_new_lead_source_has_no_branch_and_every_source_is_listed(self):
         LeadSource.objects.create(name='Shared Source')
         LeadSource.objects.create(name='Ktm Source', branch=self.ktm)
         LeadSource.objects.create(name='Pkr Source', branch=self.pkr)
         self._as(self._user('Counselor'))
+        response = self.client.post('/api/lead-sources/', {'name': 'Kathmandu Fair'}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(LeadSource.objects.get(pk=response.data['id']).branch)
         names = {s['name'] for s in self.client.get('/api/lead-sources/', {'page_size': 100}).data['results']}
-        self.assertTrue({'Shared Source', 'Ktm Source'} <= names)
-        self.assertNotIn('Pkr Source', names)
+        self.assertTrue({'Shared Source', 'Ktm Source', 'Pkr Source', 'Kathmandu Fair'} <= names)
 
-    def test_other_branch_records_on_a_shared_lead_are_not_found(self):
+    def test_records_of_another_branch_are_found_and_worked(self):
         lead = self._lead(self.pkr)
         pkr_counselor = self._user('Counselor', branch='pkr')
         pkr_enquiry = add_enquiry(lead, course=self.java, user=pkr_counselor)
@@ -458,7 +441,6 @@ class BranchWallTests(FlowTestCase):
             lead=lead, call_timestamp=timezone.now(), caller='Pkr', phone_number=lead.phone, branch=self.pkr,
         )
         manager = self._as(self._user('Branch Manager'))
-        add_enquiry(lead, course=self.python, user=manager)
         base = f'/api/leads/{lead.id}'
         self.assertEqual(self.client.get(f'{base}/').status_code, 200)
 
@@ -471,12 +453,13 @@ class BranchWallTests(FlowTestCase):
             ('get', f'{base}/course-interests/{pkr_enquiry.id}/history/', None),
         ]:
             with self.subTest(method=method, url=url):
-                self.assertEqual(getattr(self.client, method)(url, body, format='json').status_code, 404)
+                response = getattr(self.client, method)(url, body, format='json')
+                self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
         pkr_followup.refresh_from_db()
         pkr_enquiry.refresh_from_db()
-        self.assertEqual((pkr_followup.status, pkr_enquiry.stage), ('pending', 'new'))
+        self.assertEqual((pkr_followup.status, pkr_enquiry.stage), ('completed', 'lost'))
 
-    def test_export_leaves_out_another_branch_lead_asked_for_by_id(self):
+    def test_export_has_every_lead_asked_for_by_id(self):
         mine = self._lead(self.ktm, full_name='Mine Kathmandu')
         theirs = self._lead(self.pkr, full_name='Theirs Pokhara')
         self._as(self._user('Counselor'))
@@ -484,24 +467,23 @@ class BranchWallTests(FlowTestCase):
         self.assertEqual(response.status_code, 200)
         text = response.content.decode()
         self.assertIn('Mine Kathmandu', text)
-        self.assertNotIn('Theirs Pokhara', text)
+        self.assertIn('Theirs Pokhara', text)
 
-    def test_staff_branch_pick_shows_what_that_branch_sees(self):
+    def test_branch_id_does_not_filter_leads_or_follow_ups(self):
         ktm_user = self._user('Branch Manager')
         mine = self._lead(self.ktm)
-        self._lead(self.pkr)
-        shared = self._lead(self.pkr)
-        add_enquiry(shared, course=self.python, user=ktm_user)
-        for lead, branch in ((mine, self.ktm), (shared, self.pkr)):
+        theirs = self._lead(self.pkr)
+        for lead, branch in ((mine, self.ktm), (theirs, self.pkr)):
             FollowUp.objects.create(lead=lead, scheduled_at=timezone.now() + timedelta(days=1), branch=branch)
+        every_lead = sorted([mine.id, theirs.id])
+        every_followup = sorted(FollowUp.objects.values_list('id', flat=True))
 
-        self._as(ktm_user)
-        leads, followups = ids(self.client.get('/api/leads/')), ids(self.client.get('/api/followups/'))
-        self._as(self.admin)
-        picked = {'branch_id': self.ktm.id}
-        self.assertEqual(sorted(leads), sorted([mine.id, shared.id]))
-        self.assertEqual(sorted(ids(self.client.get('/api/leads/', picked))), sorted(leads))
-        self.assertEqual(sorted(ids(self.client.get('/api/followups/', picked))), sorted(followups))
+        for user in (ktm_user, self.admin):
+            self._as(user)
+            for params in ({}, {'branch_id': self.ktm.id}, {'branch_id': self.pkr.id}):
+                with self.subTest(user=user.name, params=params):
+                    self.assertEqual(sorted(ids(self.client.get('/api/leads/', params))), every_lead)
+                    self.assertEqual(sorted(ids(self.client.get('/api/followups/', params))), every_followup)
 
 
 class RecycleBinFlowTests(FlowTestCase):
@@ -539,14 +521,14 @@ class RecycleBinFlowTests(FlowTestCase):
         self.assertEqual(self.client.post(f'/api/leads/{lead.id}/restore/').status_code, 200)
         self.assertIn(lead.id, ids(self.client.get('/api/leads/')))
 
-    def test_another_branch_neither_sees_nor_restores_a_binned_lead(self):
+    def test_a_manager_of_another_branch_sees_and_restores_a_binned_lead(self):
         lead = self._lead(self.pkr)
         Lead.objects.filter(pk=lead.pk).update(is_deleted=True, deleted_at=timezone.now())
         self._as(self._user('Branch Manager'))
-        self.assertEqual(ids(self.client.get('/api/leads/recycle_bin/')), [])
-        self.assertEqual(self.client.post(f'/api/leads/{lead.id}/restore/').status_code, 404)
+        self.assertEqual(ids(self.client.get('/api/leads/recycle_bin/')), [lead.id])
+        self.assertEqual(self.client.post(f'/api/leads/{lead.id}/restore/').status_code, 200)
         lead.refresh_from_db()
-        self.assertTrue(lead.is_deleted)
+        self.assertFalse(lead.is_deleted)
 
 
 class DuplicatePhoneTests(FlowTestCase):
@@ -654,9 +636,9 @@ class FollowUpEdgeTests(FlowTestCase):
 
 
 class ListParamTests(FlowTestCase):
-    """Search, filter, ordering and paging params never break a list or cross a branch."""
+    """Search, filter, ordering and paging params never break a list."""
 
-    def test_odd_lead_list_params_answer_cleanly_and_stay_in_the_branch(self):
+    def test_odd_lead_list_params_answer_cleanly(self):
         self._lead(self.ktm, full_name='Ktm Lead')
         theirs = self._lead(self.pkr, full_name='Pkr Lead')
         self._as(self._user('Counselor'))
@@ -672,13 +654,16 @@ class ListParamTests(FlowTestCase):
                 response = self.client.get('/api/leads/', params)
                 self.assertIn(response.status_code, (200, 400))
                 if response.status_code == 200:
-                    self.assertNotIn(theirs.id, ids(response))
                     self.assertLessEqual(response.data['page_size'], 100)
+        # Branch params are ignored: every lead is listed.
+        for params in ({'branch_id': self.pkr.id}, {'branch': self.ktm.id}, {'branch__in': 'a,b'}):
+            with self.subTest(params=params):
+                self.assertIn(theirs.id, ids(self.client.get('/api/leads/', params)))
         for url in ('/api/followups/', '/api/followups/summary/', '/api/calls/summary/', '/api/leads/summary/'):
             with self.subTest(url=url):
                 self.assertIn(self.client.get(url, {'due': 'never', 'search': '%'}).status_code, (200, 400))
 
-    def test_staff_bad_branch_pick_does_not_crash_lead_counts(self):
+    def test_a_bad_branch_id_does_not_crash_lead_counts(self):
         self._as(self.admin)
         self.client.raise_request_exception = False
         self.assertEqual(self.client.get('/api/leads/summary/', {'branch_id': 'abc'}).status_code, 200)
@@ -687,7 +672,7 @@ class ListParamTests(FlowTestCase):
 
 
 class StoredFileTests(FlowTestCase):
-    """/api/files/: a document of another branch stays hidden."""
+    """/api/files/: a stored file is served when a record the user can see holds it."""
 
     class Bucket:
         def __init__(self, files):
@@ -713,15 +698,12 @@ class StoredFileTests(FlowTestCase):
             lead=pkr_lead, document_type='ID', file='/api/files/uploads/pkr-id.pdf', branch=self.pkr,
         )
 
-    def test_own_document_pointing_at_another_branch_file_does_not_unlock_it(self):
-        ktm_lead = self._lead(self.ktm)
+    def test_a_document_of_another_branch_is_served(self):
         self._as(self._user('Counselor'))
-        self.assertEqual(self.client.get('/api/files/uploads/pkr-id.pdf').status_code, 404)
-        added = self.client.post(f'/api/leads/{ktm_lead.id}/documents/', {
-            'document_type': 'ID', 'file': 'https://anything.example.com/uploads/pkr-id.pdf',
-        }, format='json')
-        self.assertEqual(added.status_code, 201, added.data)
-        self.assertEqual(self.client.get('/api/files/uploads/pkr-id.pdf').status_code, 404)
+        response = self.client.get('/api/files/uploads/pkr-id.pdf')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b'pokhara citizenship')
+        self.assertEqual(self.client.get('/api/files/uploads/loose.pdf').status_code, 404)
 
 
 class IntakeFlowTests(APITestCase):
@@ -829,7 +811,8 @@ class SignInFlowTests(FlowTestCase):
         for name in ('access_token', 'refresh_token'):
             self.assertTrue(response.cookies[name]['httponly'], name)
         me = self.client.get('/api/users/me/').data
-        self.assertEqual((me['id'], me['branch'], me['is_staff']), (user.id, self.ktm.id, False))
+        self.assertEqual((me['id'], me['is_staff']), (user.id, False))
+        self.assertNotIn('branch', me)
         self.assertIn('lead.add_lead', me['user_permissions'])
         self.assertNotIn('lead.delete_lead', me['user_permissions'])
 
@@ -884,17 +867,16 @@ class UserAdminTests(FlowTestCase):
         }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
         new = User.objects.get(email='new@flow.test')
-        self.assertEqual((new.is_staff, new.is_superuser, new.branch), (False, False, self.ktm))
+        self.assertEqual((new.is_staff, new.is_superuser, new.branch), (False, False, None))
 
-    def test_branch_user_list_shows_only_their_branch(self):
+    def test_user_list_shows_users_of_every_branch(self):
         manager = self._user('Branch Manager')
         pkr_user = self._user('Counselor', branch='pkr')
         self._as(manager)
         listed = ids(self.client.get('/api/users/', {'page_size': 100}))
-        self.assertIn(manager.id, listed)
-        self.assertNotIn(pkr_user.id, listed)
-        self.assertNotIn(self.admin.id, listed)
-        self.assertEqual(self.client.get(f'/api/users/{pkr_user.id}/').status_code, 404)
+        self.assertTrue({manager.id, pkr_user.id, self.admin.id} <= set(listed))
+        self.assertEqual(self.client.get(f'/api/users/{pkr_user.id}/').status_code, 200)
+        self.assertEqual(ids(self.client.get('/api/users/', {'page_size': 100, 'branch_id': self.pkr.id})), listed)
 
     def test_branch_user_cannot_delete_a_superuser(self):
         manager = give_rights(self._user(), 'account.view_user', 'account.delete_user')

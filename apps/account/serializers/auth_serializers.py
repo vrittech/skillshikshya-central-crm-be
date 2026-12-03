@@ -7,7 +7,7 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken
 from rest_framework_simplejwt.utils import get_md5_hash_password
 
-from apps.account.models import User, branch_refusal
+from apps.account.models import User
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -33,9 +33,6 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             )
         if not user.email_verified:
             raise serializers.ValidationError('Confirm your email first: open the link in your invite.')
-        refusal = branch_refusal(user)
-        if refusal:
-            raise serializers.ValidationError(refusal)
 
         self.user = user
         refresh = self.get_token(user)
@@ -46,9 +43,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         }
 
 
-class BranchCheckedRefreshSerializer(TokenRefreshSerializer):
-    """Signs the user out at refresh when their branch was taken away, never
-    set or made inactive, or when their password changed after sign-in."""
+class CheckedRefreshSerializer(TokenRefreshSerializer):
+    """Signs the user out at refresh when their account is gone or their
+    password changed after sign-in."""
 
     def validate(self, attrs):
         try:
@@ -62,7 +59,4 @@ class BranchCheckedRefreshSerializer(TokenRefreshSerializer):
             raise AuthenticationFailed('Sign in again.')
         if token.get(api_settings.REVOKE_TOKEN_CLAIM) != get_md5_hash_password(user.password):
             raise AuthenticationFailed('Your password was changed. Sign in again.')
-        refusal = branch_refusal(user)
-        if refusal:
-            raise AuthenticationFailed(refusal)
         return data

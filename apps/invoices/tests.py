@@ -185,11 +185,11 @@ class InvoiceEndpointTests(InvoiceTestBase):
         denied = self.client.get('/api/invoices/email-config/')
         self.assertIn(denied.status_code, (403, 401))
 
-class InvoiceBranchScopingTests(InvoiceTestBase):
-    def test_branch_scoping_on_invoice_list(self):
+class InvoiceNoBranchTests(InvoiceTestBase):
+    def test_every_invoice_is_listed_and_branch_id_does_not_filter(self):
         from apps.invoices.models import Invoice as Inv
         branch2 = Branch.objects.create(name='Pokhara', code='PKR')
-        inv1 = Inv.objects.create(
+        Inv.objects.create(
             enrollment=self.enrollment, type='enrollment',
             course_name='X', amount=28000, branch=self.branch,
         )
@@ -204,26 +204,20 @@ class InvoiceBranchScopingTests(InvoiceTestBase):
             course_name='Y', amount=100, branch=branch2,
         )
 
-        # staff sees all
-        response = self.client.get('/api/invoices/')
-        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(self.client.get('/api/invoices/').data['count'], 2)
+        self.assertEqual(self.client.get(f'/api/invoices/?branch_id={self.branch.id}').data['count'], 2)
 
-        # staff filtered by branch_id
-        filtered = self.client.get(f'/api/invoices/?branch_id={self.branch.id}')
-        self.assertEqual(filtered.data['count'], 1)
-        self.assertEqual(filtered.data['results'][0]['id'], inv1.id)
-
-        # non-staff locked to their own branch
         counselor = User.objects.create_user(
             email='br@t.com', name='BR', password='x', branch=self.branch,
         )
         give_view_rights(counselor)
         self.client.force_authenticate(counselor)
-        scoped = self.client.get('/api/invoices/')
-        self.assertEqual(scoped.data['count'], 1)
-        self.assertEqual(scoped.data['results'][0]['branch'], self.branch.id)
+        response = self.client.get('/api/invoices/')
+        self.assertEqual(response.data['count'], 2)
+        self.assertNotIn('branch', response.data['results'][0])
+        self.assertNotIn('branch_name', response.data['results'][0])
 
-    def test_new_invoices_snapshot_enrollment_branch(self):
+    def test_new_invoices_have_no_branch(self):
         lead3 = Lead.objects.create(
             full_name='Branchy', phone='3',
         )
@@ -233,7 +227,7 @@ class InvoiceBranchScopingTests(InvoiceTestBase):
             branch=self.branch,
         )
         invoice = create_invoice(enrollment=enr, invoice_type='enrollment', amount=10)
-        self.assertEqual(invoice.branch_id, self.branch.id)
+        self.assertIsNone(invoice.branch_id)
 
 
 class InvoiceCancelTests(InvoiceTestBase):

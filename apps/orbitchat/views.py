@@ -1,8 +1,7 @@
 """Settings › Orbit chat. Admins only.
 
-GET shows the account (never the password), the branch new leads go to, the
-switch and the last run. PUT saves the account and branch (a blank password
-keeps the saved one); DELETE removes the account and turns the switch off.
+GET shows the account (never the password), the switch and the last run.
+PUT saves the account (a blank password keeps the saved one); DELETE removes the account and turns the switch off.
 The switch (POST on, DELETE off) starts from the moment it is turned on:
 contacts made before then are never imported. Check now runs the sync at once.
 """
@@ -14,7 +13,6 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 
-from apps.lead.intake import website_branch
 from apps.orbitchat.client import orbitchat_config, run_test
 from apps.orbitchat.models import OrbitChatContact, OrbitChatSettings
 from apps.orbitchat.serializers import OrbitChatSettingsSerializer, OrbitChatTestSerializer
@@ -30,13 +28,11 @@ def _person(user):
 def _payload():
     row = OrbitChatSettings.load()
     cfg = orbitchat_config()
-    branch = (row.branch if row else None) or website_branch()
     return {
         'source': 'saved' if cfg.ready else 'none',
         'ready': cfg.ready,
         'email': cfg.email,
         'password_set': bool(cfg.password),
-        'branch': {'id': branch.id, 'name': branch.name} if branch else None,
         'is_enabled': bool(row and row.is_enabled),
         'sync_from': row.sync_from if row else None,
         'last_run_at': row.last_run_at if row else None,
@@ -68,7 +64,6 @@ def orbitchat_settings(request):
             return Response({'password': ['Enter the password.']}, status=status.HTTP_400_BAD_REQUEST)
         row.email = data['email'].strip()
         row.password = password
-        row.branch = data['branch']
         row.last_error = ''
     row.updated_by = request.user
     row.save()

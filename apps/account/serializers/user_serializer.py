@@ -15,12 +15,11 @@ class UserSerializer(serializers.ModelSerializer):
     # Administrator: is_staff and is_superuser together, as createsuperuser makes them.
     is_admin = serializers.BooleanField(write_only=True, required=False)
     user_permissions = serializers.SerializerMethodField()
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     call_seconds_balance = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = User
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             'is_staff', 'is_superuser', 'user_permissions', 'last_login', 'created_at', 'updated_at',
             'email_verified',
@@ -30,15 +29,7 @@ class UserSerializer(serializers.ModelSerializer):
         return sorted(obj.get_all_permissions())
 
     def validate(self, attrs):
-        attrs = self._check_rights(attrs)
-        # Everyone but staff works inside one branch.
-        target = self.instance
-        staff = attrs['is_staff'] if 'is_staff' in attrs else _is_admin(target)
-        if not staff:
-            branch = attrs['branch'] if 'branch' in attrs else getattr(target, 'branch', None)
-            if branch is None:
-                raise serializers.ValidationError({'branch': ['Pick a branch.']})
-        return attrs
+        return self._check_rights(attrs)
 
     def _check_rights(self, attrs):
         """Who may give which rights.
@@ -46,10 +37,9 @@ class UserSerializer(serializers.ModelSerializer):
         Staff may do anything, except that only a superuser edits a superuser.
         Only an administrator (a superuser) makes or removes administrators,
         and never their own rights, so there is always one left.
-        Other users with add/change user rights (e.g. a branch manager):
-        - can't edit staff, or change their own roles, branch or active state;
-        - can't give a role with a right they don't have themselves;
-        - keep the users they add or edit inside their own branch.
+        Other users with add/change user rights (e.g. a manager):
+        - can't edit staff, or change their own roles, workspaces or active state;
+        - can't give a role with a right they don't have themselves.
         """
         request = self.context.get('request')
         actor = getattr(request, 'user', None)
@@ -74,10 +64,10 @@ class UserSerializer(serializers.ModelSerializer):
         if target is not None and target.is_staff:
             raise serializers.ValidationError('Only staff can change a staff user.')
         if target is not None and target.pk == actor.pk:
-            for field in ('groups', 'branch', 'is_active', 'workspaces'):
+            for field in ('groups', 'is_active', 'workspaces'):
                 if field in attrs:
                     raise serializers.ValidationError(
-                        {field: ['You can’t change your own roles, branch, workspaces or active state.']}
+                        {field: ['You can’t change your own roles, workspaces or active state.']}
                     )
         allowed = set(open_workspace_ids(actor))
         for workspace in attrs.get('workspaces') or []:
@@ -95,13 +85,6 @@ class UserSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'groups': [f'You can’t give the {group.name} role: it has rights you don’t have.']}
                 )
-        if actor.branch_id is not None:
-            if target is not None and target.branch_id != actor.branch_id:
-                raise serializers.ValidationError('You can only change users of your own branch.')
-            if 'branch' in attrs and attrs['branch'] != actor.branch:
-                raise serializers.ValidationError({'branch': ['Pick your own branch.']})
-            if target is None:
-                attrs['branch'] = actor.branch
         return attrs
 
     def create(self, validated_data):
@@ -138,14 +121,13 @@ class UserSerializer(serializers.ModelSerializer):
 
 class UserMiniSerializer(serializers.ModelSerializer):
     user_permissions = serializers.SerializerMethodField()
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     # The workspaces this user may open, for the switcher.
     open_workspaces = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
-            'id', 'name', 'email', 'is_staff', 'is_superuser', 'branch', 'branch_name', 'groups',
+            'id', 'name', 'email', 'is_staff', 'is_superuser', 'groups',
             'user_permissions', 'open_workspaces',
         ]
 

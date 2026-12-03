@@ -25,7 +25,7 @@ def send_email_task(self, log_id):
     from apps.global_config.mailer import deliver, error_text
     from apps.global_config.models import EmailLog
 
-    log = EmailLog.objects.select_related('enrollment', 'invoice', 'branch').filter(pk=log_id).first()
+    log = EmailLog.objects.select_related('enrollment', 'invoice').filter(pk=log_id).first()
     if log is None or log.status != EmailLog.Status.QUEUED:
         return
     reason = _no_longer_needed(log)

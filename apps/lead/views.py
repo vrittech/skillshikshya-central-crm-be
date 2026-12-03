@@ -19,7 +19,6 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.lead import services
-from apps.lead.services import ActionRefused
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
@@ -58,7 +57,6 @@ from apps.lead.filters import (
 )
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs
-from apps.global_config.filters import BranchFilterBackend, LeadBranchFilterBackend, walled_branch_id
 from apps.lead.followup_time import reminder_for
 
 # Left out of a lead row's last activity: calls have their own column, the rest are the system's.
@@ -72,13 +70,7 @@ LIST_SKIPPED_ACTIVITY = (
 class ConfigViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = OPEN
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
-    # Statuses, sources and the rest with no branch are shared by every branch.
-    shared_when_no_branch = True
-
-    def perform_create(self, serializer):
-        # A branch user's new item is their branch's; staff may share it with every branch.
-        serializer.save(branch=new_record_branch(self.request, given=serializer.validated_data.get('branch')))
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
@@ -152,7 +144,7 @@ class LeadSourceViewSet(ConfigViewSet):
         source = self.get_object()
         rows = (
             Lead.objects.filter(source=source)
-            .select_related('status', 'assigned_counselor', 'branch')
+            .select_related('status', 'assigned_counselor')
             .order_by('-created_at')
         )
         page = self.paginate_queryset(rows)
@@ -168,7 +160,6 @@ class LeadSourceViewSet(ConfigViewSet):
                 'assigned_counselor_name': (
                     lead.assigned_counselor.name if lead.assigned_counselor else None
                 ),
-                'branch_name': lead.branch.name if lead.branch else None,
                 'created_at': lead.created_at,
                 'is_archived': lead.is_archived,
                 'is_deleted': lead.is_deleted,
@@ -316,13 +307,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         'recycle_bin': 'lead.delete_lead',
     }
     queryset = Lead.objects.select_related(
-        'source', 'campaign', 'branch', 'priority', 'status',
+        'source', 'campaign', 'priority', 'status',
         'assigned_counselor', 'primary_course', 'created_by', 'updated_by',
         'province', 'city',
     ).prefetch_related('tags')
     pagination_class = CustomPagination
     filterset_class = LeadFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, LeadBranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['full_name', 'username', 'phone', 'email', 'notes', 'reference_number']
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
@@ -395,13 +386,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.lead.phones import phone_matches
 
         leads = phone_matches(*phones, exclude=exclude).select_related(
-            'branch', 'assigned_counselor', 'status',
-        ).prefetch_related('course_interests__course', 'course_interests__branch')
+            'assigned_counselor', 'status',
+        ).prefetch_related('course_interests__course')
         return list(leads[:5])
 
     @action(detail=False, methods=['get'], url_path='phone-match')
     def phone_match(self, request):
-        """Leads in any branch with this phone number. ?exclude= leaves out the lead being edited."""
+        """Leads with this phone number. ?exclude= leaves out the lead being edited."""
         exclude = request.query_params.get('exclude')
         matches = self._phone_matches(
             request.query_params.get('phone', ''),
@@ -444,24 +435,12 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         """Counts for the cards on the lead list, over every lead the user can see.
 
         Days and months are Nepal days and months. A follow-up is the lead's
-        next pending one, of the branch the user sees (as in the follow-up list).
+        next pending one.
         """
-        from apps.lead.filters import (
-            has_enrollment_in, nepal_today_bounds, viewer_branch_id,
-        )
+        from apps.lead.filters import has_enrollment_in, nepal_today_bounds
 
-        visible = LeadBranchFilterBackend().filter_queryset(request, self.get_queryset(), self)
-        pending = visible.filter(has_enrollment_in(Enrollment.Status.PENDING, request))
-        # One row per lead: the branch filter can join enquiries.
-        leads = Lead.objects.filter(pk__in=visible.values('pk'))
-        branch_id = viewer_branch_id(request)
-        if branch_id is not None:
-            leads = leads.annotate(next_followup_at_branch=Subquery(
-                FollowUp.objects.filter(
-                    lead=OuterRef('pk'), status=FollowUp.Status.PENDING, branch_id=branch_id,
-                ).order_by('scheduled_at').values('scheduled_at')[:1]
-            ))
-        next_at = 'next_followup_at' if branch_id is None else 'next_followup_at_branch'
+        leads = self.get_queryset()
+        pending = leads.filter(has_enrollment_in(Enrollment.Status.PENDING))
         today, tomorrow = nepal_today_bounds()
         month = today.replace(day=1)
         last_month = (month - timedelta(days=1)).replace(day=1)
@@ -471,16 +450,14 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             new_last_week=Count('id', filter=Q(
                 created_at__gte=week_ago - timedelta(days=7), created_at__lt=week_ago,
             )),
-            followups_today=Count('id', filter=Q(**{
-                f'{next_at}__gte': today, f'{next_at}__lt': tomorrow,
-            })),
-            followups_overdue=Count('id', filter=Q(**{f'{next_at}__lt': today}, is_converted=False)),
+            followups_today=Count('id', filter=Q(next_followup_at__gte=today, next_followup_at__lt=tomorrow)),
+            followups_overdue=Count('id', filter=Q(next_followup_at__lt=today, is_converted=False)),
             enrolled_this_month=Count('id', filter=Q(is_converted=True, converted_at__gte=month)),
             enrolled_last_month=Count('id', filter=Q(
                 is_converted=True, converted_at__gte=last_month, converted_at__lt=month,
             )),
         )
-        return Response({'pending_enrollment': pending.distinct().count(), **counts})
+        return Response({'pending_enrollment': pending.count(), **counts})
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
@@ -498,7 +475,6 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         return export_response(
             queryset.iterator(chunk_size=500),
             file_type=request.query_params.get('file_type', 'csv'),
-            branch_id=walled_branch_id(request.user),
         )
 
     @action(detail=False, methods=['get'], url_path='import-template')
@@ -507,7 +483,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         (with dropdowns of the CRM's lists)."""
         from apps.lead.imports import template_response
 
-        return template_response(request.query_params.get('file_type', 'csv'), request.user)
+        return template_response(request.query_params.get('file_type', 'csv'))
 
     def _checked_import(self, request):
         from apps.lead.imports import check_file
@@ -515,7 +491,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         serializer = LeadImportSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         upload = serializer.validated_data['file']
-        rows, columns, ignored = check_file(upload, defaults=serializer.defaults(), user=request.user)
+        rows, columns, ignored = check_file(upload, defaults=serializer.defaults())
         return serializer, upload, rows, columns, ignored
 
     @action(
@@ -574,7 +550,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         """Everything about the person, newest first. ?kind= shows one kind."""
         from apps.lead.timeline import lead_timeline, visible_kinds
 
-        items = lead_timeline(self.get_object(), branch_id=walled_branch_id(request.user))
+        items = lead_timeline(self.get_object())
         kinds = visible_kinds(request.user)
         items = [i for i in items if i['kind'] in kinds]
         kind = request.query_params.get('kind')
@@ -618,7 +594,7 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     queryset = FollowUp.objects.none()
     serializer_class = GlobalFollowUpSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = FollowUpFilter
     search_fields = ['lead__full_name', 'lead__phone', 'purpose', 'assigned_to__name']
     ordering_fields = ['scheduled_at', 'created_at']
@@ -626,7 +602,7 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return FollowUp.objects.select_related(
-            'lead', 'lead__primary_course', 'assigned_to', 'branch', 'enrollment__course',
+            'lead', 'lead__primary_course', 'assigned_to', 'enrollment__course',
         )
 
     def get_permissions(self):
@@ -653,7 +629,7 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     queryset = Enrollment.objects.none()
     serializer_class = GlobalEnrollmentSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalEnrollmentFilter
     search_fields = [
         'lead__full_name', 'lead__phone', 'student__full_name', 'student__student_id',
@@ -666,7 +642,7 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         from apps.lead.services import with_seat
 
         return with_seat(Enrollment.objects.select_related(
-            'lead', 'student', 'course', 'branch', 'batch', 'current_batch', 'sold_by',
+            'lead', 'student', 'course', 'batch', 'current_batch', 'sold_by',
         ).prefetch_related('adjustments'))
 
     def get_permissions(self):
@@ -680,7 +656,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     queryset = Payment.objects.none()
     serializer_class = GlobalPaymentSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalPaymentFilter
     search_fields = [
         'enrollment__lead__full_name', 'enrollment__lead__phone', 'enrollment__course__name',
@@ -691,7 +667,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return Payment.objects.select_related(
-            'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'branch',
+            'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by',
         ).prefetch_related('invoices')
 
     def get_permissions(self):
@@ -717,7 +693,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalCallFilter
     search_fields = [
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
@@ -728,7 +704,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return LeadCall.objects.select_related(
-            'lead', 'created_by', 'branch', 'recording',
+            'lead', 'created_by', 'recording',
         )
 
     @action(detail=False, methods=['get'])
@@ -758,7 +734,7 @@ class NotificationViewSet(ReadRights, viewsets.ModelViewSet):
     queryset = Notification.objects.all()
     serializer_class = NotificationSerializer
     pagination_class = CustomPagination
-    # Each user sees their own notifications; they have no branch.
+    # Each user sees their own notifications.
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = NotificationFilter
     ordering_fields = ['created_at']
@@ -799,7 +775,7 @@ class LeadCourseInterestViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_leadcourseinterest'
     serializer_class = LeadCourseInterestSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = LeadCourseInterestFilter
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     ordering_fields = ['created_at']
@@ -807,7 +783,7 @@ class LeadCourseInterestViewSet(ReadRights, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return LeadCourseInterest.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
-            'course', 'counselor', 'source', 'branch', 'created_by',
+            'course', 'counselor', 'source', 'created_by',
         )
 
     def get_permissions(self):
@@ -913,7 +889,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_enrollment'
     serializer_class = EnrollmentSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = EnrollmentFilter
     ordering_fields = ['enrollment_date', 'created_at']
     ordering = ['-enrollment_date']
@@ -936,23 +912,16 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
     def _make(self, serializer):
         """Save a new pending enrollment on the lead in the URL."""
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
+        lead = lead_or_404(self.kwargs['lead_pk'])
         data = serializer.validated_data
-        batch = data.get('batch')
-        # Staff adding an enrollment with a batch: it belongs to the batch's branch.
-        given = data.get('branch') or (batch.branch if batch is not None else None)
-        branch = new_record_branch(self.request, lead, given)
-        self._batch_must_be_of(batch, branch)
-        self._one_place_in(batch, lead)
+        self._one_place_in(data.get('batch'), lead)
         # The agent credited with the sale: picked, else the lead's counselor.
         agent = data.get('sold_by')
         if agent is not None:
-            check_assignee(agent, branch, 'sold_by')
+            check_assignee(agent, 'sold_by')
         else:
             agent = services.default_agent(lead, self.request.user)
-        return serializer.save(
-            lead=lead, created_by=self.request.user, branch=branch, sold_by=agent,
-        )
+        return serializer.save(lead=lead, created_by=self.request.user, sold_by=agent)
 
     @action(detail=False, methods=['post'])
     def enroll(self, request, *args, **kwargs):
@@ -981,14 +950,6 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         )
 
     @staticmethod
-    def _batch_must_be_of(batch, branch):
-        """A batch belongs to one branch; an enrollment can only plan a batch of its own."""
-        if batch is not None and batch.branch_id and branch is not None and batch.branch_id != branch.pk:
-            raise ValidationError({
-                'batch': [f'{batch.name} is a batch of {batch.branch.name}. Pick a batch of {branch.name}.'],
-            })
-
-    @staticmethod
     def _one_place_in(batch, lead, exclude=None):
         """One person has one open enrollment in a batch."""
         if batch is None:
@@ -1000,29 +961,9 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     def perform_update(self, serializer):
         data = serializer.validated_data
         if data.get('sold_by') is not None and data['sold_by'] != serializer.instance.sold_by:
-            check_assignee(
-                data['sold_by'], data.get('branch', serializer.instance.branch), 'sold_by',
-            )
+            check_assignee(data['sold_by'], 'sold_by')
         if data.get('batch') is not None and data['batch'] != serializer.instance.batch:
             self._one_place_in(data['batch'], serializer.instance.lead, exclude=serializer.instance)
-        if 'batch' in data or 'branch' in data:
-            self._batch_must_be_of(
-                data['batch'] if 'batch' in data else serializer.instance.batch,
-                data['branch'] if 'branch' in data else serializer.instance.branch,
-            )
-        branch = serializer.validated_data.get('branch')
-        if (
-            'branch' in serializer.validated_data
-            and walled_branch_id(self.request.user) is not None
-            and branch != serializer.instance.branch
-        ):
-            raise ValidationError({'branch': ['Only staff can move an enrollment to another branch.']})
-        if (
-            'branch' in serializer.validated_data
-            and branch != serializer.instance.branch
-            and serializer.instance.student_id
-        ):
-            raise ValidationError({'branch': ['Use Move branch on the student to change this branch.']})
         serializer.save(updated_by=self.request.user)
 
     # Actions that change an enrollment need change_enrollment, not add_.
@@ -1066,7 +1007,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
             self.permission_denied(request, message="You don't have permission to add payments.")
         agent = body.validated_data.get('sold_by')
         if agent is not None:
-            check_assignee(agent, enrollment.branch, 'sold_by')
+            check_assignee(agent, 'sold_by')
         enrollment = services.confirm_enrollment(
             enrollment, user=request.user, due_dates=body.validated_data.get('due_dates'),
             first_payment=body.validated_data.get('first_payment'), agent=agent,
@@ -1080,7 +1021,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         body = AgentChangeSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         agent = body.validated_data['sold_by']
-        check_assignee(agent, enrollment.branch, 'sold_by')
+        check_assignee(agent, 'sold_by')
         enrollment = services.change_agent(
             enrollment, agent=agent, reason=body.validated_data['reason'], user=request.user,
         )
@@ -1194,21 +1135,14 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     serializer_class = PaymentSerializer
     http_method_names = ['get', 'post', 'head', 'options']
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = PaymentFilter
     ordering_fields = ['payment_date', 'created_at']
     ordering = ['-payment_date']
 
-    # An enrollment's payments show to the branch that has the enrollment now,
-    # also those taken at a branch the student left. Money lists and reports
-    # still count each payment at the branch that took it.
-    branch_field = 'enrollment__branch'
-
     def _enrollments(self, enrollments=Enrollment.objects):
-        """The enrollment in the address, if it is in this user's branch (any branch for staff)."""
-        return branch_enrollments(self.request, self.kwargs['lead_pk'], enrollments).filter(
-            pk=self.kwargs['enrollment_pk'],
-        )
+        """The enrollment in the address."""
+        return enrollments.filter(lead_id=self.kwargs['lead_pk'], pk=self.kwargs['enrollment_pk'])
 
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
@@ -1217,7 +1151,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_create(self, serializer):
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
+        lead = lead_or_404(self.kwargs['lead_pk'])
         enrollment = get_object_or_404(
             self._enrollments(Enrollment.objects.select_for_update().filter(lead=lead)),
         )
@@ -1227,7 +1161,6 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         payment = serializer.save(
             enrollment=enrollment,
             received_by=self.request.user,
-            branch=enrollment.branch,
         )
         services.issue_receipt(payment, user=self.request.user)
 
@@ -1272,8 +1205,6 @@ class AdjustmentViewSet(ReadRights,
     read_perm = 'lead.view_adjustment'
     serializer_class = AdjustmentSerializer
     pagination_class = CustomPagination
-    filter_backends = [BranchFilterBackend]
-    branch_field = 'enrollment__branch'
 
     def get_queryset(self):
         return Adjustment.objects.filter(
@@ -1287,8 +1218,7 @@ class AdjustmentViewSet(ReadRights,
         return [IsAuthenticated()]
 
     def _enrollment(self):
-        enrollments = branch_enrollments(self.request, self.kwargs['lead_pk'])
-        return get_object_or_404(enrollments, pk=self.kwargs['enrollment_pk'])
+        return get_object_or_404(Enrollment, lead_id=self.kwargs['lead_pk'], pk=self.kwargs['enrollment_pk'])
 
     def create(self, request, *args, **kwargs):
         enrollment = self._enrollment()
@@ -1308,15 +1238,16 @@ class EnrollmentHistoryViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     read_perm = 'lead.view_enrollment'
     serializer_class = EnrollmentHistorySerializer
     pagination_class = CustomPagination
-    filter_backends = [BranchFilterBackend]
-    branch_field = 'enrollment__branch'
 
     def get_queryset(self):
         from apps.lead.timeline import MONEY_ACTIONS
 
+        # Rows from the old branch moves stay in the database but are not shown.
         rows = EnrollmentHistory.objects.filter(
             enrollment_id=self.kwargs['enrollment_pk'],
             enrollment__lead_id=self.kwargs['lead_pk'],
+        ).exclude(
+            action=EnrollmentHistory.Action.MOVE_BRANCH,
         ).select_related('performed_by').order_by('-created_at', '-id')
         if not can(self.request.user, 'lead.view_payment'):
             rows = rows.exclude(action__in=MONEY_ACTIONS)
@@ -1328,8 +1259,6 @@ class EnrollmentReminderViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     read_perm = 'lead.view_enrollment'
     serializer_class = ReminderLogSerializer
     pagination_class = CustomPagination
-    filter_backends = [BranchFilterBackend]
-    branch_field = 'enrollment__branch'
 
     def get_queryset(self):
         return ReminderLog.objects.filter(
@@ -1342,7 +1271,7 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_leadcall'
     serializer_class = LeadCallSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = LeadCallFilter
     ordering_fields = ['call_timestamp', 'duration_seconds']
     ordering = ['-call_timestamp']
@@ -1355,15 +1284,11 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         from apps.callminutes.services import charge_for_call
 
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
+        lead = lead_or_404(self.kwargs['lead_pk'])
         instance = charge_for_call(
             user=self.request.user,
             duration_seconds=serializer.validated_data.get('duration_seconds'),
-            create_call=lambda: serializer.save(
-                lead=lead,
-                created_by=self.request.user,
-                branch=new_record_branch(self.request, lead, serializer.validated_data.get('branch')),
-            ),
+            create_call=lambda: serializer.save(lead=lead, created_by=self.request.user),
         )
         lead = instance.lead
         if lead.last_contact_at is None or instance.call_timestamp > lead.last_contact_at:
@@ -1474,7 +1399,7 @@ class LeadActivityViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_leadactivity'
     serializer_class = LeadActivitySerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = LeadActivityFilter
     ordering_fields = ['activity_at']
     ordering = ['-activity_at']
@@ -1483,12 +1408,8 @@ class LeadActivityViewSet(ReadRights, viewsets.ModelViewSet):
         return LeadActivity.objects.filter(lead_id=self.kwargs['lead_pk']).select_related('performed_by')
 
     def perform_create(self, serializer):
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
-        instance = serializer.save(
-            lead=lead,
-            performed_by=self.request.user,
-            branch=new_record_branch(self.request, lead, serializer.validated_data.get('branch')),
-        )
+        lead = lead_or_404(self.kwargs['lead_pk'])
+        instance = serializer.save(lead=lead, performed_by=self.request.user)
         lead = instance.lead
         if lead.last_contact_at is None or instance.activity_at > lead.last_contact_at:
             lead.last_contact_at = instance.activity_at
@@ -1506,7 +1427,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_followup'
     serializer_class = FollowUpSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = FollowUpFilter
     ordering_fields = ['scheduled_at']
     ordering = ['-scheduled_at']
@@ -1517,12 +1438,11 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         )
 
     # Saving a follow-up updates the lead's next follow-up and last contacted
-    # dates (FollowUp.save). It goes to an active user of its branch.
+    # dates (FollowUp.save). It goes to an active user.
     def perform_create(self, serializer):
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
-        branch = new_record_branch(self.request, lead, serializer.validated_data.get('branch'))
-        check_assignee(serializer.validated_data.get('assigned_to'), branch, 'assigned_to')
-        serializer.save(lead=lead, created_by=self.request.user, branch=branch)
+        lead = lead_or_404(self.kwargs['lead_pk'])
+        check_assignee(serializer.validated_data.get('assigned_to'), 'assigned_to')
+        serializer.save(lead=lead, created_by=self.request.user)
         lead.mark_responded()
 
     def perform_update(self, serializer):
@@ -1530,7 +1450,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         data = serializer.validated_data
         assignee = data.get('assigned_to', followup.assigned_to)
         if assignee != followup.assigned_to:
-            check_assignee(assignee, followup.branch, 'assigned_to')
+            check_assignee(assignee, 'assigned_to')
         extra = {}
         # A moved follow-up gets a new reminder (unless one was sent with it).
         when = data.get('scheduled_at')
@@ -1553,7 +1473,7 @@ class LeadDocumentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_leaddocument'
     serializer_class = LeadDocumentSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = LeadDocumentFilter
     ordering_fields = ['uploaded_at']
     ordering = ['-uploaded_at']
@@ -1562,12 +1482,8 @@ class LeadDocumentViewSet(ReadRights, viewsets.ModelViewSet):
         return LeadDocument.objects.filter(lead_id=self.kwargs['lead_pk']).select_related('uploaded_by')
 
     def perform_create(self, serializer):
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
-        serializer.save(
-            lead=lead,
-            uploaded_by=self.request.user,
-            branch=new_record_branch(self.request, lead, serializer.validated_data.get('branch')),
-        )
+        lead = lead_or_404(self.kwargs['lead_pk'])
+        serializer.save(lead=lead, uploaded_by=self.request.user)
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
@@ -1577,32 +1493,9 @@ class LeadDocumentViewSet(ReadRights, viewsets.ModelViewSet):
         return [p() for p in permission_classes]
 
 
-def new_record_branch(request, lead=None, given=None):
-    """The branch a new record belongs to.
-
-    A branch user's own branch, always. For staff (and users with no branch),
-    the branch they sent, else the lead's.
-    """
-    if walled_branch_id(request.user) is not None:
-        return request.user.branch
-    return given or (lead.branch if lead is not None else None)
-
-
-def visible_lead(request, lead_pk):
-    """The lead, if this user may see it (their branch's leads, or all for staff); else 404."""
-    leads = LeadBranchFilterBackend().filter_queryset(
-        request, Lead.objects.filter(is_deleted=False), view=None,
-    )
-    return get_object_or_404(leads, pk=lead_pk)
-
-
-def branch_enrollments(request, lead_pk, enrollments=Enrollment.objects):
-    """The lead's enrollments in this user's branch (in every branch for staff)."""
-    enrollments = enrollments.filter(lead_id=lead_pk)
-    user = request.user
-    if not (user.is_staff or user.is_superuser) and getattr(user, 'branch', None):
-        enrollments = enrollments.filter(branch=user.branch)
-    return enrollments
+def lead_or_404(lead_pk):
+    """The lead in the address, unless it was deleted; else 404."""
+    return get_object_or_404(Lead.objects.filter(is_deleted=False), pk=lead_pk)
 
 
 class VoiceNoteViewSet(ReadRights, 
@@ -1621,13 +1514,9 @@ class VoiceNoteViewSet(ReadRights,
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_queryset(self):
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
+        lead = lead_or_404(self.kwargs['lead_pk'])
         # Call recordings show on their call (calls/{id}/recording/).
         qs = lead.voice_notes.filter(call__isnull=True).select_related('created_by', 'enquiry__course')
-        # A branch hears only its own recordings, as in every list.
-        branch_id = walled_branch_id(self.request.user)
-        if branch_id:
-            qs = qs.filter(branch_id=branch_id)
         enquiry = self.request.query_params.get('enquiry')
         if enquiry:
             qs = qs.filter(enquiry_id=enquiry)
@@ -1644,7 +1533,7 @@ class VoiceNoteViewSet(ReadRights,
     def perform_create(self, serializer):
         from apps.lead import voice_notes
 
-        lead = visible_lead(self.request, self.kwargs['lead_pk'])
+        lead = lead_or_404(self.kwargs['lead_pk'])
         data = serializer.validated_data
         serializer.instance = voice_notes.record(
             data['file'], lead=lead, enquiry=data.get('enquiry'),
@@ -1689,7 +1578,7 @@ class TeamsLicenceViewSet(ReadRights,
 
     serializer_class = TeamsLicenceSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = TeamsLicenceFilter
     search_fields = ['account', 'enrollment__lead__full_name', 'enrollment__student__full_name']
     ordering_fields = ['assigned_at', 'released_at']
@@ -1718,18 +1607,12 @@ class TeamsLicenceViewSet(ReadRights,
             data['email'] = {'status': email.status, 'to': email.to_email, 'error': email.error}
         return Response(data, status=status_code)
 
-    def _check_branch(self, enrollment):
-        branch_id = walled_branch_id(self.request.user)
-        if branch_id is not None and enrollment.branch_id != branch_id:
-            raise ValidationError({'enrollment': 'This enrollment belongs to another branch.'})
-
     def create(self, request, *args, **kwargs):
         from apps.lead.teams import give_licence, send_details
 
         body = GiveLicenceSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         data = body.validated_data
-        self._check_branch(data['enrollment'])
         licence = give_licence(data['enrollment'], teams_account=data['teams_account'], user=request.user)
         email = None
         if data['send_details']:
@@ -1759,23 +1642,13 @@ class TeamsLicenceViewSet(ReadRights,
     def summary(self, request):
         from apps.lead.teams import summary
 
-        return Response(summary(_teams_branch(request)))
-
-
-def _teams_branch(request):
-    """The branch whose Teams accounts to show: the user's own, or ?branch_id for staff."""
-    branch_id = walled_branch_id(request.user)
-    if branch_id is None:
-        picked = request.query_params.get('branch_id')
-        branch_id = int(picked) if picked and picked.isdigit() else None
-    return branch_id
+        return Response(summary())
 
 
 class TeamsAccountViewSet(ReadRights, viewsets.ViewSet):
     """The Teams accounts the institute owns, each with its state.
 
-    GET lists them (?state=, ?search=, ?give_at=<branch> for accounts that can
-    be given at a branch). POST {emails, branch} adds accounts. POST
+    GET lists them (?state=, ?search=). POST {emails} adds accounts. POST
     {id}/retire/ with a reason stops counting one; {id}/restore/ undoes it.
     """
     read_perm = 'lead.view_teamsaccount'
@@ -1791,28 +1664,19 @@ class TeamsAccountViewSet(ReadRights, viewsets.ViewSet):
         return [IsAuthenticated()]
 
     def _account(self, pk):
-        """An account this user may change: their branch's. Shared ones are for staff."""
         from apps.lead.teams import visible_accounts
 
-        branch_id = walled_branch_id(self.request.user)
-        account = get_object_or_404(visible_accounts(branch_id), pk=pk)
-        if branch_id is not None and account.branch_id is None:
-            raise ActionRefused('This account is shared by every branch. An admin can change it.')
-        return account
+        return get_object_or_404(visible_accounts(), pk=pk)
 
     def _row(self, account):
         from apps.lead.teams import account_row, visible_accounts
 
-        branch_id = _teams_branch(self.request)
-        return account_row(visible_accounts(branch_id).get(pk=account.pk), branch_id=branch_id)
+        return account_row(visible_accounts().get(pk=account.pk))
 
     def list(self, request):
         from apps.lead.teams import account_rows
 
-        rows = account_rows(_teams_branch(request))
-        give_at = request.query_params.get('give_at')
-        if give_at and give_at.isdigit():
-            rows = [r for r in rows if r['branch'] in (None, int(give_at))]
+        rows = account_rows()
         state = request.query_params.get('state')
         if state:
             rows = [r for r in rows if r['state'] == state]
@@ -1834,11 +1698,7 @@ class TeamsAccountViewSet(ReadRights, viewsets.ViewSet):
 
         body = AddTeamsAccountsSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        branch = body.validated_data.get('branch')
-        branch_id = walled_branch_id(request.user)
-        if branch_id is not None:
-            branch = request.user.branch
-        added, existing = add_accounts(body.validated_data['emails'], branch=branch, user=request.user)
+        added, existing = add_accounts(body.validated_data['emails'], user=request.user)
         return Response({'added': added, 'existing': existing}, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'])
@@ -1861,4 +1721,4 @@ class TeamsAccountViewSet(ReadRights, viewsets.ViewSet):
     def summary(self, request):
         from apps.lead.teams import summary
 
-        return Response(summary(_teams_branch(request)))
+        return Response(summary())

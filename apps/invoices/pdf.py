@@ -111,7 +111,6 @@ def document_context(invoice):
                 for part in current.installments.all()
             ]
 
-    branch = enrollment.branch
     return {
         'org': organisation(),
         'invoice': invoice,
@@ -119,7 +118,6 @@ def document_context(invoice):
         'title': 'Payment Receipt' if is_receipt else 'Invoice',
         'cancelled': invoice.status == 'cancelled',
         'issued_on': invoice.created_at.astimezone(NEPAL).strftime('%-d %b %Y'),
-        'branch': branch,
         'bill_to': {
             'name': student.full_name if student else lead.display_name,
             'student_id': student.student_id if student else '',

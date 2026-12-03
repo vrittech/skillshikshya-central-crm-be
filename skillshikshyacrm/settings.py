@@ -297,8 +297,6 @@ REST_FRAMEWORK = {
 # The public lead intake (POST /api/public/lead-intake/) needs this value in an
 # X-Intake-Token header. Unset: the intake only works while DEBUG is on.
 LEAD_INTAKE_TOKEN = os.environ.get('LEAD_INTAKE_TOKEN', '')
-# New leads from the intake go to the branch with this code (Sankhamul).
-LEAD_INTAKE_BRANCH_CODE = os.environ.get('LEAD_INTAKE_BRANCH_CODE', 'KTM')
 
 # TidyCal personal access token for the Online counseling page. The token saved
 # on Settings › TidyCal wins over this one.

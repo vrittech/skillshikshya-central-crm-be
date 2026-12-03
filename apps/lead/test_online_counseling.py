@@ -270,7 +270,7 @@ class OnlineCounselingTests(APITestCase):
     def test_upcoming_bookings_with_their_leads(self):
         by_email = Lead.objects.create(full_name='Asha', email='ASHA@example.com', branch=self.branch)
         by_phone = Lead.objects.create(full_name='Bina', phone='9800000200', branch=self.branch)
-        Lead.objects.create(full_name='Elsewhere', email='chet@example.com', branch=self.other_branch)
+        elsewhere = Lead.objects.create(full_name='Elsewhere', email='chet@example.com', branch=self.other_branch)
         fake = FakeTidyCal([
             booking(1, hours=-48),
             booking(2, hours=-0.2, name='Bina', email='bina@example.com', phone='+977 980-000-0200'),
@@ -286,8 +286,8 @@ class OnlineCounselingTests(APITestCase):
         self.assertEqual([r['status'] for r in rows], ['live', 'upcoming', 'upcoming'])
         self.assertEqual(rows[0]['lead']['id'], by_phone.id)
         self.assertEqual(rows[1]['lead']['id'], by_email.id)
-        # A lead in another branch isn't shown to a branch user.
-        self.assertIsNone(rows[2]['lead'])
+        # A lead of another branch is shown too: branches no longer hide anything.
+        self.assertEqual(rows[2]['lead']['id'], elsewhere.id)
         self.assertEqual(rows[1]['booking_type']['title'], 'Free counseling')
         self.assertEqual(rows[1]['duration_minutes'], 30)
         self.assertEqual(rows[1]['questions'], [{'question': 'Which course?', 'answer': 'Python'}])

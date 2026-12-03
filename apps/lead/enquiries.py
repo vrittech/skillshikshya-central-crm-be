@@ -48,11 +48,10 @@ def open_enquiry_for(lead, course, course_name=None):
 
 @transaction.atomic
 def add_enquiry(lead, *, course=None, course_name=None, user=None, source=None, counselor=None,
-                is_primary=False, interest_level=None, branch=None, about='', description=''):
+                is_primary=False, interest_level=None, about='', description=''):
     """A new enquiry, at New. One open enquiry per course per lead.
 
-    The source and counselor default to the lead's; the branch to the branch
-    of the user taking the enquiry, else the lead's.
+    The source and counselor default to the lead's.
     """
     if course is not None and open_enquiry_for(lead, course):
         raise ActionRefused(f'{lead.display_name} already has an open enquiry for {course.name}.')
@@ -66,7 +65,6 @@ def add_enquiry(lead, *, course=None, course_name=None, user=None, source=None, 
         interest_level=interest_level or LeadCourseInterest.InterestLevel.MEDIUM,
         source=source or lead.source,
         counselor=counselor or lead.assigned_counselor,
-        branch=branch or getattr(user, 'branch', None) or lead.branch,
         created_by=user,
     )
 
@@ -135,7 +133,6 @@ def win_for_enrollment(enrollment, *, user):
             is_primary=not lead.course_interests.exists(),
             source=lead.source,
             counselor=lead.assigned_counselor,
-            branch=enrollment.branch or lead.branch,
             created_by=user,
         )
     enquiry.enrollment = enrollment

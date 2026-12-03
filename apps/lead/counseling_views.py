@@ -63,7 +63,7 @@ def counseling_summary(request):
             'account': shown,
             'team': team,
             'live_updates': cfg.live_updates,
-            **counseling.summary(cfg, request, _host(request)),
+            **counseling.summary(cfg, _host(request)),
         })
     except TidyCalError as exc:
         return _tidycal_error(exc)
@@ -86,7 +86,7 @@ def counseling_bookings(request):
     except ValueError:
         page = 1
     try:
-        return Response(counseling.bookings_page(cfg, request, view, page, _host(request)))
+        return Response(counseling.bookings_page(cfg, view, page, _host(request)))
     except TidyCalError as exc:
         return _tidycal_error(exc)
 
@@ -114,7 +114,7 @@ def counseling_calendar(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     try:
-        return Response(counseling.calendar(cfg, request, start, end, _host(request)))
+        return Response(counseling.calendar(cfg, start, end, _host(request)))
     except TidyCalError as exc:
         return _tidycal_error(exc)
 

@@ -3,7 +3,7 @@
 Only contacts created since the switch on Settings › Orbit chat was turned on
 are read, and only those with a phone number become leads; one without a
 number is read again on later runs, in case it shares one. A number that
-matches a lead (any branch) adds the course to that lead instead of making a
+matches a lead adds the course to that lead instead of making a
 second one. Each contact handled is remembered (OrbitChatContact), so it is
 handled once.
 """
@@ -18,7 +18,6 @@ from django.utils import timezone
 
 from apps.course.matching import match_or_create_course
 from apps.lead.enquiries import add_enquiry, open_enquiry_for
-from apps.lead.intake import website_branch
 from apps.lead.models import Lead, LeadCourseInterest, LeadSource
 from apps.lead.phones import phone_matches
 from apps.orbitchat.client import OrbitChatError, contacts_since, orbitchat_config
@@ -74,7 +73,7 @@ def _add_course(lead, course_text, source, primary):
         lead.save(update_fields=['primary_course', 'lead_score'])
 
 
-def handle_contact(raw, branch):
+def handle_contact(raw):
     """Make or match a lead for one Orbit chat contact. Returns what happened."""
     contact = read_contact(raw)
     if not contact.orbit_id or OrbitChatContact.objects.filter(orbit_id=contact.orbit_id).exists():
@@ -95,7 +94,6 @@ def handle_contact(raw, branch):
                 email=contact.email[:254],
                 address=contact.address,
                 source=source,
-                branch=branch,
                 heard_from=source.name,
                 notes=contact.course if len(contact.course) > COURSE_NAME_MAX else '',
                 custom_data={'orbitchat_id': contact.orbit_id, 'orbitchat_channel': contact.channel},
@@ -131,11 +129,10 @@ def run_sync(days=RECENT_DAYS):
     counts = Counter()
     now = timezone.now()
     since = max(row.sync_from or now, now - timedelta(days=days))
-    branch = row.branch or website_branch()
     try:
         for raw in contacts_since(cfg, since):
             try:
-                counts[handle_contact(raw, branch)] += 1
+                counts[handle_contact(raw)] += 1
             except Exception:
                 logger.exception('Orbit chat contact %s could not be handled', raw.get('id'))
                 counts[FAILED] += 1

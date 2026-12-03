@@ -2,9 +2,9 @@
 
 Import reads a CSV or Excel file and checks every row the way the Add lead
 form does, before anything is saved. Names in the file (lead type, source,
-status, course, branch, counselor...) are matched to the CRM's own lists,
+status, course, counselor...) are matched to the CRM's own lists,
 ignoring case and spacing. Defaults picked on the import screen fill the
-blanks. A row whose phone number is already on a lead (any branch), or on an
+blanks. A row whose phone number is already on a lead, or on an
 earlier row of the same file, is a duplicate: skipped unless the user asks
 to import duplicates too. Rows with errors are never imported.
 
@@ -27,7 +27,6 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.utils import timezone
 
-from apps.branch.models import Branch
 from apps.course.models import Course
 from apps.lead.models import (
     Campaign, City, Lead, LeadPriority, LeadSource, LeadStatus, LeadTag,
@@ -72,7 +71,6 @@ IMPORT_COLUMNS = (
     Column('course', 'Course', (
         'primary course', 'interested course', 'course interested', 'course name', 'program',
     )),
-    Column('branch', 'Branch', ('branch name',)),
     Column('counselor', 'Counselor', (
         'counsellor', 'assigned counselor', 'assigned counsellor', 'assigned to', 'assignee',
     )),
@@ -90,7 +88,7 @@ LABEL = {c.key: c.label for c in IMPORT_COLUMNS}
 
 EXPORT_HEADERS = (
     'Reference', 'Full name', 'Username', 'Phone', 'Second phone', 'Email', 'Source',
-    'Campaign', 'Status', 'Priority', 'Course', 'Other courses', 'Branch', 'Counselor',
+    'Campaign', 'Status', 'Priority', 'Course', 'Other courses', 'Counselor',
     'Province', 'City', 'Address', 'Landmark', 'Heard from', 'Expected revenue', 'Tags',
     'Notes', 'Lead score', 'Next follow-up', 'Last contact', 'Enrollments', 'Created by',
     'Created at', 'Updated at',
@@ -222,9 +220,8 @@ class Lookups:
             'status': ('Status', _by_name(_active(LeadStatus.objects.all()))),
             'priority': ('Priority', _by_name(_active(LeadPriority.objects.all()))),
             'course': ('Course', _by_name(_active(Course.objects.all()))),
-            'branch': ('Branch', _by_name(_active(Branch.objects.all()))),
         }
-        users = list(get_user_model().objects.filter(is_active=True).select_related('branch'))
+        users = list(get_user_model().objects.filter(is_active=True))
         self.users_by_email = {u.email.lower(): u for u in users if u.email}
         self.users_by_name = _by_name(users)
         self.provinces = _by_name(_active(Province.objects.all()))
@@ -233,10 +230,10 @@ class Lookups:
         # Leads already in the CRM, by phone key, for the duplicate check.
         self.phones = defaultdict(list)
         rows = Lead.objects.filter(is_deleted=False).values_list(
-            'id', 'reference_number', 'full_name', 'phone', 'secondary_phone', 'branch__name',
+            'id', 'reference_number', 'full_name', 'phone', 'secondary_phone',
         )
-        for pk, ref, name, phone, phone2, branch in rows.iterator(chunk_size=2000):
-            match = {'id': pk, 'reference_number': ref, 'full_name': name, 'branch_name': branch}
+        for pk, ref, name, phone, phone2 in rows.iterator(chunk_size=2000):
+            match = {'id': pk, 'reference_number': ref, 'full_name': name}
             for key in {phone_key(phone), phone_key(phone2)}:
                 if len(key) >= MIN_DIGITS:
                     self.phones[key].append(match)
@@ -296,7 +293,6 @@ class Row:
             'phone': self.values.get('phone', ''),
             'email': self.values.get('email', ''),
             'course': d['primary_course'].name if d.get('primary_course') else '',
-            'branch': d['branch'].name if d.get('branch') else '',
             'counselor': _user_name(d.get('assigned_counselor')),
             'errors': self.errors,
             'warnings': self.warnings,
@@ -337,7 +333,7 @@ def _money(value):
     return amount if amount.is_finite() else None
 
 
-def check_row(row, *, defaults, lookups, walled_branch):
+def check_row(row, *, defaults, lookups):
     v = row.values
     name = v.get('full_name', '')
     if not name:
@@ -362,7 +358,6 @@ def check_row(row, *, defaults, lookups, walled_branch):
     for key, model_field in (
         ('source', 'source'), ('campaign', 'campaign'),
         ('status', 'status'), ('priority', 'priority'), ('course', 'primary_course'),
-        ('branch', 'branch'),
     ):
         value = v.get(key, '')
         if value:
@@ -375,12 +370,6 @@ def check_row(row, *, defaults, lookups, walled_branch):
         if obj is not None:
             row.data[model_field] = obj
 
-    if walled_branch is not None:
-        branch = row.data.get('branch')
-        if branch is not None and branch.pk != walled_branch.pk:
-            row.errors.append(f'You can add leads only to {walled_branch.name}.')
-        row.data['branch'] = walled_branch
-
     counselor_name = v.get('counselor', '')
     if counselor_name:
         counselor, error = lookups.find_user(counselor_name)
@@ -389,14 +378,7 @@ def check_row(row, *, defaults, lookups, walled_branch):
     else:
         counselor = defaults.get('counselor')
     if counselor is not None:
-        branch = row.data.get('branch')
-        if branch is not None and counselor.branch_id and counselor.branch_id != branch.pk:
-            row.errors.append(f'{_user_name(counselor)} is not in {branch.name}.')
-        else:
-            row.data['assigned_counselor'] = counselor
-            # A lead given to a branch's counselor belongs to that branch.
-            if branch is None and counselor.branch_id:
-                row.data['branch'] = counselor.branch
+        row.data['assigned_counselor'] = counselor
 
     province = None
     if v.get('province'):
@@ -445,10 +427,8 @@ def check_row(row, *, defaults, lookups, walled_branch):
             row.warnings.append(f'Tag “{tag_name}” is not in the CRM, so it is left out.')
 
 
-def check_file(upload, *, defaults, user):
+def check_file(upload, *, defaults):
     """Read and check every row. Returns (rows, matched columns, ignored headers)."""
-    from apps.global_config.filters import walled_branch_id
-
     header_row, headers, body = read_file(upload)
     found, ignored = match_headers(headers)
     missing = [LABEL[k] for k in REQUIRED if k not in found.values()]
@@ -459,14 +439,12 @@ def check_file(upload, *, defaults, user):
         )
 
     lookups = Lookups()
-    branch_id = walled_branch_id(user)
-    walled_branch = Branch.objects.filter(pk=branch_id).first() if branch_id else None
 
     rows, first_row_for = [], {}
     for number, cells in body:
         values = {key: (cells[i].strip() if i < len(cells) else '') for i, key in found.items()}
         row = Row(number=number, values=values)
-        check_row(row, defaults=defaults, lookups=lookups, walled_branch=walled_branch)
+        check_row(row, defaults=defaults, lookups=lookups)
         if not row.errors:
             keys = {phone_key(row.data.get('phone')), phone_key(row.data.get('secondary_phone'))}
             keys = [k for k in keys if len(k) >= MIN_DIGITS]
@@ -582,16 +560,9 @@ def _tell_counselors(leads, *, user):
 
 # ----------------------------------------------------------------- template
 
-def _sheet_lists(user):
+def _sheet_lists():
     """The names a template's dropdowns offer."""
-    from apps.global_config.filters import walled_branch_id
-
-    branch_id = walled_branch_id(user)
-    branches = _active(Branch.objects.all())
     users = get_user_model().objects.filter(is_active=True)
-    if branch_id:
-        branches = branches.filter(pk=branch_id)
-        users = users.filter(branch_id=branch_id)
 
     def names(qs):
         return sorted({obj.name for obj in qs if obj.name})
@@ -602,13 +573,12 @@ def _sheet_lists(user):
         'Status': names(_active(LeadStatus.objects.all())),
         'Priority': names(_active(LeadPriority.objects.all())),
         'Course': names(_active(Course.objects.all())),
-        'Branch': names(branches),
         'Counselor': sorted({u.email for u in users if u.email}),
         'Tags': names(_active(LeadTag.objects.all())),
     }
 
 
-def template_response(file_type, user):
+def template_response(file_type):
     headers = [c.label for c in IMPORT_COLUMNS]
     if file_type != 'xlsx':
         return _csv_response([headers], 'lead-import-template.csv')
@@ -633,7 +603,7 @@ def template_response(file_type, user):
             sheet[f'{letter}{r}'].number_format = '@'
 
     lists = book.create_sheet('Lists')
-    for col, (title, values) in enumerate(_sheet_lists(user).items(), start=1):
+    for col, (title, values) in enumerate(_sheet_lists().items(), start=1):
         letter = get_column_letter(col)
         lists.cell(row=1, column=col, value=title).font = Font(bold=True)
         lists.column_dimensions[letter].width = max(16, len(title) + 4)
@@ -658,21 +628,16 @@ def _when(value):
     return value.astimezone(NEPAL).strftime('%Y-%m-%d %H:%M') if value else ''
 
 
-def export_rows(leads, *, branch_id=None):
+def export_rows(leads):
     yield list(EXPORT_HEADERS)
     for lead in leads:
         enquiries = [
             ci for ci in lead.course_interests.all()
             if not ci.is_primary and ci.stage != 'lost'
         ]
-        enrollments = [
-            e for e in lead.enrollments.all() if branch_id is None or e.branch_id == branch_id
-        ]
+        enrollments = list(lead.enrollments.all())
         followups = sorted(
-            (
-                f for f in lead.followups.all()
-                if f.status == 'pending' and (branch_id is None or f.branch_id == branch_id)
-            ),
+            (f for f in lead.followups.all() if f.status == 'pending'),
             key=lambda f: f.scheduled_at,
         )
         yield [
@@ -688,7 +653,6 @@ def export_rows(leads, *, branch_id=None):
             lead.priority.name if lead.priority_id else '',
             lead.primary_course.name if lead.primary_course_id else '',
             '; '.join(ci.course.name if ci.course_id else (ci.course_name or '') for ci in enquiries),
-            lead.branch.name if lead.branch_id else '',
             _user_name(lead.assigned_counselor),
             lead.province.name if lead.province_id else '',
             lead.city.name if lead.city_id else '',
@@ -711,9 +675,9 @@ def export_rows(leads, *, branch_id=None):
         ]
 
 
-def export_response(leads, *, file_type, branch_id=None):
+def export_response(leads, *, file_type):
     stamp = timezone.now().astimezone(NEPAL).strftime('%Y-%m-%d')
-    rows = export_rows(leads, branch_id=branch_id)
+    rows = export_rows(leads)
     if file_type == 'xlsx':
         return _export_xlsx(rows, f'leads-{stamp}.xlsx')
     return _csv_response(rows, f'leads-{stamp}.csv')

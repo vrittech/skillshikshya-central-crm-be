@@ -2,8 +2,7 @@
 
 "+977 980-000-0700", "9779800000700" and "9800000700" are the same number:
 only digits count, a leading 977 is dropped, and the last 10 digits are
-compared. Matching looks across all branches, because a person may ask at
-any branch.
+compared.
 """
 import re
 

@@ -16,7 +16,7 @@ def _owner(call, user):
     counselor = call.lead.assigned_counselor
     if counselor is not None:
         try:
-            check_assignee(counselor, call.branch, 'assigned_to')
+            check_assignee(counselor, 'assigned_to')
             return counselor
         except ValidationError:
             pass
@@ -37,7 +37,7 @@ def sync_call_followup(call, user):
     if followup is None:
         return FollowUp.objects.create(
             lead=call.lead, call=call, scheduled_at=when, reminder_at=reminder_for(when),
-            assigned_to=_owner(call, user), purpose=purpose, branch=call.branch, created_by=user,
+            assigned_to=_owner(call, user), purpose=purpose, created_by=user,
         )
     if followup.scheduled_at != when:
         followup.scheduled_at = when

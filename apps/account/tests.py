@@ -52,7 +52,10 @@ class DefaultRolesTests(APITestCase):
         listed = set(PermissionViewSet.queryset.values_list('pk', flat=True))
         roles = ['Branch Manager', 'Counselor', 'Accountant', 'Front Desk', 'Trainer', 'Digital Marketing']
         for group in Group.objects.filter(name__in=roles):
-            missing = group.permissions.exclude(pk__in=listed).values_list('codename', flat=True)
+            # Branch rights are no longer used, so the role screen hides them.
+            missing = group.permissions.exclude(pk__in=listed).exclude(
+                content_type__app_label='branch',
+            ).exclude(codename='move_branch').values_list('codename', flat=True)
             self.assertEqual(list(missing), [], group.name)
 
 
@@ -65,7 +68,6 @@ class UserRightsTests(APITestCase):
         from apps.branch.models import Branch
 
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
-        self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         perms = Permission.objects.filter(
             content_type__app_label='account', codename__in=['add_user', 'change_user', 'view_user'],
         )
@@ -90,7 +92,7 @@ class UserRightsTests(APITestCase):
         self.assertNotIn('access_token', response.cookies)
         self.assertNotIn('refresh_token', response.cookies)
         new = User.objects.get(email='new@test.com')
-        self.assertEqual(new.branch, self.ktm)  # kept in the manager's branch
+        self.assertIsNone(new.branch)
         # Invited: they set their own password from the email.
         self.assertFalse(new.has_usable_password())
         self.assertFalse(new.email_verified)
@@ -99,14 +101,12 @@ class UserRightsTests(APITestCase):
         response = self._register(groups=[self.admin_role.id])
         self.assertEqual(response.status_code, 400)
         self.assertIn('Test admin', str(response.data['groups']))
-        self.assertEqual(self._register(branch=self.pkr.id).status_code, 400)
 
     def test_cannot_raise_own_rights_or_touch_staff(self):
         me = f'/api/users/{self.manager.id}/'
         self.assertEqual(self.client.patch(me, {'groups': [self.admin_role.id]}, format='json').status_code, 400)
-        self.assertEqual(self.client.patch(me, {'branch': None}, format='json').status_code, 400)
         self.assertEqual(self.client.patch(me, {'name': 'Manager K'}, format='json').status_code, 200)
-        # Staff and superusers are out of reach (other branch, or staff).
+        # Staff and superusers are out of reach.
         staff = f'/api/users/{self.staff.id}/'
         self.assertIn(self.client.patch(staff, {'password': 'x12345678'}, format='json').status_code, (400, 404))
         self.staff.refresh_from_db()
@@ -436,8 +436,8 @@ class RoleApiTests(APITestCase):
         self.assertFalse(any('.' in s for s in sections))
 
 
-class BranchRequiredTests(APITestCase):
-    """Everyone but staff works inside one branch."""
+class NoBranchSignInTests(APITestCase):
+    """Branches are gone: no one needs one to be added, sign in or stay signed in."""
 
     def setUp(self):
         from django.core.cache import cache
@@ -449,53 +449,55 @@ class BranchRequiredTests(APITestCase):
         self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='pass', is_staff=True)
         self.client.force_authenticate(self.admin)
 
-    def _register(self, **body):
-        return self.client.post('/api/auth/register/', {
-            'email': 'new@test.com', 'name': 'New', 'password': 'Secret123!', **body,
-        }, format='json')
-
     def _sign_in(self, email):
         self.client.force_authenticate(None)
         return self.client.post('/api/auth/login/', {'email': email, 'password': 'pass'}, format='json')
 
-    def test_new_user_needs_a_branch(self):
-        response = self._register()
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data['branch'], ['Pick a branch.'])
-        self.assertEqual(self._register(branch=self.ktm.id).status_code, 201)
+    def test_new_user_needs_no_branch(self):
+        response = self.client.post('/api/auth/register/', {
+            'email': 'new@test.com', 'name': 'New', 'password': 'Secret123!', 'branch': self.ktm.id,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(User.objects.get(email='new@test.com').branch)  # a sent branch is ignored
+        self.assertNotIn('branch', response.data['user'])
 
-    def test_branch_cannot_be_taken_off_a_user(self):
-        user = User.objects.create_user(email='u@test.com', name='U', password='pass', branch=self.ktm)
-        url = f'/api/users/{user.id}/'
-        self.assertEqual(self.client.patch(url, {'branch': None}, format='json').status_code, 400)
-        self.assertEqual(self.client.patch(url, {'name': 'U2'}, format='json').status_code, 200)
-        # An older user saved without a branch must get one with the next edit.
+    def test_user_without_a_branch_is_edited_and_has_no_branch_fields(self):
         old = User.objects.create_user(email='old@test.com', name='Old', password='pass')
         response = self.client.patch(f'/api/users/{old.id}/', {'name': 'Old 2'}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('branch', response.data)
-        # Staff need no branch.
-        response = self.client.patch(f'/api/users/{self.admin.id}/', {'name': 'Admin 2'}, format='json')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn('branch', response.data)
+        self.assertNotIn('branch_name', response.data)
 
-    def test_user_without_a_branch_cannot_sign_in(self):
+    def test_user_without_a_branch_signs_in_and_refreshes(self):
         User.objects.create_user(email='nob@test.com', name='No branch', password='pass')
-        User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
         response = self._sign_in('nob@test.com')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('Your account has no branch yet', str(response.data))
-        self.assertNotIn('access_token', response.cookies)
-        self.assertEqual(self._sign_in('ktm@test.com').status_code, 200)
-        self.assertEqual(self._sign_in('a@test.com').status_code, 200)  # staff
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn('access_token', response.cookies)
+        me = self.client.get('/api/users/me/')
+        self.assertEqual(me.status_code, 200)
+        self.assertNotIn('branch', me.data)
+        self.assertEqual(self.client.post('/api/auth/refresh/', {}, format='json').status_code, 200)
+        self.assertEqual(self.client.get('/api/users/me/').status_code, 200)
 
-    def test_losing_the_branch_signs_the_user_out(self):
+    def test_losing_or_closing_the_branch_does_not_sign_the_user_out(self):
         user = User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
         self.assertEqual(self._sign_in('ktm@test.com').status_code, 200)
+        self.ktm.is_active = False
+        self.ktm.save()
         self.assertEqual(self.client.get('/api/users/me/').status_code, 200)
+        self.assertEqual(self.client.post('/api/auth/refresh/', {}, format='json').status_code, 200)
         user.branch = None
         user.save(update_fields=['branch'])
-        self.assertEqual(self.client.get('/api/users/me/').status_code, 401)
-        self.assertEqual(self.client.post('/api/auth/refresh/', {}, format='json').status_code, 401)
+        self.assertEqual(self.client.get('/api/users/me/').status_code, 200)
+        self.assertEqual(self.client.post('/api/auth/refresh/', {}, format='json').status_code, 200)
+
+    def test_user_of_an_inactive_branch_signs_in(self):
+        User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
+        self.ktm.is_active = False
+        self.ktm.save()
+        response = self._sign_in('ktm@test.com')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn('access_token', response.cookies)
 
 
 class AdministratorSwitchTests(APITestCase):
@@ -515,7 +517,7 @@ class AdministratorSwitchTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         boss = User.objects.get(email='boss@test.com')
         self.assertTrue(boss.is_staff and boss.is_superuser)
-        self.assertIsNone(boss.branch)  # administrators need no branch
+        self.assertIsNone(boss.branch)
         self.assertNotIn('is_admin', response.data['user'])
 
     def test_make_and_remove_an_administrator(self):
@@ -529,14 +531,12 @@ class AdministratorSwitchTests(APITestCase):
         user.refresh_from_db()
         self.assertFalse(user.is_staff or user.is_superuser)
 
-    def test_removing_needs_a_branch(self):
+    def test_removing_needs_no_branch(self):
         boss = User.objects.create_superuser(email='boss@test.com', name='Boss', password='pass')
-        url = f'/api/users/{boss.id}/'
-        response = self.client.patch(url, {'is_admin': False}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data['branch'], ['Pick a branch.'])
-        response = self.client.patch(url, {'is_admin': False, 'branch': self.ktm.id}, format='json')
-        self.assertEqual(response.status_code, 200)
+        response = self.client.patch(f'/api/users/{boss.id}/', {'is_admin': False}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        boss.refresh_from_db()
+        self.assertFalse(boss.is_staff or boss.is_superuser)
 
     def test_not_your_own(self):
         response = self.client.patch(f'/api/users/{self.admin.id}/', {'is_admin': False}, format='json')
@@ -784,43 +784,6 @@ class SessionCookieTests(APITestCase):
         response = self._logout()
         self.assertEqual(response.status_code, 200)
         self._assert_cookies_cleared(response)
-
-
-class InactiveBranchTests(APITestCase):
-    """Users of an inactive branch can't sign in and are signed out."""
-
-    def setUp(self):
-        from django.core.cache import cache
-
-        from apps.branch.models import Branch
-
-        cache.clear()  # sign-in attempts are rate limited
-        self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
-        User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
-        User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True)
-
-    def _sign_in(self, email):
-        return self.client.post('/api/auth/login/', {'email': email, 'password': 'pass'}, format='json')
-
-    def test_inactive_branch_refuses_sign_in(self):
-        self.ktm.is_active = False
-        self.ktm.save()
-        response = self._sign_in('ktm@test.com')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('Your branch is inactive', str(response.data))
-        self.assertNotIn('access_token', response.cookies)
-        self.assertEqual(self._sign_in('admin@test.com').status_code, 200)  # staff
-
-    def test_branch_made_inactive_signs_the_user_out(self):
-        self.assertEqual(self._sign_in('ktm@test.com').status_code, 200)
-        self.assertEqual(self.client.get('/api/users/me/').status_code, 200)
-        self.ktm.is_active = False
-        self.ktm.save()
-        self.assertEqual(self.client.get('/api/users/me/').status_code, 401)
-        self.assertEqual(self.client.post('/api/auth/refresh/', {}, format='json').status_code, 401)
-        self.ktm.is_active = True
-        self.ktm.save()
-        self.assertEqual(self._sign_in('ktm@test.com').status_code, 200)
 
 
 @mock.patch('apps.account.auth_views.send_password_changed_email_task.delay')

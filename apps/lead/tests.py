@@ -298,19 +298,20 @@ class GlobalCallListTests(APITestCase):
         search_lead = self.client.get('/api/calls/?search=Call Person')
         self.assertEqual(search_lead.data['count'], 2)
 
-    def test_branch_scoping_for_non_staff(self):
+    def test_a_user_of_another_branch_sees_every_call(self):
         from apps.branch.models import Branch
-        from apps.lead.models import LeadCall
         other_branch = Branch.objects.create(name='Dharan', code='DHR')
-        other_admin = User.objects.create_user(
+        other_user = User.objects.create_user(
             email='br@test.com', name='BR User', password='x',
             branch=other_branch,
         )
-        LeadCall.objects.filter(id=self.recent_call.id).update(branch=None)
-        give_view_rights(other_admin)
-        self.client.force_authenticate(other_admin)
-        response = self.client.get('/api/calls/')
-        self.assertNotIn(self.recent_call.id, [r['id'] for r in response.data['results']])
+        give_view_rights(other_user)
+        self.client.force_authenticate(other_user)
+        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
+        self.assertEqual(
+            [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
+        )
+        self.assertNotIn('branch_name', response.data['results'][0])
 
 
 class MoneyCannotBeDeletedTests(APITestCase):
@@ -2536,7 +2537,7 @@ class TeamsLicenceTests(APITestCase):
         }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data, {'added': ['a@x.com', 'b@x.com'], 'existing': ['have@x.com']})
-        self.assertEqual(TeamsAccount.objects.get(email='a@x.com').branch, self.ktm)
+        self.assertIsNone(TeamsAccount.objects.get(email='a@x.com').branch)  # a sent branch is ignored
         self.assertEqual(self.client.post(self.ACCOUNTS, {'emails': ['nope']}, format='json').status_code, 400)
 
     def test_only_seated_students_get_one(self):
@@ -2672,12 +2673,12 @@ class TeamsLicenceTests(APITestCase):
         self.assertIsNone(response.data['details_sent_at'])
         self.assertEqual(len(mail.outbox), 0)
 
-    def test_branches_see_their_accounts_and_the_shared_ones(self):
+    def test_every_account_is_listed_and_given_whatever_the_branch(self):
         self._account('ktm@x.com', self.ktm)
         pkr_account = self._account('pkr@x.com', self.pkr)
         shared = self._account('shared@x.com')
         pkr_student = self._student(branch=self.pkr)
-        self._give(pkr_student, shared)
+        self.assertEqual(self._give(pkr_student, shared).status_code, 201)
 
         clerk = User.objects.create_user(
             email='teams-ktm@test.com', name='KTM', password='pass', branch=self.ktm,
@@ -2685,19 +2686,16 @@ class TeamsLicenceTests(APITestCase):
         give_view_rights(clerk)
         self.client.force_authenticate(clerk)
         rows = self._rows()
-        self.assertEqual(set(rows), {'ktm@x.com', 'shared@x.com'})
-        # In use at another branch: no student details.
-        self.assertEqual(rows['shared@x.com']['licence'], {'id': rows['shared@x.com']['licence']['id'], 'other_branch': True})
-        self.assertEqual(self._summary()['total'], 2)
+        self.assertEqual(set(rows), {'ktm@x.com', 'pkr@x.com', 'shared@x.com'})
+        self.assertEqual(rows['shared@x.com']['licence']['name'], pkr_student.lead.full_name)
+        self.assertNotIn('other_branch', rows['shared@x.com']['licence'])
+        self.assertNotIn('branch', rows['ktm@x.com'])
+        self.assertEqual(self._summary()['total'], 3)
 
         self.client.force_authenticate(self.admin)
         ktm_student = self._student(branch=self.ktm)
-        response = self._give(ktm_student, pkr_account)
-        self.assertEqual(response.data['detail'], 'pkr@x.com belongs to Pokhara. Pick an account of this branch.')
-        self.assertEqual(
-            [r['email'] for r in self.client.get(self.ACCOUNTS, {'give_at': self.ktm.id, 'state': 'ready'}).data],
-            ['ktm@x.com'],
-        )
+        self.assertEqual(self._give(ktm_student, pkr_account).status_code, 201)
+        self.assertIsNone(TeamsLicence.objects.get(enrollment=ktm_student).branch)
 
     def test_list_open_licences(self):
         a, b = self._student(), self._student()
@@ -2968,7 +2966,7 @@ class PhoneMatchTests(APITestCase):
 
         add_enquiry(self.lead, course=self.course, user=self.admin)
         row = self.client.get(self.URL, {'phone': '9800000800'}).data[0]
-        self.assertEqual(row['branch_name'], 'Kathmandu')
+        self.assertNotIn('branch_name', row)
         self.assertEqual(
             [(e['course_name'], e['stage']) for e in row['enquiries']], [('Python', 'new')],
         )
@@ -2987,7 +2985,7 @@ class PhoneMatchTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(Lead.objects.count(), 2)
 
-    def test_other_branch_finds_the_lead_and_sees_it_after_taking_an_enquiry(self):
+    def test_a_user_of_another_branch_finds_and_opens_the_lead(self):
         from apps.lead.enquiries import add_enquiry
 
         counselor = User.objects.create_user(
@@ -2996,13 +2994,10 @@ class PhoneMatchTests(APITestCase):
         give_view_rights(counselor)
         self.client.force_authenticate(counselor)
         self.assertEqual(self._match('9800000800'), [self.lead.id])
-        self.assertEqual(self.client.get(f'/api/leads/{self.lead.id}/').status_code, 404)
-
-        enquiry = add_enquiry(self.lead, course=self.course, user=counselor)
-        self.assertEqual(enquiry.branch, self.pkr)
         self.assertEqual(self.client.get(f'/api/leads/{self.lead.id}/').status_code, 200)
         listed = self.client.get('/api/leads/').data['results']
         self.assertEqual([row['id'] for row in listed], [self.lead.id])
+        self.assertIsNone(add_enquiry(self.lead, course=self.course, user=counselor).branch)
 
     @override_settings(LEAD_INTAKE_TOKEN='t')
     def test_intake_from_a_known_number_adds_to_the_same_lead(self):
@@ -3091,7 +3086,9 @@ class VoiceNoteTests(APITestCase):
             (data['content_type'], data['size_bytes'], data['duration_seconds'], data['course_name']),
             ('audio/webm', 11, 42, 'Python'),
         )
-        self.assertEqual((data['created_by_name'], data['branch']), ('Sita', self.ktm.id))
+        self.assertEqual(data['created_by_name'], 'Sita')
+        self.assertNotIn('branch', data)
+        self.assertIsNone(VoiceNote.objects.get(pk=data['id']).branch)
         self.assertNotIn('file', data)
         audio = self.client.get(self._url(rest=f'{data["id"]}/audio/'))
         self.assertEqual(audio.status_code, 200)
@@ -3116,13 +3113,13 @@ class VoiceNoteTests(APITestCase):
         self.client.force_authenticate(viewer)
         self._record(expect=403)
 
-    def test_another_branch_cannot_hear_it(self):
+    def test_a_user_of_another_branch_hears_it(self):
         note = self._record()
         outsider = User.objects.create_user(email='pkr@test.com', name='Pkr', password='pass', branch=self.pkr)
         give_view_rights(outsider)
         self.client.force_authenticate(outsider)
-        self.assertEqual(self.client.get(self._url(rest=f'{note["id"]}/audio/')).status_code, 404)
-        self.assertEqual(self.client.get(self._url()).status_code, 404)
+        self.assertEqual(self.client.get(self._url(rest=f'{note["id"]}/audio/')).status_code, 200)
+        self.assertEqual([n['id'] for n in self.client.get(self._url()).data['results']], [note['id']])
 
     def test_only_the_recorder_or_staff_deletes_and_the_file_goes(self):
         note = self._record()
@@ -3717,15 +3714,17 @@ class PendingEnrollmentTests(SeatTestBase):
         self.assertEqual(sorted(r['id'] for r in listed), sorted([pending.id, pending_pkr.id]))
         self.assertEqual(self.client.get('/api/leads/', {'enrollment_status': 'nope'}).status_code, 400)
 
-    def test_branch_counts_its_own(self):
+    def test_a_user_of_one_branch_counts_every_branch(self):
         pending = self._with_enrollment('pending', self.ktm)
-        self._with_enrollment('pending', self.pkr)
+        pending_pkr = self._with_enrollment('pending', self.pkr)
         clerk = User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
         give_view_rights(clerk)
         self.client.force_authenticate(clerk)
-        self.assertEqual(self.client.get('/api/leads/summary/').data['pending_enrollment'], 1)
-        listed = self.client.get('/api/leads/', {'enrollment_status': 'pending'}).data['results']
-        self.assertEqual([r['id'] for r in listed], [pending.id])
+        summary = self.client.get('/api/leads/summary/', {'branch_id': self.ktm.id}).data
+        self.assertEqual(summary['pending_enrollment'], 2)
+        listed = self.client.get('/api/leads/', {'enrollment_status': 'pending', 'branch_id': self.ktm.id}).data
+        self.assertEqual(sorted(r['id'] for r in listed['results']), sorted([pending.id, pending_pkr.id]))
+
 
 class LeadTimelineTests(SeatTestBase):
     """One list with everything about the person, newest first."""
@@ -3785,7 +3784,7 @@ class LeadTimelineTests(SeatTestBase):
         )
         give_view_rights(outsider)
         self.client.force_authenticate(outsider)
-        self.assertEqual(self.client.get(f'/api/leads/{lead.id}/timeline/').status_code, 404)
+        self.assertEqual(self.client.get(f'/api/leads/{lead.id}/timeline/').data['count'], len(items))
 
 
 class LeadChangeTests(APITestCase):
@@ -3962,8 +3961,8 @@ class FollowUpLeadDatesTests(APITestCase):
         self.assertEqual((self.lead.next_followup_at, self.lead.last_contact_at), (None, done_at))
 
 
-class BranchHistoryTests(APITestCase):
-    """A person who enquired at two branches: each branch sees only its own records in History."""
+class OneHistoryTests(APITestCase):
+    """A person with records saved at two old branches: everyone sees all of them in History."""
 
     def setUp(self):
         from apps.branch.models import Branch
@@ -4022,43 +4021,32 @@ class BranchHistoryTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         return response.data['results']
 
-    def test_the_other_branch_sees_none_of_the_students_or_money(self):
-        items = self._history(self.pkr_user)
-        kinds = {i['kind'] for i in items}
-        self.assertFalse(kinds & {'enrollment', 'batch', 'money', 'teams', 'reminder'})
-        self.assertEqual(
-            sorted((i['title'], i['course'] or i['by']) for i in items if i['kind'] != 'lead'),
-            sorted([('Enquiry added', 'React'), ('Outbound call', 'Pkr Counselor'),
-                    ('Voice note', 'React')]),
-        )
-        self.assertIn('Lead added', {i['title'] for i in items})
-        summary = self.client.get(f'/api/leads/{self.lead.id}/').data['enrollment_summary']
-        self.assertFalse(summary['is_enrolled'])
-        give_view_rights(self.ktm_user)
-        self.client.force_authenticate(self.ktm_user)
-        summary = self.client.get(f'/api/leads/{self.lead.id}/').data['enrollment_summary']
-        self.assertEqual((summary['is_enrolled'], summary['course']), (True, 'Python'))
-
-    def test_each_branch_sees_its_own_and_staff_see_both(self):
-        ktm = self._history(self.ktm_user)
-        self.assertIn('Payment received', {i['title'] for i in ktm})
-        self.assertNotIn('React', {i['course'] for i in ktm})
-        self.assertEqual({i['voice_note'] for i in ktm if i['voice_note']}, {self.ktm_note.id})
-
+    def test_each_branch_user_sees_the_same_history_as_staff(self):
         everything = self._history(self.admin)
         self.assertEqual(
             {i['voice_note'] for i in everything if i['voice_note']},
             {self.ktm_note.id, self.pkr_note.id},
         )
         self.assertEqual({i['course'] for i in everything if i['kind'] == 'enquiry'}, {'Python', 'React'})
+        self.assertIn('Payment received', {i['title'] for i in everything})
+        for user in (self.ktm_user, self.pkr_user):
+            with self.subTest(user=user.name):
+                self.assertEqual(self._history(user), everything)
 
-    def test_the_other_branch_cannot_list_or_play_its_voice_notes(self):
-        give_view_rights(self.pkr_user)
+    def test_each_branch_user_sees_the_student_and_money(self):
+        for user in (self.ktm_user, self.pkr_user):
+            self.client.force_authenticate(user)
+            summary = self.client.get(f'/api/leads/{self.lead.id}/').data['enrollment_summary']
+            self.assertEqual((summary['is_enrolled'], summary['course']), (True, 'Python'), user.name)
+
+    def test_each_branch_user_lists_and_plays_every_voice_note(self):
         self.client.force_authenticate(self.pkr_user)
         url = f'/api/leads/{self.lead.id}/voice-notes/'
         listed = self.client.get(url).data['results']
-        self.assertEqual([n['id'] for n in listed], [self.pkr_note.id])
-        self.assertEqual(self.client.get(f'{url}{self.ktm_note.id}/audio/').status_code, 404)
+        self.assertEqual({n['id'] for n in listed}, {self.ktm_note.id, self.pkr_note.id})
+        with mock.patch('apps.lead.voice_notes.read_file', return_value=b'ktm-voice'):
+            audio = self.client.get(f'{url}{self.ktm_note.id}/audio/')
+        self.assertEqual((audio.status_code, audio.content), (200, b'ktm-voice'))
 
 
 class EmailTests(SeatTestBase):
@@ -4336,7 +4324,8 @@ class LeadImportExportTests(APITestCase):
         )
         row = self._rows(response)[2]
         self.assertEqual(row['status'], 'ready')
-        self.assertEqual((row['course'], row['counselor'], row['branch']), ('Python', 'Sita Rai', 'Kathmandu'))
+        self.assertEqual((row['course'], row['counselor']), ('Python', 'Sita Rai'))
+        self.assertNotIn('branch', row)
 
     def test_file_problems_are_refused(self):
         response = self._preview(self._csv('a,b\n1,2\n', name='leads.xls'))
@@ -4351,15 +4340,17 @@ class LeadImportExportTests(APITestCase):
         response = self._preview(self._csv('Full name,Phone\n'))
         self.assertEqual(response.data['file'][0], 'The file has column names but no leads.')
 
-    def test_counselor_must_be_in_the_lead_branch(self):
+    def test_a_branch_column_is_ignored_and_any_counselor_is_taken(self):
         upload = self._csv(
             'Full name,Phone,Branch,Counselor\n'
             'Asha,9802000001,Pokhara,sita@test.com\n'
             'Bina,9802000002,,Nobody Here\n'
         )
-        rows = self._rows(self._preview(upload))
-        self.assertEqual(rows[2]['errors'], ['Sita Rai is not in Pokhara.'])
+        response = self._preview(upload)
+        rows = self._rows(response)
+        self.assertEqual((rows[2]['status'], rows[2]['errors']), ('ready', []))
         self.assertEqual(rows[3]['errors'], ['Counselor “Nobody Here” is not an active user.'])
+        self.assertIn('Branch', response.data['ignored'])
 
     # ----------------------------------------------------------- import
 
@@ -4423,8 +4414,10 @@ class LeadImportExportTests(APITestCase):
         self.assertIn('Chandra', logs[0].body_html)
         notes = Notification.objects.filter(recipient=self.counselor)
         self.assertEqual([n.message for n in notes], ['3 imported leads have been assigned to you.'])
-        # The leads went to the counselor's branch.
-        self.assertEqual(set(Lead.objects.filter(assigned_counselor=self.counselor).values_list('branch', flat=True)), {self.ktm.pk})
+        # Imported leads get no branch.
+        self.assertEqual(
+            set(Lead.objects.filter(assigned_counselor=self.counselor).values_list('branch', flat=True)), {None},
+        )
 
     def test_one_lead_gets_the_usual_email(self):
         from apps.global_config.models import EmailLog
@@ -4433,7 +4426,7 @@ class LeadImportExportTests(APITestCase):
         logs = EmailLog.objects.filter(kind=EmailLog.Kind.LEAD_ASSIGNED)
         self.assertEqual([log.subject for log in logs], ['New lead assigned: Asha'])
 
-    def test_branch_user_imports_into_their_branch_only(self):
+    def test_a_user_of_one_branch_imports_leads_with_no_branch(self):
         from django.contrib.auth.models import Permission
 
         user = User.objects.create_user(email='ktm@test.com', name='KTM', password='pass', branch=self.ktm)
@@ -4444,14 +4437,9 @@ class LeadImportExportTests(APITestCase):
         user.user_permissions.add(Permission.objects.get(codename='add_lead'))
         user = User.objects.get(pk=user.pk)
         self.client.force_authenticate(user)
-        response = self._import(self._csv(upload))
-        self.assertEqual(response.data['created'], 1, response.data)
-        rows = self._rows(response)
-        self.assertEqual(rows[3]['message'], 'You can add leads only to Kathmandu.')
-        self.assertEqual(Lead.objects.get(pk=rows[2]['lead_id']).branch, self.ktm)
-
-        response = self._preview(self._csv(upload), default_branch=self.pkr.pk)
-        self.assertEqual(response.status_code, 400)
+        response = self._import(self._csv(upload), default_branch=self.pkr.pk)
+        self.assertEqual(response.data['created'], 2, response.data)
+        self.assertFalse(Lead.objects.filter(full_name__in=['Asha', 'Bina']).exclude(branch=None).exists())
 
     def test_editing_keeps_the_import_file(self):
         self._import(self._csv('Full name,Phone\nAsha,9802000001\n'))
@@ -4505,7 +4493,8 @@ class LeadImportExportTests(APITestCase):
         row = rows[1]
         self.assertEqual(row['Full name'], 'राम थापा')
         self.assertNotIn('Lead type', row)
-        self.assertEqual((row['Course'], row['Branch'], row['Counselor']), ('Python', 'Kathmandu', 'Sita Rai'))
+        self.assertEqual((row['Course'], row['Counselor']), ('Python', 'Sita Rai'))
+        self.assertNotIn('Branch', row)
         self.assertEqual((row['Tags'], row['Status'], row['Notes']), ('Hot', 'New', 'Hello'))
 
         # The same file reads back: the names match and the phone makes it a duplicate.
@@ -4516,7 +4505,7 @@ class LeadImportExportTests(APITestCase):
         self.assertEqual(self._rows(response)[3]['counselor'], 'Sita Rai')
         self.assertIn('Reference', response.data['ignored'])
 
-    def test_export_follows_filters_ids_and_branch(self):
+    def test_export_follows_filters_and_ids_but_not_branch(self):
         other = Lead.objects.create(full_name='Pokhara Lead', phone='9805550000', branch=self.pkr)
         archived = Lead.objects.create(full_name='Archived', phone='9805550001', is_archived=True)
 
@@ -4530,9 +4519,11 @@ class LeadImportExportTests(APITestCase):
         self.assertEqual(names(ids=f'{other.pk},{archived.pk}'), ['Pokhara Lead'])
         self.assertEqual(names(search='Pokhara'), ['Pokhara Lead'])
 
+        self.assertEqual(names(branch_id=self.ktm.pk), ['Old Lead', 'Pokhara Lead'])
+
         give_view_rights(self.counselor)
         self.client.force_authenticate(self.counselor)
-        self.assertEqual(names(), ['Old Lead'])
+        self.assertEqual(names(), ['Old Lead', 'Pokhara Lead'])
 
     def test_export_excel(self):
         from io import BytesIO
@@ -4608,22 +4599,16 @@ class IntakeGuardTests(APITestCase):
             codes = [self._post(token='secret', phone_number=f'98000009{i:02d}').status_code for i in range(3)]
         self.assertEqual(codes, [201, 201, 201])
 
-    @override_settings(LEAD_INTAKE_TOKEN='secret', LEAD_INTAKE_BRANCH_CODE='KTM')
-    def test_new_leads_go_to_the_intake_branch(self):
+    @override_settings(LEAD_INTAKE_TOKEN='secret')
+    def test_new_leads_have_no_branch(self):
         from apps.branch.models import Branch
 
-        Branch.objects.create(name='Butwal', code='BTL')
-        main = Branch.objects.create(name='Sankhamul', code='KTM')
+        Branch.objects.create(name='Sankhamul', code='KTM')
         response = self._post(token='secret', course_interests='Python')
         self.assertEqual(response.status_code, 201, response.data)
         lead = Lead.objects.get(id=response.data['id'])
-        self.assertEqual(lead.branch, main)
-        self.assertEqual(lead.course_interests.get().branch, main)
-
-    @override_settings(LEAD_INTAKE_TOKEN='secret', LEAD_INTAKE_BRANCH_CODE='KTM')
-    def test_no_branch_when_the_code_is_missing(self):
-        response = self._post(token='secret')
-        self.assertIsNone(Lead.objects.get(id=response.data['id']).branch)
+        self.assertIsNone(lead.branch)
+        self.assertIsNone(lead.course_interests.get().branch)
 
     @override_settings(LEAD_INTAKE_TOKEN='secret')
     def test_a_new_source_name_is_added_once(self):
@@ -4655,8 +4640,8 @@ class SignInRateLimitTests(APITestCase):
         self.assertNotEqual(other, 429)
 
 
-class BranchScopeTests(SeatTestBase):
-    """Branch users: their lists work, and what they add belongs to their branch."""
+class NoBranchScopeTests(SeatTestBase):
+    """A user of one branch works the records of every branch, and new records get no branch."""
 
     def setUp(self):
         super().setUp()
@@ -4682,7 +4667,7 @@ class BranchScopeTests(SeatTestBase):
             'listed_fee': '30000', 'agreed_amount': '30000', **extra,
         }
 
-    def test_notifications_and_attendance_lists_work(self):
+    def test_notifications_and_attendance_lists_show_every_branch(self):
         from apps.student.models import Attendance
 
         mine = Student.objects.create(full_name='Mine', phone='9800000201', branch=self.ktm)
@@ -4693,12 +4678,12 @@ class BranchScopeTests(SeatTestBase):
         self.client.force_authenticate(self.clerk)
 
         self.assertEqual(self.client.get('/api/notifications/').status_code, 200)
-        response = self.client.get('/api/attendance/')
+        response = self.client.get('/api/attendance/', {'branch_id': self.ktm.id})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([r['student'] for r in response.data['results']], [mine.id])
-        self.assertEqual(self.client.get(f'/api/students/{theirs.id}/attendance/').data['results'], [])
+        self.assertEqual(sorted(r['student'] for r in response.data['results']), sorted([mine.id, theirs.id]))
+        self.assertEqual(len(self.client.get(f'/api/students/{theirs.id}/attendance/').data['results']), 1)
 
-    def test_branch_user_records_take_their_branch(self):
+    def test_new_records_have_no_branch(self):
         lead = self._branch_lead(self.ktm)
         self.client.force_authenticate(self.clerk)
 
@@ -4706,50 +4691,51 @@ class BranchScopeTests(SeatTestBase):
             f'/api/leads/{lead.id}/enrollments/', self._body(branch=self.pkr.id), format='json',
         )
         self.assertEqual(response.status_code, 201, response.data)
+        self.assertNotIn('branch', response.data)
         enrollment = Enrollment.objects.get(id=response.data['id'])
-        self.assertEqual(enrollment.branch, self.ktm)
+        self.assertIsNone(enrollment.branch)
 
         response = self.client.post(self._url(enrollment, 'payments/'), {
             'amount': '1000', 'payment_date': timezone.now().isoformat(), 'payment_method': 'cash',
         }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(Payment.objects.get(id=response.data['id']).branch, self.ktm)
+        self.assertIsNone(Payment.objects.get(id=response.data['id']).branch)
 
         response = self.client.post(f'/api/leads/{lead.id}/followups/', {
             'scheduled_at': timezone.now().isoformat(), 'branch': self.pkr.id,
         }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(FollowUp.objects.get(id=response.data['id']).branch, self.ktm)
+        self.assertIsNone(FollowUp.objects.get(id=response.data['id']).branch)
 
-        moved = self.client.patch(self._url(enrollment), {'branch': self.pkr.id}, format='json')
-        self.assertEqual(moved.status_code, 400)
+        self.client.patch(self._url(enrollment), {'branch': self.pkr.id}, format='json')
         enrollment.refresh_from_db()
-        self.assertEqual(enrollment.branch, self.ktm)
+        self.assertIsNone(enrollment.branch)
 
-    def test_other_branch_lead_and_student_are_not_found(self):
+    def test_a_lead_and_student_of_another_branch_are_worked(self):
         lead = self._branch_lead(self.pkr)
         theirs = Student.objects.create(full_name='Theirs', phone='9800000203', branch=self.pkr)
         self.client.force_authenticate(self.clerk)
 
-        self.assertEqual(
-            self.client.post(f'/api/leads/{lead.id}/enrollments/', self._body(), format='json').status_code, 404,
-        )
-        self.assertEqual(self.client.post(f'/api/leads/{lead.id}/followups/', {
-            'scheduled_at': timezone.now().isoformat(),
-        }, format='json').status_code, 404)
-        self.assertEqual(self.client.post(f'/api/students/{theirs.id}/attendance/', {
-            'date': str(date.today()), 'status': 'present',
-        }, format='json').status_code, 404)
-        self.assertFalse(Enrollment.objects.filter(lead=lead).exists())
-
-    def test_staff_pick_the_branch_or_get_the_leads(self):
-        lead = self._branch_lead(self.pkr)
         response = self.client.post(f'/api/leads/{lead.id}/enrollments/', self._body(), format='json')
-        self.assertEqual(Enrollment.objects.get(id=response.data['id']).branch, self.pkr)
+        self.assertEqual(response.status_code, 201, response.data)
+        response = self.client.post(f'/api/leads/{lead.id}/followups/', {
+            'scheduled_at': timezone.now().isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(Enrollment.objects.get(lead=lead).branch)
+        give_view_rights(self.clerk)
+        self.client.force_authenticate(User.objects.get(pk=self.clerk.pk))
+        self.assertEqual(self.client.get(f'/api/students/{theirs.id}/').status_code, 200)
+
+    def test_an_enrollment_takes_a_batch_of_another_branch(self):
+        lead = self._branch_lead(self.ktm)
+        CourseBatch.objects.filter(pk=self.batch.pk).update(branch=self.pkr)
+        self.client.force_authenticate(self.clerk)
         response = self.client.post(
-            f'/api/leads/{lead.id}/enrollments/', self._body(branch=self.ktm.id), format='json',
+            f'/api/leads/{lead.id}/enrollments/', self._body(batch=self.batch.id), format='json',
         )
-        self.assertEqual(Enrollment.objects.get(id=response.data['id']).branch, self.ktm)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Enrollment.objects.get(id=response.data['id']).batch_id, self.batch.id)
 
     def test_backfill_fills_missing_branches(self):
         import importlib

@@ -15,13 +15,11 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.student.models import Student, StudentDocument, Attendance
 from apps.student.serializers import (
-    BranchMoveSerializer, MoveBranchSerializer, StudentSerializer, StudentListSerializer,
-    StudentDocumentSerializer, AttendanceSerializer,
+    StudentSerializer, StudentListSerializer, StudentDocumentSerializer, AttendanceSerializer,
 )
 from apps.student.filters import StudentFilter, StudentDocumentFilter, AttendanceFilter
 from apps.global_config.pagination import CustomPagination
-from apps.global_config.permissions import IsStaffOrHasPermission, ReadRights, needs
-from apps.global_config.filters import BranchFilterBackend, walled_branch_id
+from apps.global_config.permissions import IsStaffOrHasPermission, ReadRights
 
 
 class StudentViewSet(ReadRights, viewsets.ModelViewSet):
@@ -30,11 +28,11 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         'attendance_profile': 'student.view_attendance',
     }
     queryset = Student.objects.select_related(
-        'source', 'branch', 'assigned_counselor', 'created_by', 'updated_by',
+        'source', 'assigned_counselor', 'created_by', 'updated_by',
     )
     pagination_class = CustomPagination
     filterset_class = StudentFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = [
         'student_id', 'full_name', 'phone', 'email',
         'guardian_name', 'guardian_phone', 'notes',
@@ -72,54 +70,17 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
                 'lead': 'A lead becomes a student when one of their enrollments is '
                         'confirmed. Use Confirm enrollment on the lead.'
             })
-        # A branch user's students are always their own branch's.
-        branch = (
-            self.request.user.branch if walled_branch_id(self.request.user) is not None
-            else serializer.validated_data.get('branch')
-        )
-        if branch is None:
-            raise ValidationError({'branch': ['Pick a branch.']})
-        serializer.save(created_by=self.request.user, branch=branch)
+        serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
-        branch = serializer.validated_data.get('branch')
-        if 'branch' in serializer.validated_data and branch != serializer.instance.branch:
-            raise ValidationError({'branch': ['Use Move branch to change a student’s branch.']})
         serializer.save(updated_by=self.request.user)
 
     def get_permissions(self):
-        if self.action == 'move_branch':
-            return [IsAuthenticated(), needs('student.move_branch')()]
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
         else:
             permission_classes = [IsAuthenticated]
         return [p() for p in permission_classes]
-
-    @action(detail=True, methods=['post'], url_path='move-branch')
-    def move_branch(self, request, pk=None):
-        """Move the student (and their open enrollments) to another branch, with a reason.
-
-        A branch user can only move their own branch's students.
-        """
-        from apps.lead.services import move_student_branch
-
-        student = self.get_object()
-        body = MoveBranchSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        student = move_student_branch(
-            student, body.validated_data['branch'], reason=body.validated_data['reason'], user=request.user,
-        )
-        student = Student.objects.select_related(
-            'source', 'branch', 'assigned_counselor', 'created_by', 'updated_by',
-        ).get(pk=student.pk)
-        return Response(StudentSerializer(student, context=self.get_serializer_context()).data)
-
-    @action(detail=True, methods=['get'], url_path='branch-moves')
-    def branch_moves(self, request, pk=None):
-        """Every branch move of this student, newest first."""
-        moves = self.get_object().branch_moves.select_related('from_branch', 'to_branch', 'moved_by')
-        return Response(BranchMoveSerializer(moves, many=True).data)
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
@@ -129,7 +90,7 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         writer = csv.writer(response)
         writer.writerow([
             'Student ID', 'Full Name', 'Phone', 'Email', 'Gender',
-            'Status', 'Enrolled At', 'Branch', 'Source',
+            'Status', 'Enrolled At', 'Source',
             'Guardian Name', 'Guardian Phone', 'City', 'State',
             'Created At', 'Updated At',
         ])
@@ -139,7 +100,6 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
                 s.get_gender_display() if s.gender else '',
                 s.get_status_display(),
                 s.enrolled_at,
-                s.branch.name if s.branch else '',
                 s.source.name if s.source else '',
                 s.guardian_name, s.guardian_phone,
                 s.city, s.state,
@@ -149,16 +109,15 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
 
 
 def visible_student(request, pk):
-    """The student, if this user may see them (their branch's, or all for staff); else 404."""
-    students = BranchFilterBackend().filter_queryset(request, Student.objects.all(), view=None)
-    return get_object_or_404(students, pk=pk)
+    """The student, or 404."""
+    return get_object_or_404(Student, pk=pk)
 
 
 class StudentDocumentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'student.view_studentdocument'
     serializer_class = StudentDocumentSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = StudentDocumentFilter
     ordering_fields = ['uploaded_at']
     ordering = ['-uploaded_at']
@@ -168,11 +127,7 @@ class StudentDocumentViewSet(ReadRights, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         student = visible_student(self.request, self.kwargs['student_pk'])
-        branch = (
-            self.request.user.branch if walled_branch_id(self.request.user) is not None
-            else serializer.validated_data.get('branch') or student.branch
-        )
-        serializer.save(student=student, uploaded_by=self.request.user, branch=branch)
+        serializer.save(student=student, uploaded_by=self.request.user)
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
@@ -187,9 +142,7 @@ class AttendanceViewSet(ReadRights, viewsets.ModelViewSet):
     queryset = Attendance.objects.all()
     serializer_class = AttendanceSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter, BranchFilterBackend]
-    # Attendance has no branch of its own: it follows the student's.
-    branch_field = 'student__branch'
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = AttendanceFilter
     ordering_fields = ['date', 'created_at']
     ordering = ['-date']

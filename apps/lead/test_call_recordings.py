@@ -105,10 +105,10 @@ class CallRecordingTests(FlowTestCase):
         self.assertFalse(default_storage.exists(key))
         self.assertEqual(self.client.get(self.url).status_code, 404)
 
-    def test_another_branch_cannot_hear_it(self):
+    def test_a_counselor_of_another_branch_hears_it(self):
         self._upload()
         self._as(self._user('Counselor', branch='pkr'))
-        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
 
     def test_uploading_needs_the_right_to_log_calls(self):
         self._as(self._user(name='No rights'))

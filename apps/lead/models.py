@@ -1114,7 +1114,7 @@ class TeamsAccount(models.Model):
     RETIRE_FIELDS = {'is_active', 'retired_at', 'retired_by', 'retire_reason'}
 
     email = models.EmailField(unique=True)
-    # The branch that keeps it. Empty = any branch may give it.
+    # Not used: branches were removed. Kept for the old data.
     branch = models.ForeignKey(
         'branch.Branch', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='teams_accounts',

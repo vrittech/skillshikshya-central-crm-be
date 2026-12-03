@@ -17,7 +17,7 @@ from apps.workspace.scoping import WorkspaceManager, workspace_field
 class OrbitChatSettings(WorkspaceSettings):
     email = models.CharField(max_length=255, blank=True)
     password_encrypted = models.TextField(blank=True)
-    # New leads go here; without one, to the website leads' branch.
+    # Not used: branches were removed. Kept for the old data.
     branch = models.ForeignKey(
         'branch.Branch', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )

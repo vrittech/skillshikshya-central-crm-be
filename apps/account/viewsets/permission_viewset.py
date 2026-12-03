@@ -13,7 +13,6 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
     # rights on roles and permissions would do nothing and are left out.
     queryset = Permission.objects.select_related('content_type').filter(content_type__model__in=[
         'user',
-        'branch',
         'course',
         'leadsource', 'campaign', 'leadstatus', 'leadpriority',
         'leadtag', 'learningmode', 'institution',
@@ -24,7 +23,7 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'coursebatch', 'batch', 'batchcost', 'batchclosing',
         'installment', 'paymentplan', 'adjustment', 'invoice',
         'voicenote', 'teamslicence', 'teamsaccount',
-    ]).exclude(content_type__app_label='auth')
+    ]).exclude(content_type__app_label='auth').exclude(codename='move_branch')
     serializer_class = PermissionSerializer
     permission_classes = [IsAdminUser]
     pagination_class = CustomPagination

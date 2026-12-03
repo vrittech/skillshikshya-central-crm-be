@@ -1,18 +1,10 @@
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, AuthenticationFailed
 
-from apps.account.models import branch_refusal
 from apps.workspace.access import pick_request_workspace
 
 
 class CookieJWTAuthentication(JWTAuthentication):
-    def get_user(self, validated_token):
-        user = super().get_user(validated_token)
-        refusal = branch_refusal(user)
-        if refusal:
-            raise AuthenticationFailed(refusal)
-        return user
-
     def authenticate(self, request):
         result = self._authenticate(request)
         if result is not None:

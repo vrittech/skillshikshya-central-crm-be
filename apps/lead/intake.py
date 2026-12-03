@@ -3,8 +3,7 @@
 It needs the LEAD_INTAKE_TOKEN value in an X-Intake-Token header (without a
 token set, it only works while DEBUG is on), and is limited per IP. A course
 name that matches no course is kept on the enquiry as text; the intake never
-makes new courses. New leads go to the LEAD_INTAKE_BRANCH_CODE branch, and a
-source name the CRM doesn't have yet is added. visited_office (yes/no) says the
+makes new courses. A source name the CRM doesn't have yet is added. visited_office (yes/no) says the
 form was filled at the office; a yes also marks a lead found by phone.
 workspace (a slug, in the body or the query string) picks the workspace the
 lead lands in; without it, the default workspace (B2C).
@@ -17,7 +16,6 @@ from rest_framework.decorators import api_view, permission_classes, throttle_cla
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from apps.branch.models import Branch
 from apps.global_config.throttles import LeadIntakeThrottle
 
 from apps.lead.enquiries import add_enquiry, open_enquiry_for
@@ -43,12 +41,6 @@ def token_ok(request):
         return settings.DEBUG
     given = request.headers.get('X-Intake-Token', '')
     return hmac.compare_digest(given.encode(), expected.encode())
-
-
-def website_branch():
-    """The branch new website leads go to (LEAD_INTAKE_BRANCH_CODE)."""
-    code = settings.LEAD_INTAKE_BRANCH_CODE
-    return Branch.objects.filter(code__iexact=code, is_active=True).first() if code else None
 
 
 def _source(name):
@@ -166,7 +158,6 @@ def _take_lead(data):
         email=email,
         address=address,
         source=source,
-        branch=website_branch(),
         heard_from=heard_from,
         visited_office=visited_office,
         custom_data=custom_data,

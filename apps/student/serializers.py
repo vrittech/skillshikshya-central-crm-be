@@ -1,13 +1,11 @@
 from rest_framework import serializers
-from apps.branch.models import Branch
-from apps.student.models import BranchMove, Student, StudentDocument, Attendance
+from apps.student.models import Student, StudentDocument, Attendance
 from apps.global_config.permissions import can
 from apps.lead.models import Payment
 
 
 class StudentListSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source='source.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
 
@@ -15,7 +13,7 @@ class StudentListSerializer(serializers.ModelSerializer):
         model = Student
         fields = [
             'id', 'student_id', 'full_name', 'phone', 'email',
-            'gender', 'status', 'enrolled_at', 'branch_name',
+            'gender', 'status', 'enrolled_at',
             'source_name', 'assigned_counselor_name', 'created_by_name',
             'created_at',
         ]
@@ -23,7 +21,6 @@ class StudentListSerializer(serializers.ModelSerializer):
 
 class StudentSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source='source.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
@@ -34,7 +31,7 @@ class StudentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Student
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             'student_id', 'created_at', 'updated_at',
             'created_by', 'updated_by',
@@ -84,7 +81,7 @@ class StudentDocumentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StudentDocument
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['student', 'uploaded_by', 'uploaded_at']
 
 
@@ -97,23 +94,3 @@ class AttendanceSerializer(serializers.ModelSerializer):
         model = Attendance
         fields = '__all__'
         read_only_fields = ['student', 'marked_by', 'created_at']
-
-
-class MoveBranchSerializer(serializers.Serializer):
-    """Body of Move branch: the branch to move to and why."""
-
-    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
-    reason = serializers.CharField(max_length=1000)
-
-
-class BranchMoveSerializer(serializers.ModelSerializer):
-    from_branch_name = serializers.CharField(source='from_branch.name', read_only=True, default=None)
-    to_branch_name = serializers.CharField(source='to_branch.name', read_only=True)
-    moved_by_name = serializers.CharField(source='moved_by.name', read_only=True)
-
-    class Meta:
-        model = BranchMove
-        fields = [
-            'id', 'from_branch', 'from_branch_name', 'to_branch', 'to_branch_name',
-            'reason', 'moved_by', 'moved_by_name', 'moved_at',
-        ]

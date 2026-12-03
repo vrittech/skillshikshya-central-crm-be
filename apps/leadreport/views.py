@@ -28,7 +28,7 @@ class ReportViewSet(ReadRights, viewsets.ViewSet):
     def list(self, request):
         return Response({'available_reports': [
             'overview', 'leads-by-status', 'leads-by-source',
-            'leads-by-branch', 'leads-by-campaign', 'leads-by-counselor',
+            'leads-by-campaign', 'leads-by-counselor',
             'lead-trend', 'revenue', 'enrollments', 'conversion',
             'counselor-performance', 'who-owes', 'due-in-month', 'batch-profit',
             'enquiry-funnel', 'agents',
@@ -50,10 +50,6 @@ class ReportViewSet(ReadRights, viewsets.ViewSet):
     @action(detail=False, methods=['get'], url_path='leads-by-source')
     def leads_by_source(self, request):
         return Response(services.leads_by_source_report(request))
-
-    @action(detail=False, methods=['get'], url_path='leads-by-branch')
-    def leads_by_branch(self, request):
-        return Response(services.leads_by_branch_report(request))
 
     @action(detail=False, methods=['get'], url_path='leads-by-campaign')
     def leads_by_campaign(self, request):

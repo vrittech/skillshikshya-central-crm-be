@@ -350,7 +350,7 @@ class FileAccessTests(APITestCase):
     def test_needs_sign_in(self):
         self.assertIn(self._get('uploads/loose.pdf').status_code, (401, 403))
 
-    def test_branch_user_sees_files_of_records_they_can_see_only(self):
+    def test_a_user_of_one_branch_sees_files_of_every_branch(self):
         from apps.global_config.models import OrganisationSettings
 
         self.files.objects['uploads/logo.png'] = b'logo'
@@ -365,7 +365,7 @@ class FileAccessTests(APITestCase):
         self.assertEqual(self._get('uploads/logo.png').status_code, 200)
         # A file no record holds is not served.
         self.assertEqual(self._get('uploads/loose.pdf').status_code, 404)
-        self.assertEqual(self._get('uploads/pkr.pdf').status_code, 404)
+        self.assertEqual(self._get('uploads/pkr.pdf').status_code, 200)
 
     def test_voice_notes_and_missing_files_are_not_found(self):
         admin = User.objects.create_user(email='s@test.com', name='S', password='pass', is_staff=True)

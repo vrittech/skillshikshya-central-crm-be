@@ -134,7 +134,7 @@ crm-skillshikshya-backend/
 ├── apps/
 │   ├── account/           # User auth, groups, permissions
 │   ├── course/            # Course management
-│   ├── branch/            # Branch/location management
+│   ├── branch/            # Old branches (model and data only; no API)
 │   ├── course/            # Course management
 │   ├── lead/              # Lead management (source, campaign, status, calls, activities, followups)
 │   ├── leadreport/        # Reports & analytics (overview, trends, revenue, conversion, counselor performance)
@@ -186,13 +186,6 @@ Base URL: `http://localhost:8188`
 | `/api/courses/` | GET/POST | List/Create courses |
 | `/api/courses/{id}/` | GET/PUT/PATCH/DELETE | CRUD |
 
-### Branches
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/branches/` | GET/POST | List/Create branches |
-| `/api/branches/{id}/` | GET/PUT/PATCH/DELETE | CRUD |
-
 ### Leads
 
 | Endpoint | Method | Description |
@@ -232,7 +225,7 @@ Base URL: `http://localhost:8188`
 |----------|--------|-------------|
 | `/api/reports/overview/` | GET | Dashboard summary snapshot |
 | `/api/reports/leads-by-status/` , `/api/reports/leads-by-source/` | GET | Breakdowns |
-| `/api/reports/leads-by-type/` , `/api/reports/leads-by-branch/` | GET | Breakdowns |
+| `/api/reports/leads-by-type/` | GET | Breakdowns |
 | `/api/reports/leads-by-campaign/` , `/api/reports/leads-by-counselor/` | GET | Breakdowns |
 | `/api/reports/lead-trend/` | GET | Leads / conversions / revenue over time |
 | `/api/reports/revenue/` | GET | Collected & outstanding revenue |
@@ -276,7 +269,6 @@ Base URL: `http://localhost:8188`
 |------|-------------|
 | `apps/app_documents/account_app_apis_guide.md` | Auth, users, groups, permissions |
 | `apps/app_documents/course_app_apis_guide.md` | Courses |
-| `apps/app_documents/branch_app_apis_guide.md` | Branches |
 | `apps/app_documents/lead_app_apis_guide.md` | Leads (config, child records, filters, CSV) |
 | `apps/app_documents/student_app_apis_guide.md` | Students (profiles, documents, CSV) |
 | `apps/app_documents/leadreport_app_apis_guide.md` | Reports & analytics (overview, trends, revenue, conversion) |
