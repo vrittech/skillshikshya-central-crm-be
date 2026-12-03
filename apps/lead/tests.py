@@ -4927,37 +4927,37 @@ class MoneyNeedsPaymentRightTests(SeatTestBase):
         self.assertIsNone(self.client.get(url).data['total_paid'])
 
 
-class ValidPhoneFilterTests(APITestCase):
-    """The lead list can show only leads with a valid Nepal mobile number."""
+class AnyPhoneNumberTests(APITestCase):
+    """Any phone number is kept and listed: Nepal, international or anything else."""
+
+    NUMBERS = ['9812345678', '+977 9812345678', '+44 7911 123456', '+1 (555) 123-4567', '+919812345678',
+               '014412345', '98.1234.5678', '', None]
 
     def setUp(self):
         self.admin = User.objects.create_user(
             email='phones@test.com', name='Admin', password='pass', is_staff=True,
         )
         self.client.force_authenticate(self.admin)
-        good = ['+9779812345678', '9812345678', '9712345678', '+9779712345678',
-                '9779812345678', '+977 9812345678', '977 9812345678', '+977-981-234-5678',
-                '98 1234 5678', '981-234-5678']
-        bad = ['9612345678', '981234567', '98123456789', '+9779612345678', '014412345',
-               '+919812345678', '+977 (98) 12345678', '98.1234.5678', '', None]
-        self.good = {Lead.objects.create(full_name=f'Good {n}', phone=p).id for n, p in enumerate(good)}
-        self.bad = {Lead.objects.create(full_name=f'Bad {n}', phone=p).id for n, p in enumerate(bad)}
+        self.leads = {Lead.objects.create(full_name=f'Lead {n}', phone=p).id for n, p in enumerate(self.NUMBERS)}
 
     def _ids(self, **params):
         data = self.client.get('/api/leads/', {'page_size': 100, **params}).data
         return {r['id'] for r in data['results']}
 
-    def test_valid_phone_true_keeps_only_nepal_mobiles(self):
-        self.assertEqual(self._ids(valid_phone='true'), self.good)
+    def test_every_lead_is_listed(self):
+        self.assertEqual(self._ids(), self.leads)
 
-    def test_valid_phone_false_lists_the_others(self):
-        self.assertEqual(self._ids(valid_phone='false'), self.bad)
+    def test_an_old_valid_phone_filter_is_ignored(self):
+        self.assertEqual(self._ids(valid_phone='true'), self.leads)
 
-    def test_without_the_filter_every_lead_is_listed(self):
-        self.assertEqual(self._ids(), self.good | self.bad)
+    def test_summary_counts_every_lead(self):
+        summary = self.client.get('/api/leads/summary/', {'valid_phone': 'true'}).data
+        self.assertEqual(summary['new_this_week'], len(self.NUMBERS))
 
-    def test_summary_counts_only_valid_numbers_when_asked(self):
-        everyone = self.client.get('/api/leads/summary/').data
-        valid = self.client.get('/api/leads/summary/', {'valid_phone': 'true'}).data
-        self.assertEqual(everyone['new_this_week'], len(self.good) + len(self.bad))
-        self.assertEqual(valid['new_this_week'], len(self.good))
+    def test_an_international_number_is_saved_and_changed(self):
+        response = self.client.post('/api/leads/', {'full_name': 'Abroad', 'phone': '+61 412 345 678'}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        lead_id = response.data['id']
+        response = self.client.patch(f'/api/leads/{lead_id}/', {'phone': '+1 (212) 555-0199'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Lead.objects.get(pk=lead_id).phone, '+1 (212) 555-0199')

@@ -433,13 +433,10 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         next pending one, of the branch the user sees (as in the follow-up list).
         """
         from apps.lead.filters import (
-            has_enrollment_in, nepal_today_bounds, valid_phone_leads, viewer_branch_id,
+            has_enrollment_in, nepal_today_bounds, viewer_branch_id,
         )
 
         visible = LeadBranchFilterBackend().filter_queryset(request, self.get_queryset(), self)
-        # valid_phone=true: count only the leads the list shows by default.
-        if request.query_params.get('valid_phone', '').lower() in ('true', '1'):
-            visible = valid_phone_leads(visible)
         pending = visible.filter(has_enrollment_in(Enrollment.Status.PENDING, request))
         # One row per lead: the branch filter can join enquiries.
         leads = Lead.objects.filter(pk__in=visible.values('pk'))
