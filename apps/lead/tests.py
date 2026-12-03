@@ -1123,13 +1123,13 @@ class AmountTypoTests(APITestCase):
         response = self._enroll(agreed_amount='100000')
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['agreed_amount'], [
-            "The agreed amount can't be more than NPR 10,000 (the listed fee). Add an extra charge for anything more.",
+            "The total can't be more than NPR 10,000 (the listed fee). Add an extra charge for anything more.",
         ])
         response = self._enroll(standard_discount='100000', agreed_amount='0')
         self.assertEqual(response.data['standard_discount'], ['The discounts add up to more than the listed fee (NPR 10,000).'])
         response = self._enroll(standard_discount='2000', agreed_amount='9000')
         self.assertIn('NPR 8,000 (the listed fee less discounts)', response.data['agreed_amount'][0])
-        self.assertEqual(self._enroll(agreed_amount='-1').data['agreed_amount'], ["The agreed amount can't be below 0."])
+        self.assertEqual(self._enroll(agreed_amount='-1').data['agreed_amount'], ["The total can't be below 0."])
         self.assertEqual(self._enroll(standard_discount='2000', agreed_amount='8000').status_code, 201)
         self.assertEqual(Enrollment.objects.count(), 1)
 
@@ -2091,7 +2091,7 @@ class DueDateTests(SeatTestBase):
         response = self._change(enrollment, [{'due_on': self._day(5), 'amount': '29000'}])
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data['detail'], (
-            'The due dates add up to 29000.00, but the agreed amount is 30000.00.'
+            'The due dates add up to 29000.00, but the total is 30000.00.'
         ))
         self.assertEqual(PaymentPlan.objects.filter(enrollment=enrollment).count(), 1)
 

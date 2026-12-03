@@ -941,7 +941,7 @@ def _clean_parts(enrollment, parts):
     total = sum((Decimal(p['amount']) for p in parts), Decimal('0'))
     if total != enrollment.agreed_amount:
         raise ActionRefused(
-            f'The due dates add up to {total}, but the agreed amount is '
+            f'The due dates add up to {total}, but the total is '
             f'{enrollment.agreed_amount}.'
         )
     return sorted(parts, key=lambda p: p['due_on'])
@@ -970,7 +970,7 @@ def _confirm_parts(enrollment, parts):
     if covered <= 0 or total != left:
         raise ActionRefused(
             f'The due dates add up to {total}, but {left} is left to pay '
-            f'of the agreed {enrollment.agreed_amount}.'
+            f'of the total {enrollment.agreed_amount}.'
         )
     parts = sorted(parts, key=lambda p: p['due_on'])
     first_day = min(timezone.localdate(), parts[0]['due_on'])
