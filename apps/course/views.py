@@ -2,7 +2,6 @@ from django.db.models import Count, F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.filters import SearchFilter, OrderingFilter
 from rest_framework.permissions import IsAuthenticated
@@ -20,33 +19,6 @@ from apps.course.serializers import (
 )
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs
-from apps.global_config.filters import BranchFilterBackend, walled_branch_id
-from apps.lead.services import ActionRefused
-
-
-def branch_for_new(request, given, what):
-    """The branch a new shift or batch takes.
-
-    A branch user's is always their own. Staff pick one, or it takes their
-    own branch (none: shared, for a shift).
-    """
-    user = request.user
-    if walled_branch_id(user) is None:
-        return given or getattr(user, 'branch', None)
-    if given is not None and given.pk != user.branch_id:
-        raise ValidationError({'branch': [f'You can only add a {what} to your own branch.']})
-    return user.branch
-
-
-def branch_kept(request, serializer, what):
-    """Only staff move a shift or batch to another branch."""
-    data = serializer.validated_data
-    if (
-        'branch' in data
-        and data['branch'] != serializer.instance.branch
-        and walled_branch_id(request.user) is not None
-    ):
-        raise ValidationError({'branch': [f'Only staff can change the branch of a {what}.']})
 
 
 class CourseCategoryViewSet(ReadRights, viewsets.ModelViewSet):
@@ -55,12 +27,10 @@ class CourseCategoryViewSet(ReadRights, viewsets.ModelViewSet):
     serializer_class = CourseCategorySerializer
     pagination_class = CustomPagination
     filterset_class = CourseCategoryFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'description']
     ordering_fields = ['id', 'name']
     ordering = ['name']
-    # A category with no branch is shared by every branch.
-    shared_when_no_branch = True
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
@@ -79,12 +49,10 @@ class CourseViewSet(ReadRights, viewsets.ModelViewSet):
     serializer_class = CourseSerializer
     pagination_class = CustomPagination
     filterset_class = CourseFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'remarks']
     ordering_fields = ['id', 'name', 'full_amount', 'course_type']
     ordering = ['name']
-    # A course with no branch is shared by every branch.
-    shared_when_no_branch = True
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
@@ -103,31 +71,14 @@ class BatchViewSet(ReadRights, viewsets.ModelViewSet):
     serializer_class = BatchSerializer
     pagination_class = CustomPagination
     filterset_class = BatchFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'description']
     ordering_fields = ['id', 'name', 'start_time']
     # Morning first; a shift with no time set goes last.
     ordering = [F('start_time').asc(nulls_last=True), 'name']
-    # A shift with no branch is shared by every branch.
-    shared_when_no_branch = True
 
     def perform_create(self, serializer):
-        branch = branch_for_new(self.request, serializer.validated_data.get('branch'), 'shift')
-        serializer.save(created_by=self.request.user, branch=branch)
-
-    def _not_shared(self, shift):
-        """Branch users change their own branch's shifts. Shared ones are for staff."""
-        if walled_branch_id(self.request.user) is not None and shift.branch_id is None:
-            raise ActionRefused('This shift is shared by every branch. An admin can change it.')
-
-    def perform_update(self, serializer):
-        self._not_shared(serializer.instance)
-        branch_kept(self.request, serializer, 'shift')
-        serializer.save()
-
-    def perform_destroy(self, instance):
-        self._not_shared(instance)
-        instance.delete()
+        serializer.save(created_by=self.request.user)
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
@@ -147,7 +98,7 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
     serializer_class = CourseBatchSerializer
     pagination_class = CustomPagination
     filterset_class = CourseBatchFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'coursebatch_id']
     ordering_fields = ['id', 'name', 'coursebatch_id', 'start_date', 'end_date']
     ordering = ['-created_at']
@@ -156,7 +107,7 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         """Batches with their seat counts, counted in the same query."""
         from apps.lead.models import Enrollment
 
-        return CourseBatch.objects.select_related('course', 'batch', 'branch', 'created_by').annotate(
+        return CourseBatch.objects.select_related('course', 'batch', 'created_by').annotate(
             seats_taken=Count(
                 'seated_enrollments',
                 filter=Q(seated_enrollments__status__in=Enrollment.SEAT_STATUSES),
@@ -170,14 +121,7 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         )
 
     def perform_create(self, serializer):
-        # A batch without a branch is hidden from branch users, so it takes
-        # the creator's branch unless staff pick one.
-        branch = branch_for_new(self.request, serializer.validated_data.get('branch'), 'batch')
-        serializer.save(created_by=self.request.user, branch=branch)
-
-    def perform_update(self, serializer):
-        branch_kept(self.request, serializer, 'batch')
-        serializer.save()
+        serializer.save(created_by=self.request.user)
 
     # Batch actions that aren't plain create/update need their own permission.
     ACTION_PERMS = {

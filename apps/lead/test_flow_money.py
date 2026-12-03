@@ -389,32 +389,24 @@ class VoidAndRefundTests(MoneyFlowBase):
 
 
 class BranchAndRightsTests(MoneyFlowBase):
-    """Branch walls and role rights on money actions."""
+    """Branches no longer wall money off; role rights still decide."""
 
     def pokhara_enrollment(self):
-        """A Kathmandu lead who enrolled at Pokhara (staff picked the branch), confirmed with 5000."""
+        """A Kathmandu lead's enrollment saved at Pokhara in the old data, confirmed with 5000."""
         enrollment = self.enroll(lead=self.lead(branch=self.ktm), branch=self.pkr.id)
-        self.assertEqual(enrollment.branch, self.pkr)
+        self.assertIsNone(enrollment.branch)  # a sent branch is ignored
+        Enrollment.objects.filter(pk=enrollment.pk).update(branch=self.pkr)
         self.assertEqual(self.confirm(enrollment).status_code, 200)
         return enrollment
 
-    def test_branch_user_cannot_see_or_change_another_branchs_enrollment_money(self):
-        enrollment = self.pokhara_enrollment()
-        payment = self.first_payment(enrollment)
-        self.client.force_authenticate(self.role_user('Accountant', branch=self.ktm))
-        self.assertEqual(self.client.get(self.url(enrollment)).status_code, 404)
-        self.assertEqual(self.entry(enrollment, 'refund', '100').status_code, 404)
-        self.assertEqual(self.void(enrollment, payment.id).status_code, 404)
-        self.assertEqual(self.due_dates(enrollment, [{'due_on': self.day(5), 'amount': '30000'}]).status_code, 404)
-        payment.refresh_from_db()
-        self.assertEqual(payment.status, 'successful')
-
-    def test_branch_user_cannot_pay_into_another_branchs_enrollment(self):
+    def test_an_accountant_of_another_branch_sees_and_works_the_enrollment_money(self):
         enrollment = self.pokhara_enrollment()
         self.client.force_authenticate(self.role_user('Accountant', branch=self.ktm))
-        response = self.pay(enrollment, '1000')
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(Payment.objects.filter(enrollment=enrollment).count(), 1)
+        self.assertEqual(self.client.get(self.url(enrollment)).status_code, 200)
+        payment_id = self.paid_id(enrollment, '1000')
+        self.assertEqual(Payment.objects.get(pk=payment_id).branch, None)
+        self.assertEqual(self.void(enrollment, payment_id).status_code, 200)
+        self.assertEqual(self.entry(enrollment, 'refund', '100').status_code, 201)
 
     def test_counselor_confirms_once_the_accountant_has_taken_the_payment(self):
         counselor = self.role_user('Counselor')

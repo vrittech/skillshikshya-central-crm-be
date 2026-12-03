@@ -142,7 +142,6 @@ def record(file, *, lead, enquiry=None, call=None, duration_seconds=0, note='', 
         size_bytes=file.size,
         duration_seconds=duration_seconds or 0,
         note=note or '',
-        branch=getattr(user, 'branch', None) or lead.branch,
         created_by=user,
     )
     transaction.on_commit(lambda: queue_upload(key, content_type))

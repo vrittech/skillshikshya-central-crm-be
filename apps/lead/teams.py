@@ -20,7 +20,7 @@ resuming clears it. Each give, take back, pause and resume writes an
 EnrollmentHistory row.
 """
 from django.db import transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Prefetch
 from django.utils import timezone
 
 from apps.course.models import CourseBatch
@@ -69,24 +69,21 @@ def licence_state(licence):
     return IN_USE, ''
 
 
-def visible_accounts(branch_id=None):
-    """Accounts with the open licence prefetched. A branch sees its own and the shared ones."""
-    accounts = TeamsAccount.objects.select_related('branch', 'retired_by').prefetch_related(
+def visible_accounts():
+    """Accounts with the open licence prefetched."""
+    return TeamsAccount.objects.select_related('retired_by').prefetch_related(
         Prefetch(
             'licences',
             queryset=open_licences().select_related(
                 'enrollment__lead', 'enrollment__student', 'enrollment__course',
-                'enrollment__current_batch', 'enrollment__branch', 'assigned_by',
+                'enrollment__current_batch', 'assigned_by',
             ),
             to_attr='open_licences',
         ),
     )
-    if branch_id is not None:
-        accounts = accounts.filter(Q(branch_id=branch_id) | Q(branch__isnull=True))
-    return accounts
 
 
-def account_row(account, *, branch_id=None):
+def account_row(account):
     """One account as the Teams page shows it."""
     licence = account.open_licences[0] if account.open_licences else None
     if not account.is_active:
@@ -98,8 +95,6 @@ def account_row(account, *, branch_id=None):
     row = {
         'id': account.id,
         'email': account.email,
-        'branch': account.branch_id,
-        'branch_name': account.branch.name if account.branch_id else None,
         'is_active': account.is_active,
         'state': state,
         'state_label': STATE_LABELS[state],
@@ -110,13 +105,8 @@ def account_row(account, *, branch_id=None):
     if licence is None:
         return row
     enrollment = licence.enrollment
-    if branch_id is not None and enrollment.branch_id != branch_id:
-        # A shared account in use at another branch: no student details.
-        row['licence'] = {'id': licence.id, 'other_branch': True}
-        return row
     row['licence'] = {
         'id': licence.id,
-        'other_branch': False,
         'enrollment': enrollment.id,
         'enrollment_status': enrollment.status,
         'lead': enrollment.lead_id,
@@ -125,7 +115,6 @@ def account_row(account, *, branch_id=None):
         'email': (enrollment.student.email if enrollment.student_id else None) or enrollment.lead.email,
         'course_name': enrollment.course.name,
         'batch_name': enrollment.current_batch.name if enrollment.current_batch_id else None,
-        'branch_name': enrollment.branch.name if enrollment.branch_id else None,
         'assigned_at': licence.assigned_at,
         'assigned_by_name': licence.assigned_by.name if licence.assigned_by_id else None,
         'paused_at': licence.paused_at,
@@ -135,14 +124,14 @@ def account_row(account, *, branch_id=None):
     return row
 
 
-def account_rows(branch_id=None):
-    return [account_row(a, branch_id=branch_id) for a in visible_accounts(branch_id)]
+def account_rows():
+    return [account_row(a) for a in visible_accounts()]
 
 
-def summary(branch_id=None):
+def summary():
     """How many accounts are in each state. Total = active accounts."""
     counts = {state: 0 for state in STATE_LABELS}
-    for row in account_rows(branch_id):
+    for row in account_rows():
         counts[row['state']] += 1
     return {
         'total': sum(n for state, n in counts.items() if state != RETIRED),
@@ -155,12 +144,12 @@ def summary(branch_id=None):
 
 
 @transaction.atomic
-def add_accounts(emails, *, branch, user):
+def add_accounts(emails, *, user):
     """Add Teams accounts to the pool. Returns (added emails, emails already there)."""
     added, existing = [], []
     for email in dict.fromkeys(e.strip().lower() for e in emails if e and e.strip()):
         _, created = TeamsAccount.objects.get_or_create(
-            email=email, defaults={'branch': branch, 'created_by': user},
+            email=email, defaults={'created_by': user},
         )
         (added if created else existing).append(email)
     return added, existing
@@ -186,11 +175,8 @@ def give_licence(enrollment, *, teams_account, user):
     ).first()
     if holder is not None:
         raise ActionRefused(f'{account.email} is in use by {_name(holder.enrollment)}. Take it back first.')
-    if account.branch_id and account.branch_id != enrollment.branch_id:
-        raise ActionRefused(f'{account.email} belongs to {account.branch.name}. Pick an account of this branch.')
     licence = TeamsLicence.objects.create(
-        enrollment=enrollment, teams_account=account, account=account.email,
-        branch=enrollment.branch, assigned_by=user,
+        enrollment=enrollment, teams_account=account, account=account.email, assigned_by=user,
     )
     EnrollmentHistory.record(
         enrollment=enrollment,

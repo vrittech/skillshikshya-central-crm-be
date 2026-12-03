@@ -19,7 +19,7 @@ from rest_framework_simplejwt.views import (
 )
 from apps.account.models import User
 from apps.account.serializers.auth_serializers import (
-    BranchCheckedRefreshSerializer, CustomTokenObtainPairSerializer,
+    CheckedRefreshSerializer, CustomTokenObtainPairSerializer,
 )
 from apps.account.serializers.user_serializer import UserSerializer, UserMiniSerializer
 from apps.account.tasks import (
@@ -112,7 +112,7 @@ class CookieTokenObtainPairView(TokenObtainPairView):
 
 
 class CookieTokenRefreshView(TokenRefreshView):
-    serializer_class = BranchCheckedRefreshSerializer
+    serializer_class = CheckedRefreshSerializer
 
     def post(self, request, *args, **kwargs):
         data = request.data.copy()

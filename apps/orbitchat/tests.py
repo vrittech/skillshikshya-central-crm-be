@@ -110,14 +110,14 @@ class PageOfTests(TestCase):
 
 class HandleContactTests(TestCase):
     def setUp(self):
-        self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
+        Branch.objects.create(name='Kathmandu', code='KTM')
         self.course = Course.objects.create(name='Python Advanced')
 
     def test_new_contact_with_a_phone_makes_a_lead(self):
-        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}), self.branch)
+        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}))
         self.assertEqual(result, CREATED)
         lead = Lead.objects.get()
-        self.assertEqual((lead.full_name, lead.phone, lead.branch), ('Person 1', '9800000001', self.branch))
+        self.assertEqual((lead.full_name, lead.phone, lead.branch), ('Person 1', '9800000001', None))
         self.assertEqual(lead.source.name, 'Instagram')
         self.assertEqual(lead.heard_from, 'Instagram')
         self.assertEqual(lead.custom_data['orbitchat_id'], 'c-1')
@@ -126,23 +126,23 @@ class HandleContactTests(TestCase):
         self.assertTrue(OrbitChatContact.objects.get(orbit_id='c-1').made_lead)
 
     def test_unknown_channel_is_orbit_chat(self):
-        handle_contact(contact(1, channel_type='email'), self.branch)
+        handle_contact(contact(1, channel_type='email'))
         self.assertEqual(Lead.objects.get().source.name, 'Orbit chat')
 
     def test_no_phone_waits_until_one_is_shared(self):
-        self.assertEqual(handle_contact(contact(1, phone=None), self.branch), NO_PHONE)
+        self.assertEqual(handle_contact(contact(1, phone=None)), NO_PHONE)
         self.assertFalse(Lead.objects.exists())
         self.assertFalse(OrbitChatContact.objects.exists())
-        self.assertEqual(handle_contact(contact(1), self.branch), CREATED)
+        self.assertEqual(handle_contact(contact(1)), CREATED)
 
     def test_handled_once(self):
-        handle_contact(contact(1), self.branch)
-        self.assertEqual(handle_contact(contact(1), self.branch), SEEN)
+        handle_contact(contact(1))
+        self.assertEqual(handle_contact(contact(1)), SEEN)
         self.assertEqual(Lead.objects.count(), 1)
 
     def test_matching_phone_adds_the_course_to_the_lead(self):
         existing = Lead.objects.create(full_name='Ram', phone='+977-9800000001')
-        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}), self.branch)
+        result = handle_contact(contact(1, leads_fields={'course': 'Python Advanced'}))
         self.assertEqual(result, MATCHED)
         self.assertEqual(Lead.objects.count(), 1)
         enquiry = existing.course_interests.get()
@@ -152,7 +152,7 @@ class HandleContactTests(TestCase):
         self.assertEqual((record.lead, record.made_lead), (existing, False))
 
     def test_unknown_course_is_kept_as_text_without_a_new_course(self):
-        handle_contact(contact(1, leads_fields={'course': 'Robotics for kids'}), self.branch)
+        handle_contact(contact(1, leads_fields={'course': 'Robotics for kids'}))
         enquiry = LeadCourseInterest.objects.get()
         self.assertIsNone(enquiry.course)
         self.assertEqual(enquiry.course_name, 'Robotics for kids')
@@ -160,7 +160,7 @@ class HandleContactTests(TestCase):
 
     def test_long_free_text_goes_to_notes(self):
         text = 'I want to know about ' + 'everything ' * 40
-        handle_contact(contact(1, notes=text), self.branch)
+        handle_contact(contact(1, notes=text))
         self.assertFalse(LeadCourseInterest.objects.exists())
         self.assertEqual(Lead.objects.get().notes, text.strip())
 
@@ -195,7 +195,7 @@ class RunSyncTests(TestCase):
         self.assertEqual(params['ordering'], 'date_created')
         self.assertEqual(fake.contact_calls()[0][2]['headers']['Authorization'], 'Bearer tok1')
         lead = Lead.objects.get()
-        self.assertEqual(lead.branch, self.branch)
+        self.assertIsNone(lead.branch)  # the old saved branch is not used
         self.row.refresh_from_db()
         self.assertIsNotNone(self.row.last_run_at)
         self.assertEqual(self.row.last_error, '')
@@ -238,11 +238,11 @@ class RunSyncTests(TestCase):
         self.assertEqual(self.run_with(fake), {'status': 'busy'})
         self.assertEqual(fake.calls, [])
 
-    def test_branch_defaults_to_the_website_branch(self):
-        ktm = Branch.objects.create(name='Kathmandu', code='KTM')
+    def test_new_leads_have_no_branch(self):
+        Branch.objects.create(name='Kathmandu', code='KTM')
         OrbitChatSettings.objects.update(branch=None)
         self.run_with(FakeOrbitChat([contact(1)]))
-        self.assertEqual(Lead.objects.get().branch, ktm)
+        self.assertIsNone(Lead.objects.get().branch)
 
 
 @override_settings(CACHES=LOCMEM, ORBITCHAT_API_URL='https://orbit.test')
@@ -260,7 +260,7 @@ class OrbitChatSettingsAPITests(TestCase):
         self.client.force_authenticate(self.admin)
 
     def save(self, **extra):
-        body = {'email': 'bot@skillshikshya.com', 'password': 'secret-pass', 'branch_id': self.branch.id, **extra}
+        body = {'email': 'bot@skillshikshya.com', 'password': 'secret-pass', **extra}
         return self.client.put(self.URL, body, format='json')
 
     def test_admins_only(self):
@@ -275,7 +275,7 @@ class OrbitChatSettingsAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('password', response.data)
         self.assertTrue(response.data['password_set'])
-        self.assertEqual(response.data['branch'], {'id': self.branch.id, 'name': 'Kathmandu'})
+        self.assertNotIn('branch', response.data)
         row = OrbitChatSettings.load()
         self.assertNotIn('secret-pass', row.password_encrypted)
         self.assertEqual(orbitchat_config().password, 'secret-pass')
@@ -283,10 +283,11 @@ class OrbitChatSettingsAPITests(TestCase):
         self.assertEqual(self.save(password='', email='new@skillshikshya.com').status_code, 200)
         self.assertEqual(orbitchat_config().password, 'secret-pass')
 
-    def test_save_needs_a_password_and_a_branch(self):
+    def test_save_needs_a_password_but_no_branch(self):
         self.assertEqual(self.save(password='').data['password'], ['Enter the password.'])
-        response = self.save(branch_id=None)
-        self.assertEqual(response.data['branch_id'], ['Pick a branch.'])
+        response = self.save(branch_id=self.branch.id)  # a sent branch is ignored
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(OrbitChatSettings.load().branch)
 
     def test_switch_starts_from_now(self):
         self.assertEqual(self.client.post(self.URL + 'switch/').status_code, 400)

@@ -65,8 +65,7 @@ def needs(perm):
 # Reads -----------------------------------------------------------------
 #
 # A read (GET, HEAD, OPTIONS) needs a view right, the same way a save needs
-# add, change or delete. Branch walls still decide which rows a user sees;
-# these rules decide which kinds of record.
+# add, change or delete. These rules decide which kinds of record a user sees.
 
 OPEN = 'open'    # a pick list every signed-in user's forms need
 STAFF = 'staff'  # staff only

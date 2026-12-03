@@ -1,6 +1,5 @@
 from decimal import Decimal
 
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -13,7 +12,7 @@ class CourseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Course
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['created_at', 'updated_at', 'created_by']
 
     def get_category_names(self, obj):
@@ -25,7 +24,7 @@ class CourseCategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CourseCategory
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['created_at', 'updated_at', 'created_by']
 
 
@@ -41,7 +40,7 @@ class BatchSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Batch
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['created_at', 'updated_at', 'created_by']
 
     def validate(self, attrs):
@@ -62,17 +61,12 @@ class BatchSerializer(serializers.ModelSerializer):
             attrs['name'] = name
             if not name:
                 raise serializers.ValidationError({'name': 'Enter a name.'})
-        request = self.context.get('request')
-        if 'branch' in attrs:
-            branch = attrs['branch']
-        elif instance is not None:
-            branch = instance.branch
-        else:
-            branch = getattr(getattr(request, 'user', None), 'branch', None)
-        same = Batch.objects.filter(name__iexact=name, branch=branch)
+        # Checked when the name is new or changes: older shifts may share a name.
+        renamed = instance is None or name.lower() != (instance.name or '').lower()
+        same = Batch.objects.filter(name__iexact=name)
         if instance is not None:
             same = same.exclude(pk=instance.pk)
-        if name and same.exists():
+        if name and renamed and same.exists():
             raise serializers.ValidationError({'name': f'A shift named {name} already exists.'})
         return attrs
 
@@ -80,7 +74,6 @@ class BatchSerializer(serializers.ModelSerializer):
 class CourseBatchSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
     batch_name = serializers.CharField(source='batch.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     mode_display = serializers.CharField(source='get_mode_display', read_only=True)
@@ -105,7 +98,7 @@ class CourseBatchSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CourseBatch
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['coursebatch_id', 'created_at', 'updated_at', 'created_by']
 
     # The list view annotates these counts in one query; a single batch
@@ -151,18 +144,6 @@ class CourseBatchSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError(
                 'Students are enrolled in this batch, so its course cannot change.'
-            )
-        return value
-
-    def validate_branch(self, value):
-        from apps.lead.models import Enrollment
-
-        batch = self.instance
-        if batch is not None and value != batch.branch and Enrollment.objects.filter(
-            Q(batch=batch) | Q(current_batch=batch),
-        ).exclude(status=Enrollment.Status.CANCELLED).exists():
-            raise serializers.ValidationError(
-                'Students are enrolled in this batch, so its branch cannot change.'
             )
         return value
 

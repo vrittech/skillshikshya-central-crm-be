@@ -64,22 +64,8 @@ def _resolve_date_range(request):
     return start_date, end_date, None
 
 
-def _branch_scope(request):
-    user = getattr(request, 'user', None)
-    if user is None:
-        return None
-    if user.is_staff or user.is_superuser:
-        branch_id = _query_param(request, 'branch_id') or ''
-        return int(branch_id) if branch_id.isdigit() else None
-    return getattr(user, 'branch_id', None)
-
-
-def _scoped_leads(request):
-    branch_id = _branch_scope(request)
-    qs = Lead.objects.filter(is_deleted=False)
-    if branch_id:
-        qs = qs.filter(branch_id=branch_id)
-    return qs, branch_id
+def _leads():
+    return Lead.objects.filter(is_deleted=False)
 
 
 def _apply_lead_filters(request, qs, date_field='created_at'):
@@ -152,12 +138,6 @@ def _lead_dimension_breakdown(request, qs, dimension, dimension_label):
             .annotate(count=Count('id'))
             .order_by('-count')
         )
-    elif dimension == 'branch':
-        rows = (
-            qs.values(dimension_label, 'branch__name')
-            .annotate(count=Count('id'))
-            .order_by('-count')
-        )
     else:
         rows = (
             qs.values(dimension_label)
@@ -176,8 +156,7 @@ def _lead_dimension_breakdown(request, qs, dimension, dimension_label):
 
 
 def lead_overview_report(request):
-    qs, branch_id = _scoped_leads(request)
-    qs, start_date, end_date, error = _apply_lead_filters(request, qs)
+    qs, start_date, end_date, error = _apply_lead_filters(request, _leads())
     if error:
         return {'error': error}
 
@@ -195,8 +174,7 @@ def lead_overview_report(request):
     new_count = scope_qs.count()
     new_converted = scope_qs.filter(is_converted=True).count()
 
-    followups = FollowUp.objects.filter(branch_id=branch_id) if branch_id else FollowUp.objects.all()
-    followup_qs = followups.filter(lead__is_deleted=False)
+    followup_qs = FollowUp.objects.filter(lead__is_deleted=False)
     if start_date:
         followup_qs = followup_qs.filter(scheduled_at__date__gte=start_date)
     if end_date:
@@ -206,13 +184,8 @@ def lead_overview_report(request):
     range_ids = scope_qs.values_list('id', flat=True)
 
     enrollments = Enrollment.objects.filter(lead_id__in=range_ids)
-    if branch_id:
-        enrollments = enrollments.filter(branch_id=branch_id)
     payments = Payment.objects.filter(status='successful', enrollment__lead_id__in=range_ids)
     refunds = _refunds().filter(enrollment__lead_id__in=range_ids)
-    if branch_id:
-        payments = payments.filter(branch_id=branch_id)
-        refunds = refunds.filter(branch_id=branch_id)
     revenue_collected = _collected(payments, refunds)
 
     expected_revenue = (
@@ -260,32 +233,27 @@ def lead_overview_report(request):
 
 
 def leads_by_status_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     return _lead_dimension_breakdown(request, qs, 'status', 'status')
 
 
 def leads_by_source_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     return _lead_dimension_breakdown(request, qs, 'source', 'source')
 
 
-def leads_by_branch_report(request):
-    qs, _ = _scoped_leads(request)
-    return _lead_dimension_breakdown(request, qs, 'branch', 'branch')
-
-
 def leads_by_campaign_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     return _lead_dimension_breakdown(request, qs, 'campaign', 'campaign')
 
 
 def leads_by_counselor_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     return _lead_dimension_breakdown(request, qs, 'assigned_counselor', 'assigned_counselor')
 
 
 def lead_trend_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     qs, start_date, end_date, error = _apply_lead_filters(request, qs)
     if error:
         return {'error': error}
@@ -338,22 +306,17 @@ def lead_trend_report(request):
 
 
 def revenue_report(request):
-    branch_id = _branch_scope(request)
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return {'error': error}
 
     payments = Payment.objects.filter(status='successful')
-    if branch_id:
-        payments = payments.filter(branch_id=branch_id)
     if start_date:
         payments = payments.filter(payment_date__date__gte=start_date)
     if end_date:
         payments = payments.filter(payment_date__date__lte=end_date)
 
     refunds = _refunds()
-    if branch_id:
-        refunds = refunds.filter(branch_id=branch_id)
     if start_date:
         refunds = refunds.filter(created_at__date__gte=start_date)
     if end_date:
@@ -366,15 +329,9 @@ def revenue_report(request):
         .order_by('-amount')
     )
 
-    by_branch = list(
-        payments.values('branch__name')
-        .annotate(amount=Coalesce(Sum('amount'), Decimal('0')), count=Count('id'))
-        .order_by('-amount')
-    )
-
     # What Who owes counts: the same enrollments and the same amounts. A
     # credit (we owe them) is not money to collect.
-    owing = _confirmed_enrollments(branch_id)
+    owing = _confirmed_enrollments()
     if start_date:
         owing = owing.filter(enrollment_date__gte=start_date)
     if end_date:
@@ -396,19 +353,15 @@ def revenue_report(request):
             'successful_payments': payments.count(),
         },
         'by_payment_method': by_method,
-        'by_branch': by_branch,
     }
 
 
 def enrollment_report(request):
-    branch_id = _branch_scope(request)
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return {'error': error}
 
     enrollments = Enrollment.objects.all()
-    if branch_id:
-        enrollments = enrollments.filter(branch_id=branch_id)
     if start_date:
         enrollments = enrollments.filter(enrollment_date__gte=start_date)
     if end_date:
@@ -464,7 +417,7 @@ def enrollment_report(request):
 
 
 def lead_conversion_report(request):
-    qs, _ = _scoped_leads(request)
+    qs = _leads()
     qs, start_date, end_date, error = _apply_lead_filters(request, qs)
     if error:
         return {'error': error}
@@ -502,7 +455,6 @@ def lead_conversion_report(request):
 
 
 def counselor_performance_report(request):
-    branch_id = _branch_scope(request)
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return {'error': error}
@@ -515,8 +467,6 @@ def counselor_performance_report(request):
     results = []
     for counselor in counselors:
         leads = Lead.objects.filter(assigned_counselor=counselor, is_deleted=False)
-        if branch_id:
-            leads = leads.filter(branch_id=branch_id)
         if start_date:
             leads = leads.filter(created_at__date__gte=start_date)
         if end_date:
@@ -531,8 +481,6 @@ def counselor_performance_report(request):
                 status='successful', enrollment__lead__assigned_counselor=counselor
             )
         )
-        if branch_id:
-            collected = collected.filter(branch_id=branch_id)
         if start_date:
             collected = collected.filter(payment_date__date__gte=start_date)
         if end_date:
@@ -605,10 +553,9 @@ LATE_BUCKETS = [
 ]
 
 
-def _confirmed_enrollments(branch_id):
-    """Confirmed, active and completed enrollments in the branch: the ones money is owed on."""
-    qs = Enrollment.objects.filter(status__in=Enrollment.SEAT_STATUSES)
-    return qs.filter(branch_id=branch_id) if branch_id else qs
+def _confirmed_enrollments():
+    """Confirmed, active and completed enrollments: the ones money is owed on."""
+    return Enrollment.objects.filter(status__in=Enrollment.SEAT_STATUSES)
 
 
 def _ready_for_due_rows(qs):
@@ -631,8 +578,8 @@ def _open_rows(enrollment, today):
 
 
 def _owing_enrollments(request):
-    """Confirmed, active and completed enrollments in the user's branch, ready for due_rows()."""
-    qs = _confirmed_enrollments(_branch_scope(request))
+    """Confirmed, active and completed enrollments, ready for due_rows()."""
+    qs = _confirmed_enrollments()
     for name in ('course', 'batch'):
         value = _query_param(request, name)
         if value and str(value).isdigit():
@@ -649,7 +596,7 @@ def _owing_enrollments(request):
     if seat in SEAT_STATES:
         qs = filter_seat(qs, seat)
     return _ready_for_due_rows(qs.select_related(
-        'lead', 'lead__assigned_counselor', 'student', 'course', 'batch', 'branch',
+        'lead', 'lead__assigned_counselor', 'student', 'course', 'batch',
     ))
 
 
@@ -665,7 +612,6 @@ def _who(enrollment):
         'course_name': enrollment.course.name,
         'batch': enrollment.batch_id,
         'batch_name': enrollment.batch.name if enrollment.batch else None,
-        'branch_name': enrollment.branch.name if enrollment.branch else None,
         'counselor': counselor.id if counselor else None,
         'counselor_name': counselor.name if counselor else None,
         'seat_state': annotated_seat_state(enrollment),
@@ -852,14 +798,11 @@ def batch_profit_report(request):
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return {'error': error}
-    branch_id = _branch_scope(request)
     batches = CourseBatch.objects.select_related('course')
     if start_date:
         batches = batches.filter(start_date__gte=start_date)
     if end_date:
         batches = batches.filter(start_date__lte=end_date)
-    if branch_id:
-        batches = batches.filter(branch_id=branch_id)
     course = _query_param(request, 'course')
     if course and str(course).isdigit():
         batches = batches.filter(course_id=int(course))
@@ -933,16 +876,13 @@ def enquiry_funnel_report(request):
     """Where enquiries die: how many reach each stage, where the lost ones stopped and why.
 
     Counts enquiries taken in the date range (start_date, end_date on the
-    day the enquiry was made), in the branch where it was taken. Optional
+    day the enquiry was made). Optional
     filters: course, source, counselor.
     """
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return {'error': error}
     enquiries = LeadCourseInterest.objects.filter(lead__is_deleted=False)
-    branch_id = _branch_scope(request)
-    if branch_id:
-        enquiries = enquiries.filter(branch_id=branch_id)
     if start_date:
         enquiries = enquiries.filter(created_at__date__gte=start_date)
     if end_date:

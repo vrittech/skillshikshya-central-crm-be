@@ -24,7 +24,6 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from apps.global_config.filters import LeadBranchFilterBackend
 from apps.global_config.tidycal import cached_get, forget_answers, has_next_page, tidycal_get
 from apps.lead.models import Lead
 from apps.lead.phones import MIN_DIGITS, phone_key, phone_matches
@@ -275,19 +274,16 @@ def _types_if_needed(cfg, bookings):
     return booking_types(cfg)
 
 
-def _lead_finder(request, bookings):
-    """A function booking -> lead dict or None, for leads this user can see."""
+def _lead_finder(bookings):
+    """A function booking -> lead dict or None."""
     emails = {_text((b.get('contact') or {}).get('email')).lower() for b in bookings} - {''}
     phones = [_text((b.get('contact') or {}).get('phone_number')) for b in bookings]
-    visible = LeadBranchFilterBackend().filter_queryset(
-        request, Lead.objects.filter(is_deleted=False), view=None,
-    )
+    visible = Lead.objects.filter(is_deleted=False)
     by_email, by_phone = {}, {}
     if emails:
         found = (
             visible.annotate(email_lower=Lower('email'))
             .filter(email_lower__in=emails)
-            .select_related('branch')
             .order_by('created_at')
         )
         for lead in found:
@@ -295,7 +291,7 @@ def _lead_finder(request, bookings):
     if any(len(phone_key(p)) >= MIN_DIGITS for p in phones):
         found = visible.filter(
             pk__in=phone_matches(*phones).values('pk'),
-        ).select_related('branch').order_by('created_at')
+        ).order_by('created_at')
         for lead in found:
             for number in (lead.phone, lead.secondary_phone):
                 if number:
@@ -313,7 +309,6 @@ def _lead_finder(request, bookings):
             'id': lead.pk,
             'reference_number': lead.reference_number,
             'name': lead.display_name,
-            'branch_name': lead.branch.name if lead.branch_id else '',
         }
 
     return find
@@ -348,13 +343,13 @@ def _row(booking, types, find_lead, now):
     }
 
 
-def _rows(cfg, request, bookings, now):
+def _rows(cfg, bookings, now):
     types = _types_if_needed(cfg, bookings)
-    find_lead = _lead_finder(request, bookings)
+    find_lead = _lead_finder(bookings)
     return [_row(b, types, find_lead, now) for b in bookings]
 
 
-def bookings_page(cfg, request, view, page, host=None):
+def bookings_page(cfg, view, page, host=None):
     """{'results', 'page', 'has_next'} for one tab of the Online counseling list."""
     now = timezone.now()
     bookings, _ = _bookings(cfg)
@@ -362,13 +357,13 @@ def bookings_page(cfg, request, view, page, host=None):
     start = (page - 1) * PAGE_SIZE
     shown = rows[start:start + PAGE_SIZE]
     return {
-        'results': _rows(cfg, request, shown, now),
+        'results': _rows(cfg, shown, now),
         'page': page,
         'has_next': len(rows) > start + PAGE_SIZE,
     }
 
 
-def calendar(cfg, request, start, end, host=None):
+def calendar(cfg, start, end, host=None):
     """Bookings starting from start up to end, cancelled ones too, soonest first."""
     now = timezone.now()
     bookings, _ = _bookings(cfg)
@@ -376,17 +371,17 @@ def calendar(cfg, request, start, end, host=None):
         (b for b in _hosted_by(bookings, host) if b['_starts'] and start <= b['_starts'] < end),
         key=lambda b: b['_starts'],
     )
-    return {'results': _rows(cfg, request, shown, now)}
+    return {'results': _rows(cfg, shown, now)}
 
 
-def summary(cfg, request, host=None):
+def summary(cfg, host=None):
     """Counts for the top of the page, the counselors, and when the bookings were read."""
     now = timezone.now()
     today = timezone.localdate()
     week_end = today + timedelta(days=7)
     every, fetched_at = _bookings(cfg)
     upcoming = _view(_hosted_by(every, host), 'upcoming', now)
-    find_lead = _lead_finder(request, upcoming)
+    find_lead = _lead_finder(upcoming)
 
     def local_day(booking):
         return timezone.localtime(booking['_starts']).date() if booking['_starts'] else None

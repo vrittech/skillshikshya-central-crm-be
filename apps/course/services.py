@@ -16,7 +16,6 @@ def add_cost(batch, *, kind, amount, spent_on, user, note=''):
         amount=amount,
         spent_on=spent_on,
         note=note,
-        branch=batch.branch,
         created_by=user,
     )
 

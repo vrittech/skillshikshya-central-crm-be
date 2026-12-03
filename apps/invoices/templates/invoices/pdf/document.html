@@ -62,8 +62,8 @@
           <td style="vertical-align:top;">
             <p class="org-name">{{ org.name }}</p>
             <div class="org-line muted">
-              {% if branch and branch.address %}{{ branch.address }}{% elif org.address %}{{ org.address }}{% endif %}<br>
-              {% with phone=branch.phone|default:org.phone email=branch.email|default:org.email %}
+              {% if org.address %}{{ org.address }}{% endif %}<br>
+              {% with phone=org.phone email=org.email %}
               {% if phone %}Phone: {{ phone }}{% endif %}{% if phone and email %} · {% endif %}{% if email %}{{ email }}{% endif %}{% if phone or email %}<br>{% endif %}
               {% endwith %}
               {% if org.website %}{{ org.website }}<br>{% endif %}
@@ -78,7 +78,6 @@
       <table class="meta">
         <tr><td>{% if is_receipt %}Receipt No.{% else %}Invoice No.{% endif %}</td><td>{{ invoice.invoice_number }}</td></tr>
         <tr><td>Date</td><td>{{ issued_on }}</td></tr>
-        {% if branch %}<tr><td>Branch</td><td>{{ branch.name }}</td></tr>{% endif %}
       </table>
       {% if is_receipt and not cancelled %}<div style="text-align:right;"><span class="paid">PAID</span></div>{% endif %}
     </td>

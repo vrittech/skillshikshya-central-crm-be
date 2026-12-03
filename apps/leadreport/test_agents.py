@@ -77,15 +77,15 @@ class WhoSoldItTests(AgentBase):
         confirm = enrollment.history.get(action=EnrollmentHistory.Action.CONFIRM)
         self.assertEqual(confirm.after['agent'], 'Bikash')
 
-    def test_an_agent_of_another_branch_is_refused(self):
+    def test_an_agent_of_another_branch_can_sell(self):
         pokhara = self.agent('Pokhara agent', branch=self.pkr)
         lead = self.lead()
         response = self.client.post(f'/api/leads/{lead.id}/enrollments/', {
             'course': self.course.id, 'enrollment_date': str(self.today),
             'agreed_amount': '30000', 'sold_by': pokhara.id,
         }, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('sold_by', response.data)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Enrollment.objects.get(pk=response.data['id']).sold_by, pokhara)
 
     def test_after_confirm_only_change_agent_moves_it(self):
         enrollment = self.confirmed(lead=self.held_by(self.asha))
@@ -203,14 +203,17 @@ class AgentsReportTests(AgentBase):
         self.assertEqual(self.client.get('/api/reports/agents/').status_code, 403)
         self.assertEqual(self.client.get(f'/api/reports/agents/{self.asha.id}/').status_code, 403)
 
-    def test_a_branch_user_sees_only_their_branch(self):
+    def test_every_user_sees_every_agent_and_branch_id_does_not_filter(self):
         pokhara = self.agent('Pokhara agent', branch=self.pkr)
+        self.confirmed(lead=self.held_by(self.asha))
+        everyone = self.agents()
+        agents = {r['agent']['id'] for r in everyone['results'] if r['agent']}
+        self.assertTrue({self.asha.id, self.bikash.id, pokhara.id} <= agents)
+        self.assertNotIn('branch_id', everyone)
+        self.assertEqual(self.agents(branch_id=self.pkr.id)['totals'], everyone['totals'])
         self.client.force_authenticate(pokhara)
         rows = self.agents()['results']
-        self.assertEqual([r['agent']['id'] for r in rows if r['agent']], [pokhara.id])
-        self.client.force_authenticate(self.admin)
-        data = self.agents(branch_id=self.pkr.id)
-        self.assertEqual(data['totals']['sales'], 0)
+        self.assertEqual({r['agent']['id'] for r in rows if r['agent']}, agents)
 
     def test_target_for_a_whole_month(self):
         User.objects.filter(pk=self.asha.pk).update(monthly_enrollment_target=120000)

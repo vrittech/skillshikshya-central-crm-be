@@ -96,17 +96,17 @@ class LeadReportServiceTests(TestCase):
         data = services.lead_overview_report(self._request({'start_date': 'not-a-date'}))
         self.assertIn('error', data)
 
-    def test_branch_scoping_for_non_staff(self):
+    def test_a_user_of_another_branch_counts_every_lead(self):
         other_user = get_user_model().objects.create_user(
             email='c@test.com', name='Counselor', password='pass',
         )
         branch2 = Branch.objects.create(name='Pokhara', code='PKR')
         other_user.branch = branch2
         other_user.save()
-        request = self._request()
+        request = self._request({'branch_id': branch2.id})
         request.user = other_user
         data = services.lead_overview_report(request)
-        self.assertEqual(data['leads']['total'], 0)
+        self.assertEqual(data['leads']['total'], 1)
 
 
 class LeadReportViewTests(APITestCase):
@@ -153,7 +153,7 @@ class LeadReportViewTests(APITestCase):
     def test_all_report_endpoints_ok(self):
         endpoints = [
             'overview', 'leads-by-status', 'leads-by-source',
-            'leads-by-branch', 'leads-by-campaign', 'leads-by-counselor',
+            'leads-by-campaign', 'leads-by-counselor',
             'lead-trend', 'revenue', 'enrollments', 'conversion',
             'counselor-performance',
         ]
@@ -165,6 +165,12 @@ class LeadReportViewTests(APITestCase):
         response = self.client.get(self._path('list'))
         self.assertEqual(response.status_code, 200)
         self.assertIn('available_reports', response.json())
+        self.assertNotIn('leads-by-branch', str(response.json()))
+
+    def test_leads_by_branch_is_gone(self):
+        self.assertEqual(self.client.get('/api/reports/leads-by-branch/').status_code, 404)
+        revenue = self.client.get(self._path('revenue')).json()
+        self.assertNotIn('by_branch', revenue)
 
 class OwedReportTests(APITestCase):
     """Who owes, and what is due in a month, from the due dates."""
@@ -291,11 +297,12 @@ class OwedReportTests(APITestCase):
         in_batch = self._get('/api/reports/who-owes/', batch=dec.id)
         self.assertEqual([g['counselor_name'] for g in in_batch['by_counselor']], ['Sita'])
 
-    def test_who_owes_stays_inside_a_branch(self):
+    def test_who_owes_shows_every_branch(self):
         here = self._enrollment([(-5, 10000)])
-        self._enrollment([(-5, 10000)], branch=self.other_branch)
+        there = self._enrollment([(-5, 10000)], branch=self.other_branch)
         data = self._get('/api/reports/who-owes/', branch_id=self.branch.id)
-        self.assertEqual([r['enrollment'] for r in data['results']], [here.id])
+        self.assertEqual(sorted(r['enrollment'] for r in data['results']), sorted([here.id, there.id]))
+        self.assertNotIn('branch_name', data['results'][0])
 
     def test_due_in_month_defaults_to_next_month_and_takes_off_what_is_paid(self):
         first = (self.today.replace(day=1) + self.timedelta(days=32)).replace(day=1)
@@ -344,9 +351,9 @@ class EnquiryFunnelTests(APITestCase):
 
         self.people += 1
         lead = Lead.objects.create(full_name=f'Person {self.people}', phone=f'98000060{self.people:02d}')
-        enquiry = enquiries.add_enquiry(
-            lead, course=course, user=self.admin, source=source, branch=branch or self.ktm,
-        )
+        enquiry = enquiries.add_enquiry(lead, course=course, user=self.admin, source=source)
+        if branch is not None:  # as old data would have it
+            type(enquiry).objects.filter(pk=enquiry.pk).update(branch=branch)
         for stage in moves:
             enquiries.move_stage(enquiry, stage, user=self.admin)
         if lost:
@@ -400,13 +407,13 @@ class EnquiryFunnelTests(APITestCase):
         data = self.client.get(self.URL, {'course': self.python.id}).data
         self.assertEqual((data['summary']['enquiries'], data['summary']['stale']), (1, 1))
         data = self.client.get(self.URL, {'branch_id': self.pkr.id}).data
-        self.assertEqual(data['summary']['enquiries'], 1)
+        self.assertEqual(data['summary']['enquiries'], 3)
         today = str(timezone.localdate())
         data = self.client.get(self.URL, {'start_date': today, 'end_date': today}).data
         self.assertEqual(data['summary']['enquiries'], 3)
         self.assertEqual(self.client.get(self.URL, {'start_date': 'x'}).data, {'error': services.DATE_PARSE_ERROR})
 
-    def test_branch_user_sees_their_branch_only(self):
+    def test_a_user_of_one_branch_sees_every_branch(self):
         self._enquiry(self.python)
         self._enquiry(self.python, branch=self.pkr)
         counselor = User.objects.create_user(
@@ -415,5 +422,5 @@ class EnquiryFunnelTests(APITestCase):
         give_view_rights(counselor)
         self.client.force_authenticate(counselor)
         data = self.client.get(self.URL, {'branch_id': self.ktm.id}).data
-        self.assertEqual(data['summary']['enquiries'], 1)
+        self.assertEqual(data['summary']['enquiries'], 2)
 

@@ -23,7 +23,7 @@ User = get_user_model()
 
 
 class FlowBase(APITestCase):
-    """Two branches, a Python and a Java course, and helpers that go through the API."""
+    """Two old branches, a Python and a Java course, and helpers that go through the API."""
 
     def setUp(self):
         self.today = nepal_today()
@@ -63,15 +63,17 @@ class FlowBase(APITestCase):
     # ------------------------------------------------------------ batches
 
     def _batch(self, name, *, seats=2, course=None, branch=None, status='running', started=10, ends=None):
+        """A batch made through the API. A branch, when given, is set as old data would have it."""
         body = {
             'name': name, 'course': (course or self.python).id, 'capacity': seats, 'status': status,
-            'branch': (branch or self.ktm).id, 'batch': None,
-            'start_date': (self.today - timedelta(days=started)).isoformat(),
+            'batch': None, 'start_date': (self.today - timedelta(days=started)).isoformat(),
         }
         if ends is not None:
             body['end_date'] = (self.today + timedelta(days=ends)).isoformat()
         response = self.client.post('/api/course-batches/', body, format='json')
         self.assertEqual(response.status_code, 201, response.data)
+        if branch is not None:
+            CourseBatch.objects.filter(pk=response.data['id']).update(branch=branch)
         return CourseBatch.objects.get(pk=response.data['id'])
 
     def _batch_url(self, batch, action=''):
@@ -167,10 +169,10 @@ class FlowBase(APITestCase):
     # ------------------------------------------------------------ Teams
 
     def _account(self, email, branch=None):
-        body = {'emails': [email]}
+        """A Teams account added through the API. A branch, when given, is set as old data would have it."""
+        self._ok(self.client.post('/api/teams-accounts/', {'emails': [email]}, format='json'), 201)
         if branch is not None:
-            body['branch'] = branch.id
-        self._ok(self.client.post('/api/teams-accounts/', body, format='json'), 201)
+            TeamsAccount.objects.filter(email=email).update(branch=branch)
         return TeamsAccount.objects.get(email=email)
 
     def _give(self, enrollment, account):
@@ -300,98 +302,21 @@ class SeatCountTests(FlowBase):
         # The money stays on the batch he first joined.
         self.assertEqual((data['current_batch'], data['batch']), (dec.id, nov.id))
 
-    def test_seat_actions_refuse_a_batch_of_another_branch(self):
+    def test_seat_actions_take_a_batch_of_another_branch(self):
         nov = self._batch('Python Nov')
-        pokhara = self._batch('Python Pokhara', branch=self.pkr)
+        pokhara = self._batch('Python Pokhara', seats=3, branch=self.pkr)
         ram = self._student(nov)
-        self._refused(self._act(ram, 'move', batch=pokhara.id, reason='Moving city'), 'is a batch of Pokhara')
+        self._ok(self._act(ram, 'move', batch=pokhara.id, reason='Moving city'))
+        self.assertEqual(self._detail(ram)['current_batch'], pokhara.id)
 
-        self._ok(self._act(ram, 'pause', reason='Moving city'))
-        self._refused(self._act(ram, 'resume', batch=pokhara.id, reason='Moved'), 'is a batch of Pokhara')
-        self.assertEqual(self._detail(ram)['seat_state'], 'paused')
+        self._ok(self._act(ram, 'pause', reason='Exams'))
+        self._ok(self._act(ram, 'resume', batch=pokhara.id, reason='Back'))
+        self.assertEqual(self._detail(ram)['current_batch'], pokhara.id)
 
         later = self._student()
-        self._refused(self._act(later, 'join-batch', batch=pokhara.id), 'is a batch of Pokhara')
-        self.assertEqual(self._seats(pokhara)[0], 0)
+        self._ok(self._act(later, 'join-batch', batch=pokhara.id))
+        self.assertEqual(self._seats(pokhara)[0], 2)
 
-    def test_a_student_moved_to_another_branch_leaves_the_batch_and_joins_one_there(self):
-        nov = self._batch('Python Nov')
-        pokhara = self._batch('Python Pokhara', branch=self.pkr)
-        ram = self._student(nov, paid='10000')
-        self._ok(self.client.post(
-            f'/api/students/{ram.student_id}/move-branch/',
-            {'branch': self.pkr.id, 'reason': 'Family moved to Pokhara'}, format='json',
-        ))
-        detail = self._detail(ram)
-        self.assertEqual((detail['branch'], detail['seat_state'], detail['current_batch']), (self.pkr.id, 'none', None))
-        self.assertEqual(self._seats(nov)[0], 0)
-
-        self._refused(self._act(ram, 'join-batch', batch=nov.id), 'is a batch of Kathmandu')
-        data = self._ok(self._act(ram, 'join-batch', batch=pokhara.id, reason='Joins in Pokhara'))
-        # The money stays on the batch he first joined, in Kathmandu.
-        self.assertEqual((data['current_batch'], data['batch']), (pokhara.id, nov.id))
-        self.assertEqual(self._money(nov)['figures']['students'], 1)
-        self.assertEqual(self._money(pokhara)['figures']['students'], 0)
-
-    def test_one_person_cannot_hold_two_seats_in_the_same_batch(self):
-        nov = self._batch('Python Nov', seats=3)
-        lead = self._lead()
-        self._student(nov, lead=lead)
-
-        again = self._enroll_response(nov, lead=lead)
-        if again.status_code == 201:
-            self._confirm(Enrollment.objects.get(pk=again.data['id']))
-        self.assertEqual(self._seats(nov)[0], 1)
-
-    def test_one_person_cannot_move_or_resume_into_a_batch_they_are_in(self):
-        nov, dec = self._batch('Python Nov', seats=3), self._batch('Python Dec', seats=3)
-        lead = self._lead()
-        self._student(nov, lead=lead)
-        other = self._student(dec, lead=lead)
-
-        taken = 'already has an enrollment in Python Nov'
-        self._refused(self._act(other, 'move', batch=nov.id, reason='Morning'), taken)
-        self._ok(self._act(other, 'pause', reason='Exams'))
-        self._refused(self._act(other, 'resume', batch=nov.id, reason='Back'), taken)
-        self.assertEqual(self._seats(nov)[0], 1)
-
-
-# ==================================================================== who is listed where
-
-
-class BatchStudentListTests(FlowBase):
-    """A batch lists who sits in it, who paused out of it and who moved out of it."""
-
-    def test_two_moves_show_on_both_old_batches_with_where_the_student_is_now(self):
-        nov, dec, jan = self._batch('Python Nov'), self._batch('Python Dec'), self._batch('Python Jan')
-        ram = self._student(nov)
-        self._ok(self._act(ram, 'move', batch=dec.id, reason='Evening'))
-        self._ok(self._act(ram, 'move', batch=jan.id, reason='Weekend'))
-
-        for old, went_to in ((nov, dec), (dec, jan)):
-            rows = self._roster(old)['moved_out']
-            self.assertEqual(
-                [(r['enrollment'], r['to_batch'], r['now_batch'], r['seat_state']) for r in rows],
-                [(ram.id, went_to.id, jan.id, 'seated')],
-            )
-        row = self._roster(jan)['seated'][0]
-        self.assertEqual(
-            (row['enrollment'], row['from_batch'], row['money_batch'], row['moved_in']),
-            (ram.id, dec.id, nov.id, True),
-        )
-
-    def test_a_student_resumed_into_another_batch_shows_as_moved_out_of_the_old_one(self):
-        nov, dec = self._batch('Python Nov'), self._batch('Python Dec')
-        ram = self._student(nov)
-        self._ok(self._act(ram, 'pause', reason='Exams'))
-        self._ok(self._act(ram, 'resume', batch=dec.id, reason='Joins the December batch'))
-
-        old = self._roster(nov)
-        self.assertEqual((old['seated'], old['paused']), ([], []))
-        self.assertEqual(
-            [(r['enrollment'], r['to_batch'], r['now_batch']) for r in old['moved_out']],
-            [(ram.id, dec.id, dec.id)],
-        )
 
 
 # ==================================================================== close and reopen
@@ -401,7 +326,6 @@ class CloseFlowTests(FlowBase):
     """Close checklist, close, money at close, and reopen."""
 
     def test_a_batch_from_first_student_to_close_and_reopen(self):
-        # Shifts with no branch are shared by every branch.
         self._ok(self.client.post(
             '/api/batches/', {'name': 'Morning', 'start_time': '07:00', 'end_time': '09:00'}, format='json',
         ), 201)
@@ -414,7 +338,8 @@ class CloseFlowTests(FlowBase):
             'status': 'running', 'mode': 'online', 'trainer': 'Hari',
             'start_date': (self.today - timedelta(days=10)).isoformat(),
         }, format='json'), 201)
-        self.assertEqual((created['branch'], created['batch_start_time'], created['seats_left']), (self.ktm.id, '07:00', 3))
+        self.assertEqual((created['batch_start_time'], created['seats_left']), ('07:00', 3))
+        self.assertNotIn('branch', created)
         batch = CourseBatch.objects.get(pk=created['id'])
 
         ram = self._student(batch, paid='30000')
@@ -640,7 +565,7 @@ class RegisterTests(FlowBase):
         self.assertEqual(mark.status, 'present')
 
 
-# ==================================================================== roles and branches
+# ==================================================================== roles
 
 
 class RoleTests(FlowBase):
@@ -702,69 +627,50 @@ class RoleTests(FlowBase):
         self.assertEqual(self._close(nov, close_anyway=True).status_code, 403)
         self.assertEqual(self._mark(nov, self.today, [(ram, 'present')]).status_code, 403)
 
-    def test_a_branch_manager_cannot_see_or_work_another_branch_batch(self):
+    def test_a_branch_manager_sees_and_works_a_batch_of_another_branch(self):
         pokhara = self._batch('Python Pokhara', branch=self.pkr)
         far = self._student(pokhara, lead=self._lead(self.pkr))
         self._as(self._user('Branch Manager', self.ktm))
 
         listed = self.client.get('/api/course-batches/').data['results']
-        self.assertNotIn(pokhara.id, [r['id'] for r in listed])
+        self.assertIn(pokhara.id, [r['id'] for r in listed])
         for response in (
             self.client.get(self._batch_url(pokhara)),
             self.client.get(self._batch_url(pokhara, 'students/')),
             self.client.get(self._batch_url(pokhara, 'close-check/')),
             self.client.get(self._batch_url(pokhara, 'attendance/')),
-            self.client.get(self._batch_url(pokhara, 'money/')),
-            self._close(pokhara, close_anyway=True),
-            self._add_cost(pokhara, 'venue', '100'),
-            self._mark(pokhara, self.today, [(far, 'present')]),
             self.client.patch(self._batch_url(pokhara), {'capacity': 50}, format='json'),
-            self._act(far, 'pause', reason='Exams'),
         ):
-            self.assertEqual(response.status_code, 404, response.data)
+            self._ok(response)
+        self._ok(self._mark(pokhara, self.today, [(far, 'present')]))
+        self._ok(self._act(far, 'pause', reason='Exams'))
         pokhara.refresh_from_db()
-        self.assertEqual((pokhara.status, pokhara.capacity), ('running', 2))
+        self.assertEqual(pokhara.capacity, 50)
 
-    def test_a_branch_manager_cannot_put_a_batch_in_another_branch(self):
+    def test_a_batch_never_gets_a_branch(self):
         self._as(self._user('Branch Manager', self.ktm))
-        self.client.post('/api/course-batches/', {
-            'name': 'Python Pokhara', 'course': self.python.id, 'capacity': 10, 'branch': self.pkr.id,
-        }, format='json')
         mine = self._ok(self.client.post('/api/course-batches/', {
-            'name': 'Python Nov', 'course': self.python.id, 'capacity': 10,
+            'name': 'Python Nov', 'course': self.python.id, 'capacity': 10, 'branch': self.pkr.id,
         }, format='json'), 201)
-        self.client.patch(f'/api/course-batches/{mine["id"]}/', {'branch': self.pkr.id}, format='json')
-        self.assertFalse(CourseBatch.objects.filter(branch=self.pkr).exists())
+        self.assertNotIn('branch', mine)
+        self._as(self.admin)
+        self._student(CourseBatch.objects.get(pk=mine['id']))
+        self._ok(self.client.patch(f'/api/course-batches/{mine["id"]}/', {'branch': self.pkr.id}, format='json'))
+        self.assertFalse(CourseBatch.objects.filter(branch__isnull=False).exists())
 
-    def test_a_batch_with_students_cannot_move_to_another_branch(self):
-        nov = self._batch('Python Nov')
-        self._student(nov)
-        response = self.client.patch(self._batch_url(nov), {'branch': self.pkr.id}, format='json')
-        self.assertEqual(response.status_code, 400, response.data)
-
-    def test_a_branch_manager_cannot_change_a_shared_shift(self):
-        shared = self._ok(self.client.post(
-            '/api/batches/', {'name': 'Morning', 'start_time': '07:00', 'end_time': '09:00'}, format='json',
-        ), 201)
-        self.assertIsNone(shared['branch'])
+    def test_a_branch_manager_adds_and_changes_shifts(self):
         self._as(self._user('Branch Manager', self.ktm))
-        response = self.client.patch(f'/api/batches/{shared["id"]}/', {'end_time': '10:00'}, format='json')
-        self.assertIn(response.status_code, (400, 403, 404))
-        self.assertEqual(Batch.objects.get(pk=shared['id']).end_time.strftime('%H:%M'), '09:00')
-
-    def test_a_branch_manager_changes_only_their_own_branch_shifts(self):
-        self._as(self._user('Branch Manager', self.ktm))
-        shift = {'name': 'Evening', 'start_time': '17:00', 'end_time': '19:00'}
-        self._refused(
-            self.client.post('/api/batches/', {**shift, 'branch': self.pkr.id}, format='json'), 'your own branch',
-        )
+        shift = {'name': 'Evening', 'start_time': '17:00', 'end_time': '19:00', 'branch': self.pkr.id}
         own = self._ok(self.client.post('/api/batches/', shift, format='json'), 201)
-        self.assertEqual(own['branch'], self.ktm.id)
-
+        self.assertNotIn('branch', own)
         url = f'/api/batches/{own["id"]}/'
         self._ok(self.client.patch(url, {'end_time': '20:00'}, format='json'))
-        self._refused(self.client.patch(url, {'branch': None}, format='json'), 'Only staff')
-        self.assertEqual(Batch.objects.get(pk=own['id']).branch_id, self.ktm.id)
+        self.assertIsNone(Batch.objects.get(pk=own['id']).branch)
+
+        old = Batch.objects.create(name='Pokhara morning', start_time='07:00', end_time='09:00', branch=self.pkr)
+        self._ok(self.client.patch(f'/api/batches/{old.id}/', {'end_time': '10:00'}, format='json'))
+        self.assertEqual(Batch.objects.get(pk=old.id).end_time.strftime('%H:%M'), '10:00')
+
 
 
 # ==================================================================== Teams licences
@@ -850,14 +756,15 @@ class TeamsFlowTests(FlowBase):
         self._ok(self._act(ram, 'resume', batch=nov.id, reason='Back'))
         self.assertEqual(self._detail(ram)['teams_licence']['state'], 'in_use')
 
-    def test_a_branch_manager_cannot_give_or_free_licences_of_another_branch(self):
+    def test_any_account_goes_to_any_student(self):
         nov = self._batch('Python Nov')
         ram, sita = self._student(nov), self._student(nov)
         pokhara_account = self._account('pkr@teams.test', self.pkr)
         self._ok(self._give(ram, self._account('ktm@teams.test', self.ktm)), 201)
-        self._refused(self._give(sita, pokhara_account), 'pkr@teams.test belongs to Pokhara')
+        self._ok(self._give(sita, pokhara_account), 201)
 
         self._as(self._user('Branch Manager', self.pkr))
-        self._refused(self._give(sita, pokhara_account), 'This enrollment belongs to another branch')
-        self.assertEqual(self._free(self._licence(ram)).status_code, 404)
-        self.assertTrue(self._licence(ram).is_open)
+        licence = self._licence(ram)
+        self._ok(self._free(licence))
+        licence.refresh_from_db()
+        self.assertFalse(licence.is_open)

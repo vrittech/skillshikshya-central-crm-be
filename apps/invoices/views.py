@@ -7,7 +7,6 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
-from apps.global_config.filters import BranchFilterBackend
 from apps.global_config.pagination import CustomPagination
 from apps.invoices.filters import InvoiceFilter
 from apps.invoices.models import Invoice, InvoiceEmailConfig
@@ -25,13 +24,13 @@ class InvoiceListAPIView(ReadRights, generics.ListAPIView):
     pagination_class = CustomPagination
     permission_classes = [IsAuthenticated]
     filterset_class = InvoiceFilter
-    filter_backends = [DjangoFilterBackend, BranchFilterBackend]
+    filter_backends = [DjangoFilterBackend]
     ordering_fields = ['created_at', 'invoice_number', 'amount']
     ordering = ['-created_at']
 
     def get_queryset(self):
         return Invoice.objects.select_related(
-            'enrollment', 'student', 'payment', 'branch',
+            'enrollment', 'student', 'payment',
         )
 
 
@@ -40,12 +39,11 @@ class InvoicePdfAPIView(ReadRights, generics.RetrieveAPIView):
     read_perm = 'invoices.view_invoice'
 
     permission_classes = [IsAuthenticated]
-    filter_backends = [BranchFilterBackend]
 
     def get_queryset(self):
         return Invoice.objects.select_related(
-            'enrollment__lead', 'enrollment__course', 'enrollment__branch', 'enrollment__batch__batch',
-            'student', 'payment__received_by', 'branch',
+            'enrollment__lead', 'enrollment__course', 'enrollment__batch__batch',
+            'student', 'payment__received_by',
         )
 
     def retrieve(self, request, *args, **kwargs):
@@ -61,7 +59,7 @@ class StudentInvoiceListAPIView(InvoiceListAPIView):
     def get_queryset(self):
         return Invoice.objects.filter(
             student_id=self.kwargs['student_pk'],
-        ).select_related('enrollment', 'student', 'payment', 'branch')
+        ).select_related('enrollment', 'student', 'payment')
 
 
 @api_view(['POST'])

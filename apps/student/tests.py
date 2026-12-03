@@ -46,8 +46,8 @@ class LeadConversionTests(APITestCase):
         other_lead.refresh_from_db()
         self.assertFalse(other_lead.is_converted)
 
-class BranchMoveTests(APITestCase):
-    """A student moves branch with a reason; open enrollments go along, money stays."""
+class NoBranchStudentTests(APITestCase):
+    """Students have no branch any more: no moves, no walls, no branch on new rows."""
 
     def setUp(self):
         from datetime import date
@@ -88,115 +88,59 @@ class BranchMoveTests(APITestCase):
             payment_method='cash', branch=self.ktm,
         )
 
-    def _move(self, user, branch=None, reason='Family moved to Pokhara'):
-        self.client.force_authenticate(user)
-        body = {'branch': (branch or self.pkr).id, 'reason': reason}
-        return self.client.post(f'/api/students/{self.student.id}/move-branch/', body, format='json')
-
     def _enrollment_url(self, action=''):
         return f'/api/leads/{self.lead.id}/enrollments/{self.enrollment.id}/{action}'
 
-    def test_open_enrollments_move_and_money_stays(self):
-        from apps.lead.models import EnrollmentHistory, Placement
-
-        response = self._move(self.ktm_manager)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data['branch'], self.pkr.id)
+    def test_move_branch_routes_are_gone(self):
+        self.client.force_authenticate(self.admin)
+        url = f'/api/students/{self.student.id}/'
+        body = {'branch': self.pkr.id, 'reason': 'Family moved to Pokhara'}
+        self.assertEqual(self.client.post(f'{url}move-branch/', body, format='json').status_code, 404)
+        self.assertEqual(self.client.get(f'{url}branch-moves/').status_code, 404)
+        self.assertEqual(self.client.get('/api/branches/').status_code, 404)
         self.student.refresh_from_db()
-        self.enrollment.refresh_from_db()
-        self.done.refresh_from_db()
-        self.payment.refresh_from_db()
-        self.assertEqual(self.student.branch, self.pkr)
-        self.assertEqual(self.enrollment.branch, self.pkr)
-        self.assertIsNone(self.enrollment.current_batch)  # a batch belongs to one branch
-        self.assertEqual(self.enrollment.batch, self.ktm_batch)  # money batch unchanged
-        self.assertEqual(self.done.branch, self.ktm)  # finished enrollments stay
-        self.assertEqual(self.payment.branch, self.ktm)  # money stays where it was taken
-        move = self.student.branch_moves.get()
-        self.assertEqual((move.from_branch, move.to_branch, move.moved_by), (self.ktm, self.pkr, self.ktm_manager))
-        self.assertEqual(move.reason, 'Family moved to Pokhara')
-        history = self.enrollment.history.get(action=EnrollmentHistory.Action.MOVE_BRANCH)
-        self.assertIn('Kathmandu to Pokhara', history.reason)
-        self.assertEqual(history.before['batch'], self.ktm_batch.coursebatch_id)
-        self.assertEqual(self.enrollment.placements.order_by('-id').first().kind, Placement.Kind.LEAVE)
+        self.assertEqual(self.student.branch, self.ktm)
 
-    def test_new_branch_works_the_student_after_the_move(self):
-        self._move(self.admin)
+    def test_a_manager_of_another_branch_works_the_student(self):
         self.client.force_authenticate(self.pkr_manager)
         self.assertEqual(self.client.get(f'/api/students/{self.student.id}/').status_code, 200)
         self.assertEqual(self.client.get(f'/api/leads/{self.lead.id}/').status_code, 200)
         self.assertEqual(self.client.get(self._enrollment_url()).status_code, 200)
         payments = self.client.get(self._enrollment_url('payments/')).data['results']
-        self.assertEqual([p['id'] for p in payments], [self.payment.id])  # also the old branch's
-        self.assertEqual(self.client.get('/api/payments/').data['count'], 0)  # money lists: where taken
-        response = self.client.post(self._enrollment_url('join-batch/'), {'batch': self.ktm_batch.id}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('batch of Kathmandu', str(response.data))
-        response = self.client.post(self._enrollment_url('join-batch/'), {'batch': self.pkr_batch.id}, format='json')
-        self.assertEqual(response.status_code, 200, response.data)
-        # The old branch no longer sees the student, but keeps its money.
-        self.client.force_authenticate(self.ktm_manager)
-        self.assertEqual(self.client.get(f'/api/students/{self.student.id}/').status_code, 404)
-        self.assertEqual(self.client.get('/api/payments/').data['count'], 1)
-
-    def test_history_lists_every_move(self):
-        self._move(self.admin)
-        self._move(self.admin, branch=self.ktm, reason='Came back')
-        moves = self.client.get(f'/api/students/{self.student.id}/branch-moves/').data
-        self.assertEqual(
-            [(m['from_branch_name'], m['to_branch_name'], m['reason']) for m in moves],
-            [('Pokhara', 'Kathmandu', 'Came back'), ('Kathmandu', 'Pokhara', 'Family moved to Pokhara')],
+        self.assertEqual([p['id'] for p in payments], [self.payment.id])
+        self.assertEqual(self.client.get('/api/payments/', {'branch_id': self.pkr.id}).data['count'], 1)
+        response = self.client.post(
+            self._enrollment_url('move/'), {'batch': self.pkr_batch.id, 'reason': 'Closer'}, format='json',
         )
-        self.assertEqual(moves[0]['moved_by_name'], 'Admin')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.current_batch, self.pkr_batch)
 
-    def test_who_can_move(self):
-        self.assertEqual(self._move(self.ktm_desk).status_code, 403)  # can edit students, not move them
-        self.assertEqual(self._move(self.pkr_manager, branch=self.ktm).status_code, 404)  # not their student
-        self.student.refresh_from_db()
-        self.assertEqual(self.student.branch, self.ktm)
-        self.assertEqual(self._move(self.ktm_manager).status_code, 200)
-
-    def test_move_refusals(self):
-        self.assertEqual(self._move(self.admin, branch=self.ktm).status_code, 400)  # already there
-        self.assertEqual(self._move(self.admin, reason='   ').status_code, 400)
-        Branch.objects.filter(pk=self.pkr.pk).update(is_active=False)
-        self.assertEqual(self._move(self.admin).status_code, 400)
-        self.client.force_authenticate(self.admin)
-        url = f'/api/students/{self.student.id}/move-branch/'
-        self.assertEqual(self.client.post(url, {'branch': 9999, 'reason': 'x'}, format='json').status_code, 400)
-        self.assertFalse(self.student.branch_moves.exists())
-
-    def test_branch_changes_only_through_move(self):
+    def test_branch_is_neither_needed_nor_changed(self):
         self.client.force_authenticate(self.admin)
         url = f'/api/students/{self.student.id}/'
-        response = self.client.patch(url, {'branch': self.pkr.id}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('Move branch', str(response.data))
-        self.assertEqual(self.client.patch(url, {'full_name': 'Sita K'}, format='json').status_code, 200)
-        response = self.client.patch(self._enrollment_url(), {'branch': self.pkr.id}, format='json')
-        self.assertEqual(response.status_code, 400)
+        response = self.client.patch(url, {'branch': self.pkr.id, 'full_name': 'Sita K'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn('branch', response.data)
+        self.assertNotIn('branch_name', response.data)
+        self.client.patch(self._enrollment_url(), {'branch': self.pkr.id}, format='json')
+        self.student.refresh_from_db()
         self.enrollment.refresh_from_db()
+        self.assertEqual((self.student.full_name, self.student.branch), ('Sita K', self.ktm))
         self.assertEqual(self.enrollment.branch, self.ktm)
-        # New students: a branch user's go to their branch; staff must pick one.
+        # New students get no branch, whoever adds them.
         self.client.force_authenticate(self.ktm_desk)
         response = self.client.post('/api/students/', {
             'full_name': 'Ram', 'phone': '9800000991', 'branch': self.pkr.id,
         }, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(Student.objects.get(pk=response.data['id']).branch, self.ktm)
+        self.assertIsNone(Student.objects.get(pk=response.data['id']).branch)
         self.client.force_authenticate(self.admin)
         response = self.client.post('/api/students/', {'full_name': 'Hari', 'phone': '9800000992'}, format='json')
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(Student.objects.get(pk=response.data['id']).branch)
 
-    def test_seat_must_be_in_the_enrollments_branch(self):
-        self.client.force_authenticate(self.admin)
-        response = self.client.post(
-            self._enrollment_url('move/'), {'batch': self.pkr_batch.id, 'reason': 'Closer'}, format='json',
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('move the student to that branch first', str(response.data))
-
-    def test_student_belongs_where_they_enrolled(self):
+    def test_a_student_made_from_an_enrollment_has_no_branch(self):
         from datetime import date
 
         from apps.lead.services import student_for_lead
@@ -208,20 +152,36 @@ class BranchMoveTests(APITestCase):
         )
         student, created = student_for_lead(lead, enrollment=enrollment, user=self.admin)
         self.assertTrue(created)
-        self.assertEqual(student.branch, self.pkr)
+        self.assertIsNone(student.branch)
 
-    def test_move_rows_cannot_be_changed(self):
+    def test_old_moves_stay_but_are_not_shown(self):
         from django.core.exceptions import ValidationError
 
-        self._move(self.admin)
-        move = self.student.branch_moves.get()
+        from apps.lead.models import EnrollmentHistory
+        from apps.student.models import BranchMove
+
+        move = BranchMove.objects.create(
+            student=self.student, from_branch=self.ktm, to_branch=self.pkr, reason='Old move', moved_by=self.admin,
+        )
+        EnrollmentHistory.record(
+            enrollment=self.enrollment, action=EnrollmentHistory.Action.MOVE_BRANCH,
+            reason='Moved from Kathmandu to Pokhara.', performed_by=self.admin,
+            before={'branch': 'Kathmandu'}, after={'branch': 'Pokhara'},
+        )
         move.reason = 'Other'
         with self.assertRaises(ValidationError):
             move.save()
         with self.assertRaises(ValidationError):
             move.delete()
 
-    def test_enrollment_batch_must_be_of_its_branch(self):
+        self.client.force_authenticate(self.admin)
+        history = self.client.get(self._enrollment_url('history/')).data
+        rows = history['results'] if isinstance(history, dict) else history
+        self.assertNotIn('move_branch', [r['action'] for r in rows])
+        timeline = self.client.get(f'/api/leads/{self.lead.id}/timeline/').data['results']
+        self.assertFalse([i for i in timeline if 'Kathmandu to Pokhara' in str(i)])
+
+    def test_an_enrollment_takes_a_batch_of_any_branch(self):
         from datetime import date
 
         self.client.force_authenticate(self.admin)
@@ -232,8 +192,9 @@ class BranchMoveTests(APITestCase):
         }
         response = self.client.post(f'/api/leads/{lead.id}/enrollments/', body, format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(Enrollment.objects.get(pk=response.data['id']).branch, self.pkr)  # follows the batch
-        body['branch'] = self.ktm.id
-        response = self.client.post(f'/api/leads/{lead.id}/enrollments/', body, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('Pick a batch of Kathmandu', str(response.data))
+        self.assertIsNone(Enrollment.objects.get(pk=response.data['id']).branch)
+        other = Lead.objects.create(full_name='Hari', phone='9800000995', branch=self.ktm)
+        body['branch'] = self.ktm.id  # ignored
+        response = self.client.post(f'/api/leads/{other.id}/enrollments/', body, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(Enrollment.objects.get(pk=response.data['id']).branch)

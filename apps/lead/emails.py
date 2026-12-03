@@ -136,10 +136,9 @@ def lead_assigned(lead, *, user=None):
                 ('Email', lead.email),
                 ('Course', course),
                 ('Source', lead.source.name if lead.source_id else ''),
-                ('Branch', lead.branch.name if lead.branch_id else ''),
             ],
         },
-        lead=lead, branch=lead.branch, user=user,
+        lead=lead, user=user,
     )
 
 
@@ -190,7 +189,7 @@ def enrollment_received(enrollment, *, user=None):
             'rows': [('Course', enrollment.course.name), *batch_rows(enrollment), *fee_rows(enrollment)],
             'counselor': counselor_of(lead),
         },
-        lead=lead, enrollment=enrollment, branch=enrollment.branch, user=user,
+        lead=lead, enrollment=enrollment, user=user,
         countdown=PENDING_DELAY_SECONDS,
     )
 
@@ -222,7 +221,6 @@ def enrollment_confirmed(enrollment, invoice, *, user=None):
                 ('Student ID', student.student_id if student else ''),
                 ('Course', enrollment.course.name),
                 *batch_rows(enrollment),
-                ('Branch', enrollment.branch.name if enrollment.branch_id else ''),
             ],
             'money_rows': [
                 *fee_rows(enrollment),
@@ -232,8 +230,7 @@ def enrollment_confirmed(enrollment, invoice, *, user=None):
             'schedule': _schedule(enrollment),
             'counselor': counselor_of(enrollment.lead),
         },
-        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(),
-        branch=enrollment.branch, user=user,
+        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(), user=user,
     )
 
 
@@ -273,8 +270,7 @@ def payment_received(payment, receipt, *, user=None):
                 'amount': npr(next_due['left']), 'due_on': day(next_due['due_on']),
             } if next_due else None,
         },
-        lead=enrollment.lead, enrollment=enrollment, invoice=receipt, cc=_invoice_cc(),
-        branch=enrollment.branch, user=user,
+        lead=enrollment.lead, enrollment=enrollment, invoice=receipt, cc=_invoice_cc(), user=user,
     )
 
 
@@ -300,8 +296,7 @@ def invoice_again(invoice, *, user=None):
                 ('Balance', npr(invoice.remaining_balance)),
             ],
         },
-        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(),
-        branch=enrollment.branch, user=user,
+        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(), user=user,
     )
 
 
@@ -328,5 +323,5 @@ def teams_details(licence, password, *, user=None):
         template='lead/emails/teams_account.html',
         context=context,
         hidden_context={'password': HIDDEN},
-        lead=enrollment.lead, enrollment=enrollment, branch=enrollment.branch, user=user,
+        lead=enrollment.lead, enrollment=enrollment, user=user,
     )

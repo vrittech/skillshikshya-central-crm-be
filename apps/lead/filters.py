@@ -5,7 +5,6 @@ import django_filters
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
-from apps.global_config.filters import picked_branch_id
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment,
@@ -85,28 +84,9 @@ class LeadTagFilter(django_filters.FilterSet):
         fields = ['name', 'is_active']
 
 
-def viewer_branch_id(request):
-    """The branch whose records the user sees: a branch user's own, or the one
-    staff picked with ?branch_id. None means every branch."""
-    user = request.user
-    if user.is_staff or user.is_superuser:
-        return picked_branch_id(request)
-    return getattr(user, 'branch_id', None)
-
-
-def has_enrollment_in(status, request=None):
-    """Condition for leads with an enrollment in `status`.
-
-    A branch user counts only enrollments taken at their branch; staff count
-    every branch, or the one picked with ?branch_id.
-    """
-    enrollments = Enrollment.objects.filter(lead=OuterRef('pk'), status=status)
-    user = getattr(request, 'user', None)
-    if user is not None and user.is_authenticated:
-        branch_id = viewer_branch_id(request)
-        if branch_id:
-            enrollments = enrollments.filter(branch_id=branch_id)
-    return Exists(enrollments)
+def has_enrollment_in(status):
+    """Condition for leads with an enrollment in `status`."""
+    return Exists(Enrollment.objects.filter(lead=OuterRef('pk'), status=status))
 
 
 class LeadFilter(django_filters.FilterSet):
@@ -133,14 +113,13 @@ class LeadFilter(django_filters.FilterSet):
     responded = django_filters.BooleanFilter(field_name='responded_at', lookup_expr='isnull', exclude=True)
 
     def filter_enrollment_status(self, queryset, name, value):
-        return queryset.filter(has_enrollment_in(value, self.request))
+        return queryset.filter(has_enrollment_in(value))
 
     class Meta:
         model = Lead
         fields = {
             'source': ['exact', 'in'],
             'campaign': ['exact', 'in'],
-            'branch': ['exact', 'in'],
             'province': ['exact', 'in'],
             'city': ['exact', 'in'],
             'priority': ['exact'],

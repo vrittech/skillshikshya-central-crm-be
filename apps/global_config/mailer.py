@@ -106,9 +106,7 @@ def _from_address(org):
 
 
 def _reply_to(log, org):
-    branch_email = getattr(log.branch, 'email', '') if log.branch_id else ''
-    reply = branch_email or org.email
-    return [reply] if reply else []
+    return [org.email] if org.email else []
 
 
 def _message(log, html, text):
@@ -162,7 +160,7 @@ def _skipped(kind, subject, *, reason, **links):
 
 
 def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=None,
-                invoice=None, cc=(), branch=None, user=None, countdown=None):
+                invoice=None, cc=(), user=None, countdown=None):
     """Render and log an email, and send it from the worker after commit.
 
     With no address, a "not sent" row is kept so staff can see why.
@@ -170,8 +168,7 @@ def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=N
     from apps.global_config.tasks import send_email_task
 
     links = {
-        'lead': lead, 'enrollment': enrollment, 'invoice': invoice,
-        'branch': branch, 'created_by': user,
+        'lead': lead, 'enrollment': enrollment, 'invoice': invoice, 'created_by': user,
     }
     if not to:
         return _skipped(kind, subject, reason='No email address.', **links)
@@ -186,12 +183,12 @@ def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=N
 
 
 def send_now(kind, *, to, subject, template, context, hidden_context, lead=None,
-             enrollment=None, branch=None, user=None):
+             enrollment=None, user=None):
     """Send right away and keep the log with `hidden_context` in place of secrets.
 
     Returns the log row; its status says whether the email went.
     """
-    links = {'lead': lead, 'enrollment': enrollment, 'branch': branch, 'created_by': user}
+    links = {'lead': lead, 'enrollment': enrollment, 'created_by': user}
     if not to:
         return _skipped(kind, subject, reason='No email address.', **links)
     html, text = render_email(template, context)

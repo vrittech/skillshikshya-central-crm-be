@@ -6,9 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 
 from apps.account.models import User
 from apps.callminutes.utils import format_duration, parse_duration_to_seconds
-from apps.branch.models import Branch
 from apps.course.models import Course, CourseBatch
-from apps.global_config.filters import walled_branch_id
 from apps.lead.services import STATUS_CHOICES
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -18,29 +16,12 @@ from apps.lead.models import (
 )
 
 
-def _walled_branch_id(field):
-    """The branch the requesting user is kept inside (None for staff). Takes a serializer or field."""
-    request = field.context.get('request')
-    return walled_branch_id(request.user) if request else None
-
-
-def can_pick_course(field, course):
-    """A branch user picks their branch's courses and the shared ones; staff pick any."""
-    branch_id = _walled_branch_id(field)
-    return branch_id is None or course.branch_id in (None, branch_id)
-
-
-def check_assignee(user, branch, field):
-    """A lead or follow-up goes to an active user of its branch, as in the import.
-
-    A user with no branch (an admin) can take one of any branch.
-    """
+def check_assignee(user, field):
+    """A lead, follow-up or sale goes to an active user."""
     if user is None:
         return
     if not user.is_active:
         raise ValidationError({field: [f'{user.name} is not an active user.']})
-    if branch is not None and user.branch_id and user.branch_id != branch.pk:
-        raise ValidationError({field: [f'{user.name} is not in {branch.name}.']})
 
 
 class PrimaryCourseField(serializers.Field):
@@ -61,59 +42,55 @@ class PrimaryCourseField(serializers.Field):
             course = Course.objects.get(pk=course_id)
         except (Course.DoesNotExist, TypeError, ValueError):
             raise ValidationError(f'Invalid pk "{course_id}" - course does not exist.')
-        # A course of another branch is hidden from a branch user, unless the lead has it already.
-        lead = getattr(self.parent, 'instance', None)
-        if course.pk != getattr(lead, 'primary_course_id', None) and not can_pick_course(self, course):
-            raise ValidationError(f'Invalid pk "{course_id}" - course does not exist.')
         return course
 
 
 class LeadSourceSerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadSource
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class CampaignSerializer(serializers.ModelSerializer):
     class Meta:
         model = Campaign
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class LeadStatusSerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadStatus
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class LeadPrioritySerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadPriority
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class LeadTagSerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadTag
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class LearningModeSerializer(serializers.ModelSerializer):
     class Meta:
         model = LearningMode
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class InstitutionSerializer(serializers.ModelSerializer):
     class Meta:
         model = Institution
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class ProvinceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Province
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class CitySerializer(serializers.ModelSerializer):
@@ -121,7 +98,7 @@ class CitySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = City
-        fields = '__all__'
+        exclude = ['branch']
 
 
 class LeadCourseInterestSerializer(serializers.ModelSerializer):
@@ -137,15 +114,14 @@ class LeadCourseInterestSerializer(serializers.ModelSerializer):
     lost_at_stage_display = serializers.CharField(
         source='get_lost_at_stage_display', read_only=True, default=None,
     )
-    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True, default=None)
 
     class Meta:
         model = LeadCourseInterest
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             'lead', 'created_at', 'updated_at', 'course_name', 'stage', 'stage_changed_at',
-            'lost_reason', 'lost_note', 'lost_at_stage', 'enrollment', 'created_by', 'branch',
+            'lost_reason', 'lost_note', 'lost_at_stage', 'enrollment', 'created_by',
         ]
 
     def get_course_name(self, obj):
@@ -153,8 +129,6 @@ class LeadCourseInterestSerializer(serializers.ModelSerializer):
 
     def validate_course(self, value):
         enquiry = self.instance
-        if value is not None and value != getattr(enquiry, 'course', None) and not can_pick_course(self, value):
-            raise serializers.ValidationError(f'Invalid pk "{value.pk}" - object does not exist.')
         if enquiry is not None and value != enquiry.course and enquiry.stage != 'new':
             raise serializers.ValidationError(
                 'The course of an enquiry that has moved past New cannot change. '
@@ -302,7 +276,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Enrollment
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             # The student is linked by Confirm enrollment, never by hand, and
             # the seat changes only through the seat actions.
@@ -515,7 +489,7 @@ class PaymentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Payment
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             'enrollment', 'received_by', 'created_at',
             'void_reason', 'voided_by', 'voided_at',
@@ -560,9 +534,9 @@ class AdjustmentSerializer(serializers.ModelSerializer):
         model = Adjustment
         fields = [
             'id', 'enrollment', 'kind', 'kind_display', 'amount', 'reason',
-            'branch', 'created_by', 'created_by_name', 'created_at',
+            'created_by', 'created_by_name', 'created_at',
         ]
-        read_only_fields = ['id', 'enrollment', 'branch', 'created_by', 'created_at']
+        read_only_fields = ['id', 'enrollment', 'created_by', 'created_at']
 
 
 class ReminderLogSerializer(serializers.ModelSerializer):
@@ -606,7 +580,6 @@ class LeadListSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source='source.name', read_only=True)
     campaign_name = serializers.CharField(source='campaign.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     primary_course = PrimaryCourseField(required=False, allow_null=True)
     province_name = serializers.CharField(source='province.name', read_only=True)
     city_name = serializers.CharField(source='city.name', read_only=True)
@@ -616,20 +589,43 @@ class LeadListSerializer(serializers.ModelSerializer):
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
-    # The newest activity other than a call, its type and when.
+    # The newest change other than a call: when, what (an activity type,
+    # status, counselor, follow_up or follow_up_done) and, for a status or
+    # counselor change, the new value.
     last_activity_at = serializers.SerializerMethodField()
     last_activity_type = serializers.SerializerMethodField()
+    last_activity_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
-        fields = '__all__'
+        exclude = ['branch']
+
+    @staticmethod
+    def _last_other(obj):
+        """(when, what, detail) of the newest change other than a call, from the list annotations."""
+        change_field = getattr(obj, 'last_change_field', None)
+        change_to = getattr(obj, 'last_change_to', None) or None
+        if change_field == 'counselor' and change_to is None:
+            change_to = 'Unassigned'
+        found = [
+            (at, what, detail) for at, what, detail in (
+                (getattr(obj, 'other_activity_at', None), getattr(obj, 'other_activity_type', None), None),
+                (getattr(obj, 'last_change_at', None), change_field, change_to),
+                (getattr(obj, 'followup_added_at', None), 'follow_up', None),
+                (getattr(obj, 'followup_done_at', None), 'follow_up_done', None),
+            ) if at and what
+        ]
+        return max(found, key=lambda item: item[0]) if found else (None, None, None)
 
     def get_last_activity_at(self, obj):
-        value = getattr(obj, 'last_activity_at', None)
+        value = self._last_other(obj)[0]
         return serializers.DateTimeField().to_representation(value) if value else None
 
     def get_last_activity_type(self, obj):
-        return getattr(obj, 'last_activity_type', None)
+        return self._last_other(obj)[1]
+
+    def get_last_activity_detail(self, obj):
+        return self._last_other(obj)[2]
 
     def get_last_call_at(self, obj):
         value = getattr(obj, 'last_call_at', None)
@@ -657,27 +653,12 @@ class LeadImportSerializer(serializers.Serializer):
         queryset=LeadPriority.objects.all(), required=False, allow_null=True)
     default_course = serializers.PrimaryKeyRelatedField(
         queryset=Course.objects.all(), required=False, allow_null=True)
-    default_branch = serializers.PrimaryKeyRelatedField(
-        queryset=Branch.objects.all(), required=False, allow_null=True)
     default_counselor = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.filter(is_active=True), required=False, allow_null=True)
 
-    def validate(self, attrs):
-        user = self.context['request'].user
-        branch_id = walled_branch_id(user)
-        branch = attrs.get('default_branch')
-        if branch_id and branch is not None and branch.pk != branch_id:
-            raise ValidationError({'default_branch': ['You can add leads only to your own branch.']})
-        counselor = attrs.get('default_counselor')
-        branch_for_counselor = branch.pk if branch is not None else branch_id
-        if counselor is not None and counselor.branch_id and branch_for_counselor \
-                and counselor.branch_id != branch_for_counselor:
-            raise ValidationError({'default_counselor': ['This counselor is not in that branch.']})
-        return attrs
-
     def defaults(self):
         d = self.validated_data
-        keys = ('source', 'campaign', 'status', 'priority', 'course', 'branch', 'counselor')
+        keys = ('source', 'campaign', 'status', 'priority', 'course', 'counselor')
         return {k: d[f'default_{k}'] for k in keys if d.get(f'default_{k}') is not None}
 
 
@@ -692,7 +673,6 @@ class LeadSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source='source.name', read_only=True)
     campaign_name = serializers.CharField(source='campaign.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     primary_course = PrimaryCourseField(required=False, allow_null=True)
     province_name = serializers.CharField(source='province.name', read_only=True)
     city_name = serializers.CharField(source='city.name', read_only=True)
@@ -705,7 +685,7 @@ class LeadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Lead
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = [
             'reference_number', 'created_at', 'updated_at', 'created_by', 'updated_by',
             'is_converted', 'converted_at', 'is_deleted', 'deleted_at', 'deleted_by',
@@ -729,22 +709,10 @@ class LeadSerializer(serializers.ModelSerializer):
         ):
             raise ValidationError(ONE_OF_NAME_USERNAME_PHONE)
 
-        # The branch, as in the import: a branch user adds leads to their own
-        # branch only, and only staff move a lead to another branch.
-        branch_id = _walled_branch_id(self)
-        if branch_id is not None:
-            if lead is None:
-                if attrs.get('branch') is not None and attrs['branch'].pk != branch_id:
-                    raise ValidationError({'branch': ['You can add leads only to your own branch.']})
-                attrs['branch'] = self.context['request'].user.branch
-            elif 'branch' in attrs and attrs['branch'] != lead.branch:
-                raise ValidationError({'branch': ['Only staff can move a lead to another branch.']})
-
-        # A new counselor, or a new branch, is checked; an unchanged one is kept.
-        branch = attrs['branch'] if 'branch' in attrs else getattr(lead, 'branch', None)
+        # A new counselor is checked; an unchanged one is kept.
         counselor = attrs.get('assigned_counselor', getattr(lead, 'assigned_counselor', None))
-        if lead is None or counselor != lead.assigned_counselor or branch != lead.branch:
-            check_assignee(counselor, branch, 'assigned_counselor')
+        if lead is None or counselor != lead.assigned_counselor:
+            check_assignee(counselor, 'assigned_counselor')
         return attrs
 
     def update(self, instance, validated_data):
@@ -756,21 +724,11 @@ class LeadSerializer(serializers.ModelSerializer):
             }
         return super().update(instance, validated_data)
 
-    # A branch user sees only their branch's calls, follow-ups and enrollments, as in every list.
-
     def get_call_count(self, obj):
-        calls = obj.calls.all()
-        branch_id = _walled_branch_id(self)
-        if branch_id:
-            calls = calls.filter(branch_id=branch_id)
-        return calls.count()
+        return obj.calls.count()
 
     def get_next_followup(self, obj):
-        followups = obj.followups.filter(status='pending')
-        branch_id = _walled_branch_id(self)
-        if branch_id:
-            followups = followups.filter(branch_id=branch_id)
-        followup = followups.order_by('scheduled_at').first()
+        followup = obj.followups.filter(status='pending').order_by('scheduled_at').first()
         if followup:
             return {
                 'id': followup.id,
@@ -782,11 +740,7 @@ class LeadSerializer(serializers.ModelSerializer):
         return None
 
     def get_enrollment_summary(self, obj):
-        enrollments = obj.enrollments.all()
-        branch_id = _walled_branch_id(self)
-        if branch_id:
-            enrollments = enrollments.filter(branch_id=branch_id)
-        enrollment = enrollments.order_by('-enrollment_date').first()
+        enrollment = obj.enrollments.order_by('-enrollment_date').first()
         if enrollment:
             return {
                 'is_enrolled': True,
@@ -795,14 +749,6 @@ class LeadSerializer(serializers.ModelSerializer):
                 'batch': enrollment.batch.coursebatch_id if enrollment.batch else None,
             }
         return {'is_enrolled': False, 'latest_status': None, 'course': None, 'batch': None}
-
-
-class BranchSetOnCreate:
-    """The branch is set when the record is added (views.new_record_branch) and never changes."""
-
-    def update(self, instance, validated_data):
-        validated_data.pop('branch', None)
-        return super().update(instance, validated_data)
 
 
 def call_recording(call):
@@ -821,7 +767,7 @@ def call_recording(call):
     }
 
 
-class LeadCallSerializer(BranchSetOnCreate, serializers.ModelSerializer):
+class LeadCallSerializer(serializers.ModelSerializer):
     caller_name = serializers.CharField(source='caller', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     duration_input = serializers.CharField(write_only=True, required=False)
@@ -833,7 +779,7 @@ class LeadCallSerializer(BranchSetOnCreate, serializers.ModelSerializer):
 
     class Meta:
         model = LeadCall
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['lead', 'created_by', 'created_at']
 
     def get_duration_formatted(self, obj):
@@ -887,22 +833,22 @@ class GlobalCallSerializer(serializers.ModelSerializer):
             'call_timestamp', 'direction', 'caller', 'phone_number',
             'duration_seconds', 'outcome', 'notes', 'recording_url', 'recording',
             'next_followup_at', 'next_action',
-            'branch', 'created_by', 'created_by_name', 'created_at',
+            'created_by', 'created_by_name', 'created_at',
         ]
         read_only_fields = fields
 
 
-class LeadActivitySerializer(BranchSetOnCreate, serializers.ModelSerializer):
+class LeadActivitySerializer(serializers.ModelSerializer):
     performed_by_name = serializers.CharField(source='performed_by.name', read_only=True)
 
     class Meta:
         model = LeadActivity
-        fields = '__all__'
+        exclude = ['branch']
         # performed_by is who added it, set when it is added.
         read_only_fields = ['lead', 'performed_by', 'created_at']
 
 
-class FollowUpSerializer(BranchSetOnCreate, serializers.ModelSerializer):
+class FollowUpSerializer(serializers.ModelSerializer):
     assigned_to_name = serializers.CharField(source='assigned_to.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
@@ -912,7 +858,7 @@ class FollowUpSerializer(BranchSetOnCreate, serializers.ModelSerializer):
 
     class Meta:
         model = FollowUp
-        fields = '__all__'
+        exclude = ['branch']
         # enrollment is set only by the payment reminder job.
         read_only_fields = [
             'lead', 'enrollment', 'created_by', 'updated_by', 'created_at', 'updated_at',
@@ -920,12 +866,12 @@ class FollowUpSerializer(BranchSetOnCreate, serializers.ModelSerializer):
         ]
 
 
-class LeadDocumentSerializer(BranchSetOnCreate, serializers.ModelSerializer):
+class LeadDocumentSerializer(serializers.ModelSerializer):
     uploaded_by_name = serializers.CharField(source='uploaded_by.name', read_only=True)
 
     class Meta:
         model = LeadDocument
-        fields = '__all__'
+        exclude = ['branch']
         read_only_fields = ['lead', 'uploaded_by', 'uploaded_at']
 
 
@@ -940,10 +886,10 @@ class VoiceNoteSerializer(serializers.ModelSerializer):
         model = VoiceNote
         fields = [
             'id', 'lead', 'enquiry', 'course_name', 'content_type', 'size_bytes',
-            'duration_seconds', 'note', 'branch', 'created_by', 'created_by_name', 'created_at',
+            'duration_seconds', 'note', 'created_by', 'created_by_name', 'created_at',
             'file',
         ]
-        read_only_fields = ['lead', 'content_type', 'size_bytes', 'branch', 'created_by', 'created_at']
+        read_only_fields = ['lead', 'content_type', 'size_bytes', 'created_by', 'created_at']
 
     def get_course_name(self, obj):
         enquiry = obj.enquiry
@@ -998,7 +944,6 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     lead_phone = serializers.CharField(source='lead.phone', read_only=True)
     assigned_to_name = serializers.CharField(source='assigned_to.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     enrollment_course_name = serializers.CharField(
         source='enrollment.course.name', read_only=True, default=None,
     )
@@ -1014,7 +959,6 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
             'assigned_to', 'assigned_to_name',
             'scheduled_at', 'due', 'purpose', 'status',
             'enrollment', 'enrollment_course_name',
-            'branch', 'branch_name',
         ]
         read_only_fields = fields
 
@@ -1031,7 +975,6 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     student_name = serializers.CharField(source='student.full_name', read_only=True)
     course_name = serializers.CharField(source='course.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     batch_name = serializers.CharField(source='batch.name', read_only=True)
     current_batch_name = serializers.CharField(source='current_batch.name', read_only=True)
     sold_by_name = serializers.CharField(source='sold_by.name', read_only=True, default=None)
@@ -1054,7 +997,6 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
             'sold_by', 'sold_by_name',
             'listed_fee', 'agreed_amount',
             'total_paid', 'remaining_amount', 'is_full_paid',
-            'branch', 'branch_name',
             'created_at',
         ]
         read_only_fields = fields
@@ -1079,7 +1021,6 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
     lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
     course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
@@ -1095,7 +1036,6 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'payment_method', 'transaction_reference',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
-            'branch', 'branch_name',
             'receipt_number',
         ]
         read_only_fields = fields
@@ -1167,29 +1107,23 @@ class SendTeamsDetailsSerializer(serializers.Serializer):
 
 class AddTeamsAccountsSerializer(serializers.Serializer):
     emails = serializers.ListField(child=serializers.EmailField(), allow_empty=False, max_length=500)
-    # Empty = any branch may give it.
-    branch = serializers.PrimaryKeyRelatedField(
-        queryset=Branch.objects.all(), required=False, allow_null=True,
-    )
 
 
 class PhoneMatchEnquirySerializer(serializers.ModelSerializer):
     course_name = serializers.SerializerMethodField()
     stage_display = serializers.CharField(source='get_stage_display', read_only=True)
-    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
 
     class Meta:
         model = LeadCourseInterest
-        fields = ['id', 'course', 'course_name', 'stage', 'stage_display', 'branch_name']
+        fields = ['id', 'course', 'course_name', 'stage', 'stage_display']
 
     def get_course_name(self, obj):
         return obj.label or None
 
 
 class PhoneMatchSerializer(serializers.ModelSerializer):
-    """A lead found by phone number, from any branch."""
+    """A lead found by phone number."""
 
-    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
     counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True, default=None)
     status_name = serializers.CharField(source='status.name', read_only=True, default=None)
     enquiries = PhoneMatchEnquirySerializer(source='course_interests', many=True, read_only=True)
@@ -1198,7 +1132,7 @@ class PhoneMatchSerializer(serializers.ModelSerializer):
         model = Lead
         fields = [
             'id', 'reference_number', 'full_name', 'phone', 'secondary_phone', 'email',
-            'branch', 'branch_name', 'counselor_name', 'status_name', 'is_converted',
+            'counselor_name', 'status_name', 'is_converted',
             'is_archived', 'created_at', 'enquiries',
         ]
         read_only_fields = fields

@@ -22,7 +22,7 @@ from django.utils import timezone
 
 from apps.workspace.access import can_open_q
 from apps.lead.models import Adjustment, Enrollment, EnrollmentHistory, FollowUp, Lead, Payment
-from apps.leadreport.services import _branch_scope, _resolve_date_range
+from apps.leadreport.services import _resolve_date_range
 
 User = get_user_model()
 
@@ -80,10 +80,9 @@ def _rate(part, whole):
 
 
 class Scope:
-    """The branch and period of a report, from the request."""
+    """The period of a report, from the request."""
 
     def __init__(self, request):
-        self.branch_id = _branch_scope(request)
         self.start, self.end, self.error = _resolve_date_range(request)
 
     def in_period(self, qs, field):
@@ -102,12 +101,10 @@ class Scope:
         return q
 
     def leads(self):
-        qs = Lead.objects.filter(is_deleted=False)
-        return qs.filter(branch_id=self.branch_id) if self.branch_id else qs
+        return Lead.objects.filter(is_deleted=False)
 
     def enrollments(self):
-        qs = Enrollment.objects.all()
-        return qs.filter(branch_id=self.branch_id) if self.branch_id else qs
+        return Enrollment.objects.all()
 
     def sales(self):
         """Enrollments confirmed in the period, whatever their status now."""
@@ -162,8 +159,6 @@ def _figures(scope, agents=None):
     followups = FollowUp.objects.filter(
         status=FollowUp.Status.PENDING, scheduled_at__lt=timezone.now(), lead__is_deleted=False,
     )
-    if scope.branch_id:
-        followups = followups.filter(branch_id=scope.branch_id)
     followups = _by_agent(
         only(followups, 'assigned_to'), 'assigned_to', overdue_followups=Count('id'),
     )
@@ -183,8 +178,6 @@ def _figures(scope, agents=None):
         pending_value=Coalesce(Sum('agreed_amount'), Value(ZERO), output_field=MONEY),
     )
     payments = Payment.objects.filter(status=Payment.Status.SUCCESSFUL)
-    if scope.branch_id:
-        payments = payments.filter(enrollment__branch_id=scope.branch_id)
     collected = _by_agent(
         only(scope.in_period(payments, 'payment_date'), 'enrollment__sold_by'),
         'enrollment__sold_by',
@@ -192,8 +185,6 @@ def _figures(scope, agents=None):
         collected=Coalesce(Sum('amount'), Value(ZERO), output_field=MONEY),
     )
     refunds = Adjustment.objects.filter(kind=Adjustment.Kind.REFUND)
-    if scope.branch_id:
-        refunds = refunds.filter(enrollment__branch_id=scope.branch_id)
     refunds = _by_agent(
         only(scope.in_period(refunds, 'created_at'), 'enrollment__sold_by'),
         'enrollment__sold_by',
@@ -249,7 +240,6 @@ def _agent_json(user):
     return {
         'id': user.id, 'name': user.name, 'email': user.email,
         'designation': user.designation, 'phone': user.phone,
-        'branch': user.branch_id, 'branch_name': user.branch.name if user.branch_id else None,
         'is_active': user.is_active, 'is_staff': user.is_staff or user.is_superuser,
     }
 
@@ -268,9 +258,6 @@ def _trend(scope, agents=None):
         Payment.objects.filter(status=Payment.Status.SUCCESSFUL), 'payment_date',
     )
     refunds = scope.in_period(Adjustment.objects.filter(kind=Adjustment.Kind.REFUND), 'created_at')
-    if scope.branch_id:
-        payments = payments.filter(enrollment__branch_id=scope.branch_id)
-        refunds = refunds.filter(enrollment__branch_id=scope.branch_id)
     if agents is not None:
         ids = [a for a in agents if a is not None]
         def only(qs, field):
@@ -340,8 +327,8 @@ def _trend(scope, agents=None):
 def agent_sales_report(request):
     """Every agent with their leads, sales, money in, refunds and what is owed.
 
-    Agents with nothing to show are left out, except active users of the
-    branch, so an agent who sold nothing still shows. Sales and leads with no
+    Agents with nothing to show are left out, except active users who can
+    open the workspace, so an agent who sold nothing still shows. Sales and leads with no
     agent make one row with agent None.
     """
     scope = Scope(request)
@@ -350,9 +337,8 @@ def agent_sales_report(request):
     figures = _figures(scope)
     users = User.objects.filter(
         Q(pk__in=[a for a in figures if a is not None])
-        | (Q(is_active=True, is_staff=False, is_superuser=False,
-             **({'branch_id': scope.branch_id} if scope.branch_id else {})) & can_open_q()),
-    ).distinct().select_related('branch')
+        | (Q(is_active=True, is_staff=False, is_superuser=False) & can_open_q()),
+    ).distinct()
     results = []
     totals = {}
     for user in users:
@@ -367,8 +353,6 @@ def agent_sales_report(request):
     # One student can be on sales or refunds of two agents: count them once.
     totals['students'] = scope.sales().values('lead').distinct().count()
     refunded = Adjustment.objects.filter(kind=Adjustment.Kind.REFUND)
-    if scope.branch_id:
-        refunded = refunded.filter(enrollment__branch_id=scope.branch_id)
     totals['refunded_students'] = scope.in_period(refunded, 'created_at').values(
         'enrollment__lead',
     ).distinct().count()
@@ -379,7 +363,6 @@ def agent_sales_report(request):
     )
     return {
         'date_range': scope.json(),
-        'branch_id': scope.branch_id,
         'totals': _row(totals, total_target or None),
         'results': results,
         'trend': _trend(scope),
@@ -398,7 +381,6 @@ def _sale_json(enrollment):
         'phone': (student.phone if student else None) or lead.phone,
         'course_name': enrollment.course.name,
         'batch_name': enrollment.batch.name if enrollment.batch_id else None,
-        'branch_name': enrollment.branch.name if enrollment.branch_id else None,
         'status': enrollment.status,
         'status_label': enrollment.get_status_display(),
         'enrollment_date': enrollment.enrollment_date.isoformat() if enrollment.enrollment_date else None,
@@ -425,14 +407,14 @@ def agent_detail_report(request, agent):
     if agent == NO_AGENT:
         user, ids = None, [None]
     else:
-        user = User.objects.select_related('branch').filter(pk=agent).first()
+        user = User.objects.filter(pk=agent).first()
         if user is None:
             return {'error': 'No such counselor.', 'status': 404}
         ids = [user.pk]
     who = Q(sold_by__isnull=True) if user is None else Q(sold_by=user)
 
     figures = _figures(scope, agents=ids).get(ids[0], {})
-    related = ('lead', 'lead__assigned_counselor', 'student', 'course', 'batch', 'branch')
+    related = ('lead', 'lead__assigned_counselor', 'student', 'course', 'batch')
     sales = with_money(scope.sales().filter(who)).select_related(*related).order_by(
         '-confirmed_at', '-id',
     )[:LIST_LIMIT]
@@ -443,8 +425,6 @@ def agent_detail_report(request, agent):
     refunds = Adjustment.objects.filter(kind=Adjustment.Kind.REFUND).filter(
         Q(enrollment__sold_by__isnull=True) if user is None else Q(enrollment__sold_by=user),
     )
-    if scope.branch_id:
-        refunds = refunds.filter(enrollment__branch_id=scope.branch_id)
     refunds = scope.in_period(refunds, 'created_at').select_related(
         'enrollment__lead', 'enrollment__student', 'enrollment__course', 'created_by',
     ).order_by('-created_at', '-id')[:LIST_LIMIT]
@@ -462,8 +442,6 @@ def agent_detail_report(request, agent):
             Q(before__agent_id=user.pk) | Q(after__agent_id=user.pk),
             action=EnrollmentHistory.Action.CHANGE_AGENT,
         )
-        if scope.branch_id:
-            history = history.filter(enrollment__branch_id=scope.branch_id)
         history = scope.in_period(history, 'created_at').select_related(
             'enrollment__lead', 'enrollment__student', 'enrollment__course', 'performed_by',
         ).order_by('-created_at', '-id')[:LIST_LIMIT]
@@ -483,7 +461,6 @@ def agent_detail_report(request, agent):
 
     return {
         'date_range': scope.json(),
-        'branch_id': scope.branch_id,
         'agent': _agent_json(user),
         'monthly_target': (
             _money(user.monthly_enrollment_target)

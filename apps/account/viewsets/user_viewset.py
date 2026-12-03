@@ -18,7 +18,6 @@ from apps.account.serializers.user_serializer import UserMiniSerializer, UserSer
 from apps.account.tasks import send_invite_email_task
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights
-from apps.global_config.filters import BranchFilterBackend
 
 
 class UserViewSet(ReadRights, viewsets.ModelViewSet):
@@ -32,8 +31,7 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
     # POST only for resend-invite: users are added through /api/auth/register/.
     http_method_names = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
     filterset_class = UserFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
-    branch_field = 'branch'
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'email', 'designation', 'phone']
     ordering_fields = ['id', 'name', 'email', 'is_active', 'is_staff']
     ordering = ['id']
@@ -71,8 +69,6 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
         if not (actor.is_staff or actor.is_superuser):
             if target.is_staff or target.is_superuser:
                 raise PermissionDenied('Only staff can invite a staff user.')
-            if actor.branch_id is not None and target.branch_id != actor.branch_id:
-                raise PermissionDenied('You can only invite users of your own branch.')
         if target.email_verified:
             return Response({'detail': f'{target.name} has already confirmed their email.'}, status=400)
         transaction.on_commit(lambda: send_invite_email_task.delay(target.pk, actor.name))

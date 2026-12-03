@@ -19,7 +19,6 @@ class StudentFilter(django_filters.FilterSet):
             'gender': ['exact'],
             'status': ['exact', 'in'],
             'source': ['exact', 'in'],
-            'branch': ['exact', 'in'],
             'assigned_counselor': ['exact'],
         }
 

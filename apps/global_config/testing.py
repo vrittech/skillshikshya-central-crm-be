@@ -13,7 +13,7 @@ def give_rights(user, *rights):
 
 
 def give_view_rights(*users):
-    """Every view right, for tests about branch walls rather than rights."""
+    """Every view right, for tests about seeing rows rather than rights."""
     rights = Permission.objects.filter(codename__startswith='view_')
     for user in users:
         user.user_permissions.add(*rights)

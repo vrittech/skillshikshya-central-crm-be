@@ -61,7 +61,7 @@ def _enrollments():
             Exists(PaymentPlan.objects.filter(enrollment=OuterRef('pk'))),
             status__in=Enrollment.SEAT_STATUSES,
         )
-        .select_related('lead', 'lead__assigned_counselor', 'student', 'course', 'branch')
+        .select_related('lead', 'lead__assigned_counselor', 'student', 'course')
         .annotate(paid_total=_per_enrollment(Payment.objects.filter(status=Payment.Status.SUCCESSFUL)))
         .prefetch_related(
             'adjustments',
@@ -113,7 +113,6 @@ def _reserve(enrollment, item, *, channel, sent_to):
                 step=item['step'],
                 channel=channel,
                 sent_to=sent_to,
-                branch=enrollment.branch,
             )
     except IntegrityError:
         return None
@@ -206,7 +205,6 @@ def _make_call(enrollment, items):
         reminder_at=now,  # the follow-up reminder job tells the counselor
         purpose=f'Payment late ({enrollment.course.name}): '
                 + '; '.join(_line(item) for item in items),
-        branch=enrollment.branch,
     )
     _finish(logs, ReminderLog.Status.SENT, followup=followup)
 

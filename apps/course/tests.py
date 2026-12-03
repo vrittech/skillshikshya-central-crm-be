@@ -78,7 +78,7 @@ class CourseBatchDetailsTests(APITestCase):
         )
         self.assertEqual(response.data['mode_display'], 'Online')
 
-    def test_new_batch_takes_the_creators_branch(self):
+    def test_new_batch_has_no_branch(self):
         from apps.branch.models import Branch
 
         ktm = Branch.objects.create(name='Kathmandu', code='KTM')
@@ -86,11 +86,14 @@ class CourseBatchDetailsTests(APITestCase):
         self.admin.branch = ktm
         self.admin.save()
         response = self._create()
-        self.assertEqual((response.data['branch'], response.data['branch_name']), (ktm.id, 'Kathmandu'))
-        response = self._create(name='Python Pokhara', branch=pkr.id)
-        self.assertEqual(response.data['branch_name'], 'Pokhara')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertNotIn('branch', response.data)
+        self.assertNotIn('branch_name', response.data)
+        response = self._create(name='Python Pokhara', branch=pkr.id)  # a sent branch is ignored
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertFalse(CourseBatch.objects.filter(branch__isnull=False).exists())
 
-    def test_shifts_take_the_creators_branch_and_blank_ones_are_shared(self):
+    def test_shifts_have_no_branch_and_everyone_sees_them(self):
         from apps.branch.models import Branch
 
         ktm = Branch.objects.create(name='Kathmandu', code='KTM')
@@ -101,15 +104,16 @@ class CourseBatchDetailsTests(APITestCase):
             '/api/batches/', {'name': 'Evening', 'start_time': '17:00', 'end_time': '19:00'}, format='json',
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
-        self.assertEqual(response.data['branch'], ktm.id)
-        Batch.objects.create(name='Pokhara day', branch=pkr)
+        self.assertNotIn('branch', response.data)
+        self.assertIsNone(Batch.objects.get(name='Evening').branch)
+        Batch.objects.create(name='Pokhara day', branch=pkr)  # an old shift of another branch
 
         ktm_user = User.objects.create_user(
             email='ktm@test.com', name='Ktm', password='pass', branch=ktm,
         )
         self.client.force_authenticate(ktm_user)
         names = {b['name'] for b in self.client.get('/api/batches/').data['results']}
-        self.assertEqual(names, {'Morning', 'Evening'})
+        self.assertEqual(names, {'Morning', 'Evening', 'Pokhara day'})
 
     def test_unknown_status_is_refused(self):
         response = self._create(status='finished')
@@ -789,13 +793,26 @@ class ShiftTests(APITestCase):
         self.assertIn('start_time', refused)
         self.assertFalse(Batch.objects.exists())
 
-    def test_name_is_unique_in_a_branch(self):
+    def test_name_is_unique(self):
         from apps.branch.models import Branch
 
         self._create()
         refused = self._create(expect=400, name=' morning ')
         self.assertEqual(str(refused['name'][0]), 'A shift named morning already exists.')
-        self._create(name='Morning', branch=Branch.objects.create(name='Pokhara', code='PKR').id)
+        pkr = Branch.objects.create(name='Pokhara', code='PKR')
+        refused = self._create(expect=400, name='Morning', branch=pkr.id)  # a branch no longer makes it different
+        self.assertIn('name', refused)
+
+    def test_older_shifts_with_the_same_name_stay_editable(self):
+        from apps.branch.models import Branch
+
+        Batch.objects.create(name='Day', branch=Branch.objects.create(name='Kathmandu', code='KTM'))
+        twin = Batch.objects.create(name='Day', branch=Branch.objects.create(name='Pokhara', code='PKR'))
+        response = self.client.patch(f'/api/batches/{twin.id}/', {'is_active': False}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        Batch.objects.create(name='Evening')
+        response = self.client.patch(f'/api/batches/{twin.id}/', {'name': 'evening'}, format='json')
+        self.assertEqual(response.status_code, 400)
 
     def test_editing_checks_the_times_it_keeps(self):
         slot = self._create()
@@ -833,8 +850,8 @@ class ShiftTests(APITestCase):
         self.assertIsNone(c.start_time)
 
 
-class AdminBranchPickTests(APITestCase):
-    """An admin who picks a branch sees what that branch's users see."""
+class NoBranchScopingTests(APITestCase):
+    """Branches are gone: everyone sees every row, and ?branch_id= changes nothing."""
 
     def setUp(self):
         from apps.branch.models import Branch
@@ -864,36 +881,43 @@ class AdminBranchPickTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         return {row['name'] for row in response.data['results']}
 
-    def test_branch_users_see_their_rows_and_the_shared_ones(self):
+    def _all(self):
+        return {
+            '/api/courses/': {'Shared course', 'Ktm course', 'Pkr course'},
+            '/api/batches/': {'Shared shift', 'Pkr shift'},
+            '/api/lead-statuses/': {'New', 'Pkr only'},
+            '/api/course-batches/': {'Ktm batch', 'Pkr batch'},
+        }
+
+    def test_a_user_of_one_branch_sees_the_rows_of_every_branch(self):
         give_view_rights(self.ktm_user)
         self.client.force_authenticate(self.ktm_user)
-        self.assertEqual(self._names('/api/courses/'), {'Shared course', 'Ktm course'})
-        self.assertEqual(self._names('/api/batches/'), {'Shared shift'})
-        self.assertEqual(self._names('/api/lead-statuses/'), {'New'})
-        self.assertEqual(self._names('/api/course-batches/'), {'Ktm batch'})
+        for url, names in self._all().items():
+            self.assertEqual(self._names(url), names, url)
 
-    def test_admin_picking_a_branch_sees_what_the_branch_sees(self):
-        self.client.force_authenticate(self.admin)
-        for url in ('/api/courses/', '/api/batches/', '/api/lead-statuses/', '/api/course-batches/'):
-            give_view_rights(self.ktm_user)
-            self.client.force_authenticate(self.ktm_user)
-            branch_view = self._names(url)
-            self.client.force_authenticate(self.admin)
-            self.assertEqual(self._names(f'{url}?branch_id={self.ktm.id}'), branch_view, url)
+    def test_branch_id_does_not_filter(self):
+        give_view_rights(self.ktm_user)
+        for user in (self.admin, self.ktm_user):
+            self.client.force_authenticate(user)
+            for url, names in self._all().items():
+                self.assertEqual(self._names(f'{url}?branch_id={self.pkr.id}'), names, url)
+                self.assertEqual(self._names(f'{url}?branch_id={self.ktm.id}'), names, url)
 
-    def test_admin_without_a_pick_sees_every_branch(self):
-        self.client.force_authenticate(self.admin)
-        self.assertEqual(self._names('/api/courses/'), {'Shared course', 'Ktm course', 'Pkr course'})
-        self.assertEqual(self._names('/api/course-batches/'), {'Ktm batch', 'Pkr batch'})
-
-    def test_a_bad_branch_pick_is_ignored(self):
+    def test_a_bad_branch_id_is_ignored(self):
         self.client.force_authenticate(self.admin)
         self.assertEqual(len(self._names('/api/courses/?branch_id=abc')), 3)
         response = self.client.get('/api/reports/leads-by-status/?branch_id=abc')
-        self.assertNotEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-    def test_branch_users_cannot_pick_another_branch(self):
+    def test_a_new_course_and_status_have_no_branch(self):
+        from apps.lead.models import LeadStatus
+
+        self.ktm_user = give_rights(self.ktm_user, 'course.add_course', 'lead.add_leadstatus')
         self.client.force_authenticate(self.ktm_user)
-        self.assertEqual(
-            self._names(f'/api/courses/?branch_id={self.pkr.id}'), {'Shared course', 'Ktm course'},
-        )
+        response = self.client.post('/api/courses/', {'name': 'Java', 'full_amount': 1000}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertNotIn('branch', response.data)
+        self.assertIsNone(Course.objects.get(name='Java').branch)
+        response = self.client.post('/api/lead-statuses/', {'name': 'Hot'}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertIsNone(LeadStatus.objects.get(name='Hot').branch)
