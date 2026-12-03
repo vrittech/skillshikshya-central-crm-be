@@ -2,7 +2,7 @@ from rest_framework import serializers
 from apps.account.models import User
 from apps.account.tokens import sign_out_everywhere
 from apps.workspace.access import open_workspace_ids, open_workspaces
-from apps.workspace.context import workspace_or_default
+from apps.workspace.models import Workspace
 from apps.workspace.serializers import WorkspaceSerializer
 
 
@@ -107,8 +107,8 @@ class UserSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """A new user is invited: they confirm their email and set their own password."""
         groups = validated_data.pop('groups', [])
-        # Without a choice, a new user works in the workspace they were added from.
-        workspaces = validated_data.pop('workspaces', None) or [workspace_or_default()]
+        # Without a choice, a new user can open every workspace.
+        workspaces = validated_data.pop('workspaces', None) or Workspace.objects.all()
         validated_data.pop('password', None)
         user = User(**validated_data, email_verified=False)
         user.set_unusable_password()

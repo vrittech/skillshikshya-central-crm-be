@@ -1,4 +1,4 @@
-"""A new user starts in the default workspace (B2C) unless they are given others.
+"""A new user can open every workspace unless they are given only some.
 
 The Users API sets the workspaces it was asked for right after; this covers
 users made anywhere else (the shell, Django admin, imports, tests).
@@ -12,7 +12,7 @@ from django.dispatch import receiver
 def default_workspace_for_new_user(sender, instance, created, raw=False, **kwargs):
     if not created or raw:
         return
-    from apps.workspace.context import default_workspace_id
+    from apps.workspace.models import Workspace
 
     if not instance.workspaces.exists():
-        instance.workspaces.add(default_workspace_id())
+        instance.workspaces.set(Workspace.objects.all())
