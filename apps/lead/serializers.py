@@ -408,10 +408,10 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             )
         top = listed - standard - additional
         if agreed < 0:
-            errors['agreed_amount'] = "The agreed amount can't be below 0."
+            errors['agreed_amount'] = "The total can't be below 0."
         elif not errors and agreed > top:
             errors['agreed_amount'] = (
-                f"The agreed amount can't be more than {npr(top)} "
+                f"The total can't be more than {npr(top)} "
                 f'(the listed fee{" less discounts" if top != listed else ""}). '
                 'Add an extra charge for anything more.'
             )

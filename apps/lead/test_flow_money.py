@@ -722,7 +722,7 @@ class DueDateFlowTests(MoneyFlowBase):
         self.added(enrollment, 'discount', '1000', 'Promo')
         refused = self.due_dates(enrollment, [{'due_on': self.day(30), 'amount': '31000'}])
         self.assertEqual(refused.status_code, 400)
-        self.assertEqual(refused.data['detail'], 'The due dates add up to 31000.00, but the agreed amount is 30000.00.')
+        self.assertEqual(refused.data['detail'], 'The due dates add up to 31000.00, but the total is 30000.00.')
 
         response = self.due_dates(enrollment, [{'due_on': self.day(30), 'amount': '30000'}])
         self.assertEqual(response.status_code, 200, response.data)

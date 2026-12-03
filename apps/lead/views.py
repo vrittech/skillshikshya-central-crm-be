@@ -917,6 +917,11 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         from apps.lead.emails import enrollment_received
 
+        enrollment = self._make(serializer)
+        enrollment_received(enrollment, user=self.request.user)
+
+    def _make(self, serializer):
+        """Save a new pending enrollment on the lead in the URL."""
         lead = visible_lead(self.request, self.kwargs['lead_pk'])
         data = serializer.validated_data
         batch = data.get('batch')
@@ -931,10 +936,35 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
             check_assignee(agent, branch, 'sold_by')
         else:
             agent = services.default_agent(lead, self.request.user)
-        enrollment = serializer.save(
+        return serializer.save(
             lead=lead, created_by=self.request.user, branch=branch, sold_by=agent,
         )
-        enrollment_received(enrollment, user=self.request.user)
+
+    @action(detail=False, methods=['post'])
+    def enroll(self, request, *args, **kwargs):
+        """Add an enrollment and confirm it in one step: the lead becomes a student.
+
+        Body: the fields of a new enrollment, plus Confirm's "first_payment"
+        and "due_dates". Both happen or neither does, so a refused payment or
+        a full batch leaves no pending enrollment behind. No "received" email:
+        the confirm sends the invoice.
+        """
+        body = DueDatesSerializer(data=request.data, for_confirm=True)
+        body.is_valid(raise_exception=True)
+        if body.validated_data.get('first_payment') and not can(request.user, 'lead.add_payment'):
+            self.permission_denied(request, message="You don't have permission to add payments.")
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            enrollment = self._make(serializer)
+            enrollment = services.confirm_enrollment(
+                enrollment, user=request.user, due_dates=body.validated_data.get('due_dates'),
+                first_payment=body.validated_data.get('first_payment'),
+            )
+        return Response(
+            self.get_serializer(self.get_queryset().get(pk=enrollment.pk)).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @staticmethod
     def _batch_must_be_of(batch, branch):
@@ -990,6 +1020,10 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'change_agent':
             return [IsAuthenticated(), needs('lead.change_sale_agent')()]
+        if self.action == 'enroll':
+            return [
+                IsAuthenticated(), needs('lead.add_enrollment')(), needs('lead.change_enrollment')(),
+            ]
         if self.action in self.STATE_ACTIONS:
             return [IsAuthenticated(), needs('lead.change_enrollment')()]
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
