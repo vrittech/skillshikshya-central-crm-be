@@ -1,7 +1,7 @@
 """New and Responded leads, and a call's next follow-up showing as a follow-up."""
 from datetime import timedelta
 
-from apps.lead.models import FollowUp, Lead
+from apps.lead.models import FollowUp, Lead, LeadChange, LeadStatus
 from apps.lead.test_flow_leads import FlowTestCase
 
 
@@ -92,9 +92,37 @@ class RespondedTests(FlowTestCase):
         self.assertEqual(row['last_call_outcome'], 'interested')
 
     def test_a_lead_without_other_activity_shows_none(self):
+        LeadChange.objects.filter(lead=self.lead).delete()
         self._call()
         row = self._row()
         self.assertEqual((row['last_activity_type'], row['last_activity_at']), (None, None))
+
+    def test_a_status_change_shows_with_the_new_status(self):
+        self._activity('note', self._now() - timedelta(days=1))
+        status = LeadStatus.objects.create(name='Interested', color='#16a34a')
+        response = self.client.patch(f'/api/leads/{self.lead.id}/', {'status': status.id}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        row = self._row()
+        self.assertEqual((row['last_activity_type'], row['last_activity_detail']), ('status', 'Interested'))
+
+    def test_unassigning_shows_as_a_counselor_change(self):
+        self._activity('note', self._now() - timedelta(days=1))
+        self._as(self._user('Branch Manager', name='Hari'))
+        self.client.patch(f'/api/leads/{self.lead.id}/', {'assigned_counselor': None}, format='json')
+        row = self._row()
+        self.assertEqual((row['last_activity_type'], row['last_activity_detail']), ('counselor', 'Unassigned'))
+
+    def test_a_follow_up_added_then_done_shows(self):
+        LeadChange.objects.filter(lead=self.lead).delete()
+        response = self.client.post(f'/api/leads/{self.lead.id}/followups/', {
+            'scheduled_at': (self._now() + timedelta(days=1)).isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self._row()['last_activity_type'], 'follow_up')
+        FollowUp.objects.filter(pk=response.data['id']).update(
+            status=FollowUp.Status.COMPLETED, completed_at=self._now() + timedelta(hours=1),
+        )
+        self.assertEqual(self._row()['last_activity_type'], 'follow_up_done')
 
     def test_a_lead_can_be_left_unassigned(self):
         self._as(self._user('Branch Manager', name='Hari'))

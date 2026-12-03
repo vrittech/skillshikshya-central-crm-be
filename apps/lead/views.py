@@ -23,7 +23,7 @@ from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
-    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote,
+    LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -60,11 +60,6 @@ from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRig
 from apps.lead.followup_time import reminder_for
 
 # Left out of a lead row's last activity: calls have their own column, the rest are the system's.
-LIST_SKIPPED_ACTIVITY = (
-    LeadActivity.ActivityType.CALL,
-    LeadActivity.ActivityType.STATUS_CHANGE,
-    LeadActivity.ActivityType.ASSIGNMENT_CHANGE,
-)
 
 
 class ConfigViewSet(ReadRights, viewsets.ModelViewSet):
@@ -346,15 +341,28 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             # The newest call and how many there are, for the list rows.
             calls = LeadCall.objects.filter(lead=OuterRef('pk'))
             newest = calls.order_by('-call_timestamp')
-            # The newest thing done other than a call (a note, a WhatsApp chat, a meeting...).
+            # The newest change other than a call: an activity (a payment, an
+            # enrollment...), a status or counselor change, or a follow-up added
+            # or done. The serializer shows whichever is newest.
             other = LeadActivity.objects.filter(lead=OuterRef('pk')).exclude(
-                activity_type__in=LIST_SKIPPED_ACTIVITY,
-            ).order_by('-activity_at')
+                activity_type=LeadActivity.ActivityType.CALL,
+            ).order_by('-activity_at', '-id')
+            change = LeadChange.objects.filter(lead=OuterRef('pk')).order_by('-created_at', '-id')
+            followups = FollowUp.objects.filter(lead=OuterRef('pk'))
+            added = followups.order_by('-created_at', '-id')
+            done = followups.filter(
+                status=FollowUp.Status.COMPLETED, completed_at__isnull=False,
+            ).order_by('-completed_at', '-id')
             qs = qs.annotate(
                 last_call_at=Subquery(newest.values('call_timestamp')[:1]),
                 last_call_outcome=Subquery(newest.values('outcome')[:1]),
-                last_activity_at=Subquery(other.values('activity_at')[:1]),
-                last_activity_type=Subquery(other.values('activity_type')[:1]),
+                other_activity_at=Subquery(other.values('activity_at')[:1]),
+                other_activity_type=Subquery(other.values('activity_type')[:1]),
+                last_change_at=Subquery(change.values('created_at')[:1]),
+                last_change_field=Subquery(change.values('field')[:1]),
+                last_change_to=Subquery(change.values('to_value')[:1]),
+                followup_added_at=Subquery(added.values('created_at')[:1]),
+                followup_done_at=Subquery(done.values('completed_at')[:1]),
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),

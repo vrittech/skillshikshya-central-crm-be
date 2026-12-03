@@ -589,20 +589,43 @@ class LeadListSerializer(serializers.ModelSerializer):
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
-    # The newest activity other than a call, its type and when.
+    # The newest change other than a call: when, what (an activity type,
+    # status, counselor, follow_up or follow_up_done) and, for a status or
+    # counselor change, the new value.
     last_activity_at = serializers.SerializerMethodField()
     last_activity_type = serializers.SerializerMethodField()
+    last_activity_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
         exclude = ['branch']
 
+    @staticmethod
+    def _last_other(obj):
+        """(when, what, detail) of the newest change other than a call, from the list annotations."""
+        change_field = getattr(obj, 'last_change_field', None)
+        change_to = getattr(obj, 'last_change_to', None) or None
+        if change_field == 'counselor' and change_to is None:
+            change_to = 'Unassigned'
+        found = [
+            (at, what, detail) for at, what, detail in (
+                (getattr(obj, 'other_activity_at', None), getattr(obj, 'other_activity_type', None), None),
+                (getattr(obj, 'last_change_at', None), change_field, change_to),
+                (getattr(obj, 'followup_added_at', None), 'follow_up', None),
+                (getattr(obj, 'followup_done_at', None), 'follow_up_done', None),
+            ) if at and what
+        ]
+        return max(found, key=lambda item: item[0]) if found else (None, None, None)
+
     def get_last_activity_at(self, obj):
-        value = getattr(obj, 'last_activity_at', None)
+        value = self._last_other(obj)[0]
         return serializers.DateTimeField().to_representation(value) if value else None
 
     def get_last_activity_type(self, obj):
-        return getattr(obj, 'last_activity_type', None)
+        return self._last_other(obj)[1]
+
+    def get_last_activity_detail(self, obj):
+        return self._last_other(obj)[2]
 
     def get_last_call_at(self, obj):
         value = getattr(obj, 'last_call_at', None)
