@@ -926,6 +926,7 @@ class EnrollmentHistory(models.Model):
         CHANGE_STATUS = 'change_status', 'Status changed'
         MOVE_BRANCH = 'move_branch', 'Moved branch'
         CHANGE_AGENT = 'change_agent', 'Counselor changed'
+        CHANGE_ACCOUNT = 'change_account', 'Payment account changed'
 
     enrollment = models.ForeignKey(
         Enrollment, on_delete=models.PROTECT, related_name='history',

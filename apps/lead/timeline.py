@@ -100,6 +100,11 @@ def _item(kind, key, at, title, **extra):
     }
 
 
+def _words(value):
+    """A stored code such as "no_answer" as words: "No answer"."""
+    return (value or '').replace('_', ' ').strip().capitalize()
+
+
 def _join(*parts):
     return ' · '.join(str(p) for p in parts if p)
 
@@ -145,7 +150,7 @@ def lead_timeline(lead):
     for c in LeadCall.objects.filter(lead=lead).select_related('created_by'):
         items.append(_item(
             'call', c.pk, c.call_timestamp, f'{c.get_direction_display()} call',
-            detail=_join(c.outcome, c.notes), by=_name(c.created_by) or c.caller,
+            detail=_join(_words(c.outcome), c.notes), by=_name(c.created_by) or c.caller,
             duration_seconds=c.duration_seconds, call_recording=c.pk if c.pk in recorded else None,
         ))
 

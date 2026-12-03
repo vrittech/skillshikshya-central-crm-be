@@ -595,6 +595,19 @@ class ReasonSerializer(serializers.Serializer):
     reason = serializers.CharField()
 
 
+class ChangeAccountSerializer(serializers.Serializer):
+    """Body of Change account on a payment: the new account and why."""
+
+    account = serializers.PrimaryKeyRelatedField(queryset=PaymentAccount.objects.filter(is_active=True))
+    reason = serializers.CharField()
+
+
+class MovePaymentsSerializer(serializers.Serializer):
+    """Body of deleting an account that has payments: where they go."""
+
+    move_to = serializers.PrimaryKeyRelatedField(queryset=PaymentAccount.objects.filter(is_active=True))
+
+
 class AgentChangeSerializer(serializers.Serializer):
     """Body of Change agent."""
 
