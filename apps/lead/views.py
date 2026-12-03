@@ -59,6 +59,14 @@ from apps.lead.filters import (
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs
 from apps.global_config.filters import BranchFilterBackend, LeadBranchFilterBackend, walled_branch_id
+from apps.lead.followup_time import reminder_for
+
+# Left out of a lead row's last activity: calls have their own column, the rest are the system's.
+LIST_SKIPPED_ACTIVITY = (
+    LeadActivity.ActivityType.CALL,
+    LeadActivity.ActivityType.STATUS_CHANGE,
+    LeadActivity.ActivityType.ASSIGNMENT_CHANGE,
+)
 
 
 class ConfigViewSet(ReadRights, viewsets.ModelViewSet):
@@ -347,9 +355,15 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             # The newest call and how many there are, for the list rows.
             calls = LeadCall.objects.filter(lead=OuterRef('pk'))
             newest = calls.order_by('-call_timestamp')
+            # The newest thing done other than a call (a note, a WhatsApp chat, a meeting...).
+            other = LeadActivity.objects.filter(lead=OuterRef('pk')).exclude(
+                activity_type__in=LIST_SKIPPED_ACTIVITY,
+            ).order_by('-activity_at')
             qs = qs.annotate(
                 last_call_at=Subquery(newest.values('call_timestamp')[:1]),
                 last_call_outcome=Subquery(newest.values('outcome')[:1]),
+                last_activity_at=Subquery(other.values('activity_at')[:1]),
+                last_activity_type=Subquery(other.values('activity_type')[:1]),
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),
@@ -1513,10 +1527,19 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         followup = serializer.instance
-        assignee = serializer.validated_data.get('assigned_to', followup.assigned_to)
+        data = serializer.validated_data
+        assignee = data.get('assigned_to', followup.assigned_to)
         if assignee != followup.assigned_to:
             check_assignee(assignee, followup.branch, 'assigned_to')
-        serializer.save(updated_by=self.request.user)
+        extra = {}
+        # A moved follow-up gets a new reminder (unless one was sent with it).
+        when = data.get('scheduled_at')
+        if when is not None and when != followup.scheduled_at and 'reminder_at' not in data:
+            extra['reminder_at'] = reminder_for(when)
+        reminder = extra.get('reminder_at', data.get('reminder_at', followup.reminder_at))
+        if reminder != followup.reminder_at:
+            extra['reminder_sent'] = False
+        serializer.save(updated_by=self.request.user, **extra)
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:

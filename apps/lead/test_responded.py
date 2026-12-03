@@ -73,6 +73,35 @@ class RespondedTests(FlowTestCase):
         row = next(r for r in self.client.get('/api/leads/').data['results'] if r['id'] == self.lead.id)
         self.assertEqual((row['last_call_outcome'], row['calls_count'], row['last_call_at']), (None, 0, None))
 
+    def _activity(self, kind, at):
+        response = self.client.post(f'/api/leads/{self.lead.id}/activities/', {
+            'activity_type': kind, 'title': kind, 'activity_at': at.isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def _row(self):
+        return next(r for r in self.client.get('/api/leads/').data['results'] if r['id'] == self.lead.id)
+
+    def test_the_list_shows_the_newest_activity_other_than_a_call(self):
+        self._activity('note', self._now())
+        self._activity('whatsapp', self._now() + timedelta(minutes=5))
+        self._call(call_timestamp=(self._now() + timedelta(minutes=10)).isoformat())
+        row = self._row()
+        self.assertEqual(row['last_activity_type'], 'whatsapp')
+        self.assertIsNotNone(row['last_activity_at'])
+        self.assertEqual(row['last_call_outcome'], 'interested')
+
+    def test_a_lead_without_other_activity_shows_none(self):
+        self._call()
+        row = self._row()
+        self.assertEqual((row['last_activity_type'], row['last_activity_at']), (None, None))
+
+    def test_a_lead_can_be_left_unassigned(self):
+        self._as(self._user('Branch Manager', name='Hari'))
+        response = self.client.patch(f'/api/leads/{self.lead.id}/', {'assigned_counselor': None}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(Lead.objects.get(pk=self.lead.pk).assigned_counselor_id)
+
 
 class CallFollowUpTests(FlowTestCase):
     def setUp(self):

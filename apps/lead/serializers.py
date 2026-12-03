@@ -616,10 +616,20 @@ class LeadListSerializer(serializers.ModelSerializer):
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
+    # The newest activity other than a call, its type and when.
+    last_activity_at = serializers.SerializerMethodField()
+    last_activity_type = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
         fields = '__all__'
+
+    def get_last_activity_at(self, obj):
+        value = getattr(obj, 'last_activity_at', None)
+        return serializers.DateTimeField().to_representation(value) if value else None
+
+    def get_last_activity_type(self, obj):
+        return getattr(obj, 'last_activity_type', None)
 
     def get_last_call_at(self, obj):
         value = getattr(obj, 'last_call_at', None)
