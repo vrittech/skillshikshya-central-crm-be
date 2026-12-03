@@ -799,6 +799,38 @@ def void_payment(payment, *, reason, user):
     return payment
 
 
+def change_payment_account(payment, *, account, reason, user):
+    """Move a payment to another account. The amount and status stay; the change is logged."""
+    payment = _lock(payment)
+    if payment.account_id == account.pk:
+        raise ActionRefused('The payment is already in this account.')
+    before = payment.account_name
+    payment.account = account
+    payment.save(update_fields=['account'])
+    EnrollmentHistory.record(
+        enrollment=payment.enrollment,
+        action=EnrollmentHistory.Action.CHANGE_ACCOUNT,
+        reason=f'{before or "No account"} → {account.name}: {reason}',
+        performed_by=user,
+        before={'payment': payment.id, 'amount': str(payment.amount), 'account': before},
+        after={'payment': payment.id, 'amount': str(payment.amount), 'account': account.name},
+    )
+    return payment
+
+
+def remove_payment_account(account, *, move_to, user):
+    """Move every payment of an account to another one (each logged), then delete it."""
+    if move_to.pk == account.pk:
+        raise ActionRefused('Pick another account.')
+    reason = f'Account "{account.name}" removed'
+    moved = 0
+    for payment in Payment.objects.filter(account=account).order_by('pk'):
+        change_payment_account(payment, account=move_to, reason=reason, user=user)
+        moved += 1
+    account.delete()
+    return moved
+
+
 # The most a money field (12 digits, 2 of them decimals) holds, such as the balance.
 MAX_AMOUNT = Decimal('9999999999.99')
 

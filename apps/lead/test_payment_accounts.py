@@ -5,7 +5,7 @@ from django.apps import apps as django_apps
 from django.utils import timezone
 
 from apps.global_config.models import EmailLog
-from apps.lead.models import Payment, PaymentAccount
+from apps.lead.models import EnrollmentHistory, Payment, PaymentAccount
 from apps.lead.test_flow_money import MoneyFlowBase, money
 from apps.lead.timeline import lead_timeline
 from apps.workspace.models import Workspace
@@ -163,3 +163,81 @@ class FillPaymentAccountsTests(MoneyFlowBase):
             self.assertEqual(payment.account_id, accounts[name].id)
         self.assertTrue(accounts['Cash'].is_active and accounts['eSewa'].is_active)
         self.assertFalse(accounts['Khalti'].is_active or accounts['Bank Transfer'].is_active)
+
+
+class ChangePaymentAccountTests(MoneyFlowBase):
+    """A payment put in the wrong account is moved, with a reason in the history."""
+
+    def setUp(self):
+        super().setUp()
+        b2c = Workspace.objects.get(slug='b2c')
+        self.old = PaymentAccount.objects.create(workspace=b2c, name='Bank Transfer', is_active=False)
+        self.laxmi = PaymentAccount.objects.create(workspace=b2c, name='Laxmi Bank')
+        self.enrollment = self.confirmed()
+        self.payment = Payment.objects.get(enrollment=self.enrollment)
+        Payment.objects.filter(pk=self.payment.pk).update(account=self.old)
+
+    def change(self, account, reason='Wrong account picked', payment=None):
+        payment = payment or self.payment
+        return self.client.post(
+            self.url(self.enrollment, f'payments/{payment.id}/account/'),
+            {'account': account.id, 'reason': reason}, format='json',
+        )
+
+    def test_change_moves_the_payment_and_logs_it(self):
+        response = self.change(self.laxmi)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['account_name'], 'Laxmi Bank')
+        self.payment.refresh_from_db()
+        self.assertEqual((self.payment.account_id, self.payment.amount), (self.laxmi.id, money(5000)))
+        row = EnrollmentHistory.objects.filter(
+            enrollment=self.enrollment, action=EnrollmentHistory.Action.CHANGE_ACCOUNT,
+        ).get()
+        self.assertEqual(row.reason, 'Bank Transfer → Laxmi Bank: Wrong account picked')
+        self.assertEqual((row.before['account'], row.after['account']), ('Bank Transfer', 'Laxmi Bank'))
+        self.assertEqual(row.performed_by, self.admin)
+
+    def test_a_reason_is_needed(self):
+        self.assertEqual(self.change(self.laxmi, reason='  ').status_code, 400)
+
+    def test_only_an_active_other_account(self):
+        self.assertEqual(self.change(self.old).status_code, 400)
+        self.change(self.laxmi)
+        self.assertEqual(self.change(self.laxmi).status_code, 400)
+
+    def test_move_and_delete_an_account(self):
+        second = Payment.objects.create(
+            enrollment=self.enrollment, amount=money(1000), payment_date=timezone.now(),
+            account=self.old, status='voided',
+        )
+        response = self.client.post(
+            f'/api/payment-accounts/{self.old.id}/move-and-delete/', {'move_to': self.laxmi.id}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['moved'], 2)
+        self.assertFalse(PaymentAccount._base_manager.filter(pk=self.old.pk).exists())
+        for payment in (self.payment, second):
+            payment.refresh_from_db()
+            self.assertEqual(payment.account_id, self.laxmi.id)
+        self.assertEqual(
+            EnrollmentHistory.objects.filter(action=EnrollmentHistory.Action.CHANGE_ACCOUNT).count(), 2,
+        )
+
+    def test_move_and_delete_needs_another_account(self):
+        self.old.is_active = True
+        self.old.save()
+        response = self.client.post(
+            f'/api/payment-accounts/{self.old.id}/move-and-delete/', {'move_to': self.old.id}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(PaymentAccount._base_manager.filter(pk=self.old.pk).exists())
+
+    def test_call_outcome_shows_as_words_in_history(self):
+        from apps.lead.models import LeadCall
+        lead = self.enrollment.lead
+        LeadCall.objects.create(
+            lead=lead, call_timestamp=timezone.now(), direction='outbound',
+            outcome='no_answer', notes='Call not received',
+        )
+        item = next(i for i in lead_timeline(lead) if i['kind'] == 'call')
+        self.assertEqual(item['detail'], 'No answer · Call not received')

@@ -34,6 +34,7 @@ from apps.lead.serializers import (
     LeadPrioritySerializer, LeadTagSerializer, LeadSerializer,
     LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
+    ChangeAccountSerializer, MovePaymentsSerializer,
     SeatActionSerializer,
     StatusChangeSerializer,
     DueDatesSerializer, ReminderLogSerializer, GiveLicenceSerializer, TeamsLicenceSerializer,
@@ -94,10 +95,26 @@ class PaymentAccountViewSet(ConfigViewSet):
     ordering_fields = ['id', 'name', 'is_active']
     ordering = ['name']
 
+    def get_permissions(self):
+        if self.action == 'move_and_delete':
+            return [IsAuthenticated(), needs('lead.delete_paymentaccount')(), needs('lead.change_payment')()]
+        return super().get_permissions()
+
     def perform_destroy(self, instance):
         if instance.payments.exists():
-            raise ValidationError({'detail': 'This account has payments. Switch it off instead.'})
+            raise ValidationError({'detail': 'This account has payments. Move them to another account first.'})
         instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='move-and-delete')
+    @transaction.atomic
+    def move_and_delete(self, request, *args, **kwargs):
+        """Move every payment to another account (each one logged), then delete this one."""
+        body = MovePaymentsSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        moved = services.remove_payment_account(
+            self.get_object(), move_to=body.validated_data['move_to'], user=request.user,
+        )
+        return Response({'moved': moved})
 
 
 class InstitutionViewSet(ConfigViewSet):
@@ -1189,7 +1206,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         services.issue_receipt(payment, user=self.request.user)
 
     def get_permissions(self):
-        if self.action in ['confirm', 'void', 'receipt']:
+        if self.action in ['confirm', 'void', 'receipt', 'account']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
@@ -1198,6 +1215,18 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def confirm(self, request, *args, **kwargs):
         payment = services.confirm_payment(self.get_object(), user=request.user)
+        return Response(self.get_serializer(payment).data)
+
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def account(self, request, *args, **kwargs):
+        """Move the payment to another account, with a reason in the enrollment's history."""
+        body = ChangeAccountSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        payment = services.change_payment_account(
+            self.get_object(), account=body.validated_data['account'],
+            reason=body.validated_data['reason'].strip(), user=request.user,
+        )
         return Response(self.get_serializer(payment).data)
 
     @action(detail=True, methods=['post'])
