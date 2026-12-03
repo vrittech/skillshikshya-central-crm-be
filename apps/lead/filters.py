@@ -109,8 +109,15 @@ class LeadFilter(django_filters.FilterSet):
     enrollment_status = django_filters.ChoiceFilter(
         choices=Enrollment.Status.choices, method='filter_enrollment_status',
     )
-    # responded=false: the New tab, leads nobody has answered yet (Lead.responded_at).
-    responded = django_filters.BooleanFilter(field_name='responded_at', lookup_expr='isnull', exclude=True)
+    # The lead tabs. A lead starts in New (nobody has answered yet), moves to
+    # Responded once someone answers (Lead.responded_at), and leaves both
+    # once enrolled: a student shows on Students, not here.
+    responded = django_filters.BooleanFilter(method='filter_responded')
+
+    def filter_responded(self, queryset, name, value):
+        if value is None:
+            return queryset
+        return queryset.filter(is_converted=False, responded_at__isnull=not value)
 
     def filter_enrollment_status(self, queryset, name, value):
         return queryset.filter(has_enrollment_in(value))
