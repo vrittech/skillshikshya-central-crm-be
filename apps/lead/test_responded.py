@@ -56,6 +56,21 @@ class RespondedTests(FlowTestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIn(response.data['id'], self._ids('false'))
 
+    def test_a_student_leaves_both_tabs(self):
+        self._call()
+        Lead.objects.filter(pk=self.lead.pk).update(is_converted=True)
+        self.assertNotIn(self.lead.id, self._ids('true'))
+        self.assertNotIn(self.lead.id, self._ids('false'))
+
+    def test_a_student_who_never_answered_is_not_new(self):
+        Lead.objects.filter(pk=self.lead.pk).update(is_converted=True)
+        self.assertNotIn(self.lead.id, self._ids('false'))
+
+    def test_without_a_tab_the_list_still_has_students(self):
+        Lead.objects.filter(pk=self.lead.pk).update(is_converted=True)
+        response = self.client.get('/api/leads/')
+        self.assertIn(self.lead.id, {row['id'] for row in response.data['results']})
+
     def test_the_first_answer_is_kept(self):
         self._call()
         first = Lead.objects.get(pk=self.lead.pk).responded_at
