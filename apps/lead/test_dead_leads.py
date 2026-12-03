@@ -62,7 +62,7 @@ class DeadLeadTests(FlowTestCase):
         items = self.client.get(f'/api/leads/{self.lead.id}/timeline/').data
         items = items['results'] if isinstance(items, dict) else items
         titles = {(i['title'], i.get('detail')) for i in items}
-        self.assertIn(('Marked dead', 'Wrong number'), titles)
+        self.assertIn(('Moved to Dead leads', 'Wrong number'), titles)
         self.assertIn(('Brought back', 'Was: Wrong number'), titles)
 
     def test_twice_is_refused(self):
