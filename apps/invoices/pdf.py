@@ -134,7 +134,7 @@ def document_context(invoice):
         'balance': money(invoice.remaining_balance),
         'plan': plan,
         'payment': {
-            'method': payment.get_payment_method_display(),
+            'method': payment.account_name,
             'reference': payment.transaction_reference or '',
             'paid_on': payment.payment_date.astimezone(NEPAL).strftime('%-d %b %Y, %-I:%M %p'),
             'received_by': payment.received_by.name if payment.received_by_id else '',

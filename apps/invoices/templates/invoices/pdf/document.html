@@ -130,7 +130,7 @@
   <div class="label">Payment details</div>
   <table class="box">
     <tr><td class="k">Paid on</td><td>{{ payment.paid_on }}</td></tr>
-    <tr><td class="k">Method</td><td>{{ payment.method }}</td></tr>
+    <tr><td class="k">Paid to</td><td>{{ payment.method }}</td></tr>
     {% if payment.reference %}<tr><td class="k">Reference</td><td>{{ payment.reference }}</td></tr>{% endif %}
     {% if payment.received_by %}<tr><td class="k">Received by</td><td>{{ payment.received_by }}</td></tr>{% endif %}
   </table>

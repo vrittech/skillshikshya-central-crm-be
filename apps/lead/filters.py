@@ -167,6 +167,7 @@ class PaymentFilter(django_filters.FilterSet):
     class Meta:
         model = Payment
         fields = {
+            'account': ['exact'],
             'payment_method': ['exact'],
             'status': ['exact', 'in'],
         }
@@ -329,6 +330,7 @@ class GlobalPaymentFilter(django_filters.FilterSet):
         model = Payment
         fields = {
             'enrollment': ['exact'],
+            'account': ['exact'],
             'payment_method': ['exact'],
             'status': ['exact', 'in'],
         }

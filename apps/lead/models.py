@@ -746,6 +746,25 @@ class Enrollment(models.Model):
         return self.remaining_amount <= 0
 
 
+class PaymentAccount(models.Model):
+    """Where money is received: a bank account, a wallet or cash. Set on Settings."""
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    name = models.CharField(max_length=100)
+    # Switched off: kept on old payments, not offered for new ones.
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'payment_accounts'
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
 class Payment(models.Model):
     objects = ByEnrollment()
 
@@ -769,8 +788,14 @@ class Payment(models.Model):
     )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     payment_date = models.DateTimeField()
+    # The account the money went into. Payments made before accounts have only
+    # payment_method; the account then shows that method's name.
+    account = models.ForeignKey(
+        PaymentAccount, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='payments',
+    )
     payment_method = models.CharField(
-        max_length=20, choices=Method.choices, default=Method.CASH,
+        max_length=20, choices=Method.choices, null=True, blank=True,
     )
     transaction_reference = models.CharField(max_length=255, null=True, blank=True)
     status = models.CharField(
@@ -800,6 +825,13 @@ class Payment(models.Model):
 
     def __str__(self):
         return f'{self.amount} ({self.get_status_display()}) — {self.enrollment}'
+
+    @property
+    def account_name(self):
+        """The account's name, or the method's name on a payment from before accounts."""
+        if self.account_id:
+            return self.account.name
+        return self.get_payment_method_display() if self.payment_method else ''
 
 
 class Adjustment(models.Model):

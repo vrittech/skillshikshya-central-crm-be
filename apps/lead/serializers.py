@@ -12,7 +12,7 @@ from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
-    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote,
+    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
 )
 
 
@@ -209,7 +209,11 @@ class FirstPaymentSerializer(serializers.Serializer):
     """The payment taken with Confirm, when nothing is paid yet."""
 
     amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    payment_method = serializers.ChoiceField(choices=Payment.Method.choices)
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.filter(is_active=True), required=False,
+    )
+    # Before accounts: still taken from older clients.
+    payment_method = serializers.ChoiceField(choices=Payment.Method.choices, required=False)
     payment_date = serializers.DateTimeField(required=False)
     transaction_reference = serializers.CharField(required=False, allow_blank=True, max_length=255)
     notes = serializers.CharField(required=False, allow_blank=True)
@@ -218,6 +222,11 @@ class FirstPaymentSerializer(serializers.Serializer):
         if value <= 0:
             raise serializers.ValidationError('Amount must be more than 0.')
         return value
+
+    def validate(self, attrs):
+        if not attrs.get('account') and not attrs.get('payment_method'):
+            raise serializers.ValidationError({'account': ['Pick an account.']})
+        return attrs
 
 
 class DueDatesSerializer(serializers.Serializer):
@@ -483,6 +492,10 @@ class PaymentSerializer(serializers.ModelSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     voided_by_name = serializers.CharField(source='voided_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.filter(is_active=True), required=False, allow_null=True,
+    )
+    account_name = serializers.CharField(read_only=True)
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -506,6 +519,29 @@ class PaymentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 'A new payment must be pending or successful.'
             )
+        return value
+
+    def validate(self, attrs):
+        if not attrs.get('account') and not attrs.get('payment_method'):
+            raise serializers.ValidationError({'account': ['Pick an account.']})
+        return attrs
+
+
+class PaymentAccountSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PaymentAccount
+        fields = ['id', 'name', 'is_active', 'created_at']
+        read_only_fields = ['created_at']
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Enter a name.')
+        same = PaymentAccount.objects.filter(name__iexact=value)
+        if self.instance:
+            same = same.exclude(pk=self.instance.pk)
+        if same.exists():
+            raise serializers.ValidationError('An account with this name already exists.')
         return value
 
 
@@ -1033,7 +1069,7 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'lead', 'lead_name',
             'course_name',
             'amount', 'payment_date',
-            'payment_method', 'transaction_reference',
+            'account', 'account_name', 'payment_method', 'transaction_reference',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
             'receipt_number',

@@ -4,7 +4,7 @@ from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, Adjustment,
     EnrollmentHistory, LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, Placement,
-    PaymentPlan, Installment, ReminderConfig, ReminderLog, TeamsAccount, TeamsLicence,
+    PaymentPlan, Installment, ReminderConfig, ReminderLog, TeamsAccount, TeamsLicence, PaymentAccount,
     EnquiryStageChange, VoiceNote, LeadChange,
 )
 
@@ -51,10 +51,10 @@ class EnrollmentAdmin(ReadOnlyAdmin):
 
 @admin.register(Payment)
 class PaymentAdmin(ReadOnlyAdmin):
-    list_display = ['id', 'enrollment', 'amount', 'payment_method', 'status', 'payment_date', 'received_by']
-    list_filter = ['status', 'payment_method']
+    list_display = ['id', 'enrollment', 'amount', 'account', 'status', 'payment_date', 'received_by']
+    list_filter = ['status', 'account']
     search_fields = ['enrollment__lead__full_name', 'transaction_reference']
-    list_select_related = ['enrollment__lead', 'received_by']
+    list_select_related = ['enrollment__lead', 'received_by', 'account']
 
 
 @admin.register(Adjustment)
@@ -145,6 +145,7 @@ class TeamsLicenceAdmin(ReadOnlyAdmin):
 
 
 admin.site.register(LearningMode)
+admin.site.register(PaymentAccount)
 admin.site.register(Institution)
 admin.site.register(Province)
 admin.site.register(City)

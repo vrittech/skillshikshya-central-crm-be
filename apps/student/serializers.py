@@ -51,12 +51,13 @@ class StudentSerializer(serializers.ModelSerializer):
     def get_recent_payments(self, obj):
         payments = Payment.objects.filter(
             enrollment__student=obj,
-        ).select_related('enrollment__course').order_by('-payment_date')[:5]
+        ).select_related('enrollment__course', 'account').order_by('-payment_date')[:5]
         return [{
             'id': p.id,
             'amount': str(p.amount),
             'payment_date': p.payment_date,
             'payment_method': p.payment_method,
+            'account_name': p.account_name,
             'status': p.status,
             'course': p.enrollment.course.name if p.enrollment else None,
             'transaction_reference': p.transaction_reference,
