@@ -129,7 +129,7 @@ def lead_timeline(lead):
         if c.field == LeadChange.Field.DEAD:
             dead = bool(c.to_value)
             items.append(_item(
-                'lead', f'change-{c.pk}', c.created_at, 'Marked dead' if dead else 'Brought back',
+                'lead', f'change-{c.pk}', c.created_at, 'Moved to Dead leads' if dead else 'Brought back',
                 detail=c.to_value if dead else (f'Was: {c.from_value}' if c.from_value else ''),
                 by=_name(c.changed_by),
             ))
