@@ -2,7 +2,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import django_filters
-from django.db.models import CharField, Exists, F, Func, OuterRef, Q, Value
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from apps.global_config.filters import picked_branch_id
@@ -109,26 +109,6 @@ def has_enrollment_in(status, request=None):
     return Exists(enrollments)
 
 
-# A Nepal mobile number: 10 digits starting with 98 or 97, with or without
-# 977 / +977 in front. Spaces and dashes anywhere are ignored.
-VALID_PHONE_RE = r'^(\+?977)?9[78][0-9]{8}$'
-
-
-def with_phone_digits(queryset):
-    """The leads with `phone_digits`: the phone without spaces and dashes."""
-    return queryset.annotate(phone_digits=Func(
-        F('phone'), Value(r'[[:space:]-]'), Value(''), Value('g'),
-        function='regexp_replace', output_field=CharField(),
-    ))
-
-
-def valid_phone_leads(queryset, valid=True):
-    """Only the leads with a valid number (valid=False: only those without one)."""
-    queryset = with_phone_digits(queryset)
-    q = Q(phone_digits__regex=VALID_PHONE_RE)
-    return queryset.filter(q) if valid else queryset.filter(~q | Q(phone__isnull=True))
-
-
 class LeadFilter(django_filters.FilterSet):
     full_name = django_filters.CharFilter(lookup_expr='icontains')
     phone = django_filters.CharFilter(lookup_expr='icontains')
@@ -149,18 +129,11 @@ class LeadFilter(django_filters.FilterSet):
     enrollment_status = django_filters.ChoiceFilter(
         choices=Enrollment.Status.choices, method='filter_enrollment_status',
     )
-    # valid_phone=true: only leads with a valid number; false: only those without one.
-    valid_phone = django_filters.BooleanFilter(method='filter_valid_phone')
     # responded=false: the New tab, leads nobody has answered yet (Lead.responded_at).
     responded = django_filters.BooleanFilter(field_name='responded_at', lookup_expr='isnull', exclude=True)
 
     def filter_enrollment_status(self, queryset, name, value):
         return queryset.filter(has_enrollment_in(value, self.request))
-
-    def filter_valid_phone(self, queryset, name, value):
-        if value is None:
-            return queryset
-        return valid_phone_leads(queryset, value)
 
     class Meta:
         model = Lead
