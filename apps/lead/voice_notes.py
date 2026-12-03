@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_SECONDS = 10 * 60
+# A call's recording comes from the phone, and calls run longer.
+CALL_MAX_BYTES = 25 * 1024 * 1024
 # Chrome and Firefox record webm or ogg; Safari records mp4.
 AUDIO_TYPES = {
     'audio/webm': 'webm',
@@ -45,9 +47,34 @@ AUDIO_TYPES = {
 }
 
 
+# Some browsers send no type (or a general one) for a picked file: go by its name.
+EXTENSION_TYPES = {
+    'webm': 'audio/webm',
+    'ogg': 'audio/ogg',
+    'oga': 'audio/ogg',
+    'opus': 'audio/ogg',
+    'm4a': 'audio/mp4',
+    'mp4': 'audio/mp4',
+    'aac': 'audio/aac',
+    'mp3': 'audio/mpeg',
+    'wav': 'audio/wav',
+}
+
+
 def base_type(content_type):
     """'audio/webm;codecs=opus' -> 'audio/webm'."""
     return (content_type or '').split(';')[0].strip().lower()
+
+
+def audio_type(file):
+    """The file's sound type (a key of AUDIO_TYPES), or None if it isn't a sound recording we play."""
+    content_type = base_type(file.content_type)
+    if content_type in AUDIO_TYPES:
+        return content_type
+    if content_type not in ('', 'application/octet-stream') and not content_type.startswith('video/'):
+        return None
+    extension = (file.name or '').rsplit('.', 1)[-1].lower() if '.' in (file.name or '') else ''
+    return EXTENSION_TYPES.get(extension)
 
 
 def r2_in_use():
@@ -99,16 +126,17 @@ def queue_upload(key, content_type):
         logger.warning('Could not queue the upload of %s; it stays local for now.', key, exc_info=True)
 
 
-def record(file, *, lead, enquiry=None, duration_seconds=0, note='', user=None):
+def record(file, *, lead, enquiry=None, call=None, duration_seconds=0, note='', user=None):
     """Save a recording and its VoiceNote row; the move to R2 is queued after commit.
 
-    `file` must already have passed VoiceNoteSerializer's checks.
+    `file` must already have passed VoiceNoteSerializer's (or CallRecordingSerializer's) checks.
     """
-    content_type = base_type(file.content_type)
+    content_type = audio_type(file)
     key = save_file(file, lead_id=lead.id, content_type=content_type)
     voice_note = VoiceNote.objects.create(
         lead=lead,
         enquiry=enquiry,
+        call=call,
         file_key=key,
         content_type=content_type,
         size_bytes=file.size,

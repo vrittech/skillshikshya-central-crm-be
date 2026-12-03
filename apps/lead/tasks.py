@@ -39,16 +39,23 @@ def send_followup_reminders_task():
 
 def _remind(fup, user):
     """The in-app notification and the email for one follow-up reminder."""
+    from apps.lead.followup_time import is_any_time
     from apps.lead.models import FollowUp
     from apps.lead.models import Notification
 
+    any_time = is_any_time(fup.scheduled_at)
+    local_scheduled = fup.scheduled_at.astimezone(NEPAL_TZ).strftime(
+        '%Y-%m-%d' if any_time else '%Y-%m-%d %H:%M',
+    )
     Notification.objects.create(
         recipient=user,
+        kind=Notification.Kind.FOLLOWUP_REMINDER,
         title='Follow-up Reminder',
         message=(
+            f'Follow-up for {fup.lead.display_name} ({fup.lead.reference_number}) is due on {local_scheduled}.'
+            if any_time else
             f'Follow-up for {fup.lead.display_name} '
-            f'({fup.lead.reference_number}) is scheduled at '
-            f'{fup.scheduled_at.astimezone(NEPAL_TZ).strftime("%Y-%m-%d %H:%M")} (Nepal Time).'
+            f'({fup.lead.reference_number}) is scheduled at {local_scheduled} (Nepal Time).'
         ),
         link=f'/leads/{fup.lead_id}',
     )
@@ -56,7 +63,6 @@ def _remind(fup, user):
     if user.email:
         frontend_url = settings.FRONTEND_URL.rstrip('/')
         lead_url = f'{frontend_url}/leads/{fup.lead_id}'
-        local_scheduled = fup.scheduled_at.astimezone(NEPAL_TZ).strftime('%Y-%m-%d %H:%M')
         html_message, _ = render_email('lead/emails/followup_reminder_email.html', {
             'user_name': user.name,
             'lead_name': fup.lead.display_name,
@@ -66,13 +72,13 @@ def _remind(fup, user):
                 ('Lead', fup.lead.display_name),
                 ('Reference', fup.lead.reference_number),
                 ('Phone', fup.lead.phone),
-                ('When', f'{local_scheduled} (Nepal time)'),
+                ('When', f'{local_scheduled} (any time)' if any_time else f'{local_scheduled} (Nepal time)'),
                 ('Purpose', fup.purpose or ''),
             ],
         })
         send_mail(
             'Follow-up Reminder - Skill Shikshya CRM',
-            f'Reminder: Follow-up with {fup.lead.display_name} ({fup.lead.reference_number}) at {fup.scheduled_at}.',
+            f'Reminder: Follow-up with {fup.lead.display_name} ({fup.lead.reference_number}) on {local_scheduled}.',
             settings.DEFAULT_FROM_EMAIL,
             [user.email],
             html_message=html_message,
@@ -80,6 +86,63 @@ def _remind(fup, user):
         )
 
     FollowUp.objects.filter(pk=fup.pk).update(reminder_sent=True)
+
+
+# A follow-up still open this long after its time counts as missed.
+MISSED_AFTER = timedelta(minutes=15)
+# Older misses get no alert (the job was down, or the feature was new).
+MISSED_LOOKBACK = timedelta(days=1)
+
+
+@shared_task
+def send_missed_followup_alerts_task():
+    """Every 5 minutes (beat): an in-app alert for each follow-up whose time has passed while it is still open.
+
+    It goes to the follow-up's owner (else the lead's counselor), once for each
+    due time: moving the follow-up to a new time can alert again. The web app
+    plays a sound for these. A follow-up with no time is missed once its day
+    is over (followup_time.py). Nothing is emailed.
+    """
+    from django.db.models import F
+
+    from apps.lead.models import FollowUp
+
+    now = timezone.now()
+    followups = FollowUp.objects.filter(
+        status=FollowUp.Status.PENDING,
+        scheduled_at__lte=now - MISSED_AFTER,
+        scheduled_at__gte=now - MISSED_AFTER - MISSED_LOOKBACK,
+        lead__is_deleted=False,
+    ).exclude(
+        missed_alert_for=F('scheduled_at'),
+    ).select_related('lead', 'assigned_to', 'lead__assigned_counselor')
+
+    sent = 0
+    for fup in followups:
+        user = fup.assigned_to or fup.lead.assigned_counselor
+        if user is not None and user.is_active:
+            with use_workspace(fup.lead.workspace_id):
+                _alert_missed(fup, user)
+            sent += 1
+        FollowUp.objects.filter(pk=fup.pk).update(missed_alert_for=fup.scheduled_at)
+    return sent
+
+
+def _alert_missed(fup, user):
+    from apps.lead.followup_time import describe_due
+    from apps.lead.models import Notification
+
+    detail = f' ({fup.purpose.strip()})' if (fup.purpose or '').strip() else ''
+    Notification.objects.create(
+        recipient=user,
+        kind=Notification.Kind.FOLLOWUP_MISSED,
+        title='Missed follow-up',
+        message=(
+            f'Follow-up with {fup.lead.display_name} ({fup.lead.reference_number}) '
+            f'was due {describe_due(fup.scheduled_at)}{detail}.'
+        ),
+        link=f'/leads/{fup.lead_id}',
+    )
 
 
 @shared_task

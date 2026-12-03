@@ -29,6 +29,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.lead.tasks.send_followup_reminders_task',
         'schedule': 300,  # every 5 minutes
     },
+    # In-app alert (with a sound) for follow-ups still open after their time.
+    'send-missed-followup-alerts-every-5-minutes': {
+        'task': 'apps.lead.tasks.send_missed_followup_alerts_task',
+        'schedule': 300,
+    },
     # Payment reminders: daily at UTC 03:15 == NPT 09:00. Off until turned on
     # in Django Admin -> Lead -> Payment reminder settings.
     'send-payment-reminders-daily': {

@@ -13,7 +13,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter, OrderingFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
@@ -41,7 +41,7 @@ from apps.lead.serializers import (
     EnquiryStageChangeSerializer, EnquiryStageSerializer, EnquiryLostSerializer,
     PhoneMatchSerializer,
     LeadCallSerializer, LeadActivitySerializer, FollowUpSerializer,
-    LeadDocumentSerializer, NotificationSerializer, VoiceNoteSerializer,
+    LeadDocumentSerializer, NotificationSerializer, VoiceNoteSerializer, CallRecordingSerializer,
     LeadListSerializer, LeadMinSerializer,
     GlobalFollowUpSerializer, GlobalEnrollmentSerializer, GlobalPaymentSerializer,
     GlobalCallSerializer, check_assignee,
@@ -714,7 +714,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return LeadCall.objects.select_related(
-            'lead', 'created_by', 'branch',
+            'lead', 'created_by', 'branch', 'recording',
         )
 
     @action(detail=False, methods=['get'])
@@ -1300,7 +1300,9 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
     ordering = ['-call_timestamp']
 
     def get_queryset(self):
-        return LeadCall.objects.filter(lead_id=self.kwargs['lead_pk']).select_related('created_by')
+        return LeadCall.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
+            'created_by', 'recording',
+        )
 
     def perform_create(self, serializer):
         from apps.callminutes.services import charge_for_call
@@ -1356,9 +1358,65 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
             status=status.HTTP_405_METHOD_NOT_ALLOWED,
         )
 
+    @action(
+        detail=True, methods=['get', 'post', 'delete'],
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def recording(self, request, lead_pk=None, pk=None):
+        """GET plays the call's recording; POST (multipart `file`) saves or replaces it; DELETE removes it.
+
+        Kept like a voice note (see voice_notes.py). Anyone who can log calls
+        adds one; only the person who added it, or staff, removes it.
+        """
+        from apps.lead import voice_notes
+
+        call = self.get_object()
+        try:
+            current = call.recording
+        except VoiceNote.DoesNotExist:
+            current = None
+
+        if request.method == 'GET':
+            if current is None:
+                return Response({'detail': 'This call has no recording.'}, status=status.HTTP_404_NOT_FOUND)
+            try:
+                body = voice_notes.read_file(current.file_key)
+            except Exception:
+                return Response({'detail': 'The recording could not be found.'}, status=status.HTTP_404_NOT_FOUND)
+            response = HttpResponse(body, content_type=current.content_type)
+            response['Content-Disposition'] = 'inline'
+            response['Cache-Control'] = 'private, max-age=3600'
+            return response
+
+        if request.method == 'DELETE':
+            if current is None:
+                return Response(status=status.HTTP_204_NO_CONTENT)
+            if not (request.user.is_staff or current.created_by_id == request.user.id):
+                return Response(
+                    {'detail': 'Only the person who added it or an admin can remove a recording.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            current.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        upload = CallRecordingSerializer(data=request.data)
+        upload.is_valid(raise_exception=True)
+        with transaction.atomic():
+            if current is not None:
+                current.delete()
+            voice_notes.record(
+                upload.validated_data['file'], lead=call.lead, call=call,
+                duration_seconds=upload.validated_data.get('duration_seconds') or 0,
+                user=request.user,
+            )
+        call = self.get_queryset().get(pk=call.pk)
+        return Response(self.get_serializer(call).data, status=status.HTTP_201_CREATED)
+
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
+        elif self.action == 'recording' and self.request.method not in SAFE_METHODS:
+            return [IsAuthenticated(), needs('lead.add_leadcall')()]
         else:
             permission_classes = [IsAuthenticated]
         return [p() for p in permission_classes]
@@ -1507,7 +1565,8 @@ class VoiceNoteViewSet(ReadRights,
 
     def get_queryset(self):
         lead = visible_lead(self.request, self.kwargs['lead_pk'])
-        qs = lead.voice_notes.select_related('created_by', 'enquiry__course')
+        # Call recordings show on their call (calls/{id}/recording/).
+        qs = lead.voice_notes.filter(call__isnull=True).select_related('created_by', 'enquiry__course')
         # A branch hears only its own recordings, as in every list.
         branch_id = walled_branch_id(self.request.user)
         if branch_id:
