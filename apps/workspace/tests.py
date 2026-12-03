@@ -159,18 +159,35 @@ class WorkspaceAccessTests(WorkspaceBase):
         self.assertIn('admin@ws.test', emails)
         self.assertNotIn('c@ws.test', emails)
 
-    def test_a_new_user_starts_in_the_default_workspace(self):
+    def test_a_new_user_can_open_every_workspace(self):
         user = User.objects.create_user(email='new@ws.test', name='New', password='x', branch=self.branch)
-        self.assertEqual(list(user.workspaces.values_list('slug', flat=True)), ['b2c'])
+        self.assertEqual(sorted(user.workspaces.values_list('slug', flat=True)), ['b2c', 'masterclass'])
 
-    def test_a_user_added_from_master_class_starts_there(self):
+    def test_a_user_added_from_the_users_page_can_open_every_workspace(self):
         self.sign_in(self.admin, 'masterclass')
         response = self.client.post(
             '/api/auth/register/', {'name': 'Mc', 'email': 'mc@ws.test', 'branch': self.branch.id}, format='json',
         )
         self.assertIn(response.status_code, (200, 201), response.data)
         user = User.objects.get(email='mc@ws.test')
-        self.assertEqual(list(user.workspaces.values_list('slug', flat=True)), ['masterclass'])
+        self.assertEqual(sorted(user.workspaces.values_list('slug', flat=True)), ['b2c', 'masterclass'])
+
+    def test_a_user_given_one_workspace_keeps_only_that_one(self):
+        self.sign_in(self.admin)
+        response = self.client.post('/api/auth/register/', {
+            'name': 'Only', 'email': 'only@ws.test', 'branch': self.branch.id, 'workspaces': [self.b2c.id],
+        }, format='json')
+        self.assertIn(response.status_code, (200, 201), response.data)
+        user = User.objects.get(email='only@ws.test')
+        self.assertEqual(list(user.workspaces.values_list('slug', flat=True)), ['b2c'])
+
+    def test_existing_users_are_given_every_workspace(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        import_module('apps.workspace.migrations.0002_everyone_opens_every_workspace').give_every_workspace(apps, None)
+        self.assertEqual(sorted(self.counselor.workspaces.values_list('slug', flat=True)), ['b2c', 'masterclass'])
 
     def test_workspace_list(self):
         self.sign_in(self.admin)
