@@ -19,6 +19,7 @@ from django.conf import settings
 
 from apps.global_config.mailer import queue_email, send_now
 from apps.global_config.models import EmailLog
+from apps.workspace.models import Workspace
 
 NEPAL = ZoneInfo('Asia/Kathmandu')
 
@@ -46,6 +47,15 @@ def _time(value):
 
 def _frontend():
     return (getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')
+
+
+def lead_link(lead, workspace_slug=None):
+    """The lead's page in the CRM, for emails.
+
+    It names the lead's workspace: someone with Master class open would
+    otherwise land on "Lead not found" for a B2C lead, and the other way round.
+    """
+    return f'{_frontend()}/leads/{lead.pk}?workspace={workspace_slug or lead.workspace.slug}'
 
 
 def recipient(enrollment):
@@ -117,7 +127,7 @@ def lead_assigned(lead, *, user=None):
         context={
             'counselor_name': counselor.name or counselor.email,
             'lead': lead,
-            'lead_url': f'{_frontend()}/leads/{lead.pk}',
+            'lead_url': lead_link(lead),
             'assigned_by': (user.name or user.email) if user else '',
             'rows': [
                 ('Name', lead.display_name),
@@ -139,6 +149,9 @@ def leads_assigned(counselor, leads, *, user=None):
     if user is not None and user.pk == counselor.pk:
         return None
     shown = leads[:50]
+    slugs = dict(
+        Workspace.objects.filter(pk__in={lead.workspace_id for lead in leads}).values_list('pk', 'slug')
+    )
     return queue_email(
         EmailLog.Kind.LEAD_ASSIGNED,
         to=counselor.email,
@@ -152,12 +165,12 @@ def leads_assigned(counselor, leads, *, user=None):
                     'name': lead.display_name,
                     'phone': lead.phone or '',
                     'course': lead.primary_course.name if lead.primary_course_id else '',
-                    'url': f'{_frontend()}/leads/{lead.pk}',
+                    'url': lead_link(lead, slugs.get(lead.workspace_id)),
                 }
                 for lead in shown
             ],
             'more': len(leads) - len(shown),
-            'leads_url': f'{_frontend()}/leads',
+            'leads_url': f'{_frontend()}/leads' + (f'?workspace={slugs[leads[0].workspace_id]}' if leads else ''),
             'assigned_by': (user.name or user.email) if user else '',
         },
         user=user,

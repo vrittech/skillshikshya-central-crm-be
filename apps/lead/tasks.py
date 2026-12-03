@@ -61,8 +61,9 @@ def _remind(fup, user):
     )
 
     if user.email:
-        frontend_url = settings.FRONTEND_URL.rstrip('/')
-        lead_url = f'{frontend_url}/leads/{fup.lead_id}'
+        from apps.lead.emails import lead_link
+
+        lead_url = lead_link(fup.lead)
         html_message, _ = render_email('lead/emails/followup_reminder_email.html', {
             'user_name': user.name,
             'lead_name': fup.lead.display_name,
