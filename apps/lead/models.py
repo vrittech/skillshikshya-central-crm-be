@@ -249,6 +249,10 @@ class Lead(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='assigned_leads',
     )
+    # When the counselor got the lead, and whether they have pressed "Got it"
+    # on the dashboard. Someone else giving them the lead makes it new again.
+    assigned_at = models.DateTimeField(null=True, blank=True, editable=False)
+    assignment_seen = models.BooleanField(default=True, editable=False)
     lead_score = models.IntegerField(default=0)
     primary_course = models.ForeignKey(
         'course.Course', on_delete=models.SET_NULL,
@@ -359,11 +363,26 @@ class Lead(models.Model):
             self.reference_number = f'{prefix}-{seq:06d}'
         self.lead_score = self.compute_lead_score()
         adding = self._state.adding
+        self._note_assignment(adding, kwargs)
         super().save(*args, **kwargs)
         if not adding:
             self._record_changes(kwargs.get('update_fields'))
         self._original_status_id = self.status_id
         self._original_assigned_counselor_id = self.assigned_counselor_id
+
+    def _note_assignment(self, adding, save_kwargs):
+        """A new counselor: when they got the lead, and new for them unless they took it themselves."""
+        if not adding and self.assigned_counselor_id == self._original_assigned_counselor_id:
+            return
+        if not self.assigned_counselor_id:
+            self.assigned_at, self.assignment_seen = None, True
+        else:
+            by_id = self._changed_by.pk if self._changed_by else (self.created_by_id if adding else None)
+            self.assigned_at = timezone.now()
+            self.assignment_seen = by_id == self.assigned_counselor_id
+        fields = save_kwargs.get('update_fields')
+        if fields is not None and {'assigned_counselor', 'assigned_counselor_id'} & set(fields):
+            save_kwargs['update_fields'] = [*fields, 'assigned_at', 'assignment_seen']
 
     def mark_responded(self, when=None):
         """Note the first answer to the lead (a call, a follow-up or an enquiry added by staff)."""

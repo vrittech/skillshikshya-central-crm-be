@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from apps.lead.counseling_views import (
     counseling_booking_types, counseling_bookings, counseling_calendar, counseling_summary,
 )
+from apps.lead.new_leads_views import got_it, my_new_leads
 from apps.lead.views import (
     LearningModeViewSet, InstitutionViewSet,
     ProvinceViewSet, CityViewSet,
@@ -52,6 +53,8 @@ enrollment_router.register(r'adjustments', AdjustmentViewSet, basename='enrollme
 enrollment_router.register(r'reminders', EnrollmentReminderViewSet, basename='enrollment-reminder')
 
 urlpatterns = [
+    path('my-new-leads/', my_new_leads, name='my-new-leads'),
+    path('my-new-leads/got-it/', got_it, name='my-new-leads-got-it'),
     path('online-counseling/', counseling_summary, name='online-counseling'),
     path('online-counseling/bookings/', counseling_bookings, name='online-counseling-bookings'),
     path('online-counseling/calendar/', counseling_calendar, name='online-counseling-calendar'),
