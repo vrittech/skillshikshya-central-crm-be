@@ -1318,6 +1318,9 @@ class FollowUp(models.Model):
     )
     reminder_at = models.DateTimeField(null=True, blank=True)
     reminder_sent = models.BooleanField(default=False)
+    # The due time the "missed follow-up" alert went out for. A new due time
+    # gets its own alert. See tasks.send_missed_followup_alerts_task.
+    missed_alert_for = models.DateTimeField(null=True, blank=True, editable=False)
     # Set when the follow-up came from a logged call's "next follow-up".
     call = models.ForeignKey(
         'lead.LeadCall', on_delete=models.SET_NULL, null=True, blank=True, related_name='followups',
@@ -1504,11 +1507,14 @@ class LeadDocument(models.Model):
 
 
 class VoiceNote(models.Model):
-    """A short recording a counselor makes on an enquiry.
+    """A short recording a counselor makes on an enquiry, or a logged call's recording.
 
     The file is private: it is kept under `file_key` (in R2, or the local
     media folder when R2 is not set up) and only the CRM plays it, to users
     who can see the lead. Deleting the row removes the file (see voice_notes.py).
+
+    A row with `call` set is that call's recording: it shows on the call, not
+    in the voice notes list.
     """
 
     objects = ByLead()
@@ -1517,6 +1523,10 @@ class VoiceNote(models.Model):
     enquiry = models.ForeignKey(
         LeadCourseInterest, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='voice_notes',
+    )
+    call = models.OneToOneField(
+        LeadCall, on_delete=models.CASCADE,
+        null=True, blank=True, related_name='recording',
     )
     file_key = models.CharField(max_length=255, editable=False)
     content_type = models.CharField(max_length=50)
@@ -1545,6 +1555,13 @@ class Notification(models.Model):
     workspace = workspace_field()
     objects = WorkspaceManager()
 
+    class Kind(models.TextChoices):
+        GENERAL = '', 'General'
+        FOLLOWUP_REMINDER = 'followup_reminder', 'Follow-up reminder'
+        # The web app plays a sound when one of these arrives.
+        FOLLOWUP_MISSED = 'followup_missed', 'Missed follow-up'
+
+    kind = models.CharField(max_length=30, choices=Kind.choices, blank=True, default=Kind.GENERAL)
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
         related_name='notifications',

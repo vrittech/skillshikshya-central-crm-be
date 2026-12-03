@@ -1,17 +1,15 @@
 """A call's "next follow-up" becomes a real follow-up, so it shows on the Follow-ups page.
 
 It goes to the lead's counselor (or whoever logged the call), with a reminder
-an hour before, like one scheduled by hand. Editing the call moves it;
-clearing the date cancels it.
+an hour before (or that morning, for a day with no time; see followup_time.py),
+like one scheduled by hand. Editing the call moves it; clearing the date
+cancels it.
 """
-from datetime import timedelta
-
 from rest_framework.exceptions import ValidationError
 
+from apps.lead.followup_time import reminder_for
 from apps.lead.models import FollowUp
 from apps.lead.serializers import check_assignee
-
-REMINDER_BEFORE = timedelta(hours=1)
 
 
 def _owner(call, user):
@@ -38,12 +36,12 @@ def sync_call_followup(call, user):
     purpose = (call.next_action or '').strip() or None
     if followup is None:
         return FollowUp.objects.create(
-            lead=call.lead, call=call, scheduled_at=when, reminder_at=when - REMINDER_BEFORE,
+            lead=call.lead, call=call, scheduled_at=when, reminder_at=reminder_for(when),
             assigned_to=_owner(call, user), purpose=purpose, branch=call.branch, created_by=user,
         )
     if followup.scheduled_at != when:
         followup.scheduled_at = when
-        followup.reminder_at = when - REMINDER_BEFORE
+        followup.reminder_at = reminder_for(when)
         followup.reminder_sent = False
     followup.purpose = purpose
     followup.updated_by = user

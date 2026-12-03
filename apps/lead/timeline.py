@@ -7,8 +7,9 @@ Nothing is stored for it. Emails the system sends are left out: nobody
 did anything there.
 
 Each item: id, kind, at, title, detail, by, course, enrollment, enquiry,
-voice_note, amount, duration_seconds, before, after. `kind` is one of KINDS,
-so the screen can show one kind at a time.
+voice_note, call_recording, amount, duration_seconds, before, after. `kind`
+is one of KINDS, so the screen can show one kind at a time. call_recording is
+the call's id when the call has a recording (played at calls/{id}/recording/).
 
 A person may enquire at several branches. A branch user sees only their
 branch's records here, as in every list: no other branch's students or money.
@@ -94,6 +95,7 @@ def _item(kind, key, at, title, **extra):
         'enrollment': extra.pop('enrollment', None),
         'enquiry': extra.pop('enquiry', None),
         'voice_note': extra.pop('voice_note', None),
+        'call_recording': extra.pop('call_recording', None),
         'amount': extra.pop('amount', None),
         'duration_seconds': extra.pop('duration_seconds', None),
         'before': extra.pop('before', None),
@@ -147,11 +149,12 @@ def lead_timeline(lead, *, branch_id=None):
             course=c.enquiry.label or None, enquiry=c.enquiry_id,
         ))
 
+    recorded = set(VoiceNote.objects.filter(lead=lead, call__isnull=False).values_list('call_id', flat=True))
     for c in mine(LeadCall.objects.filter(lead=lead).select_related('created_by')):
         items.append(_item(
             'call', c.pk, c.call_timestamp, f'{c.get_direction_display()} call',
             detail=_join(c.outcome, c.notes), by=_name(c.created_by) or c.caller,
-            duration_seconds=c.duration_seconds,
+            duration_seconds=c.duration_seconds, call_recording=c.pk if c.pk in recorded else None,
         ))
 
     for a in mine(LeadActivity.objects.filter(lead=lead).select_related('performed_by')):
@@ -177,7 +180,9 @@ def lead_timeline(lead, *, branch_id=None):
                 course=course, enrollment=f.enrollment_id,
             ))
 
-    notes = mine(VoiceNote.objects.filter(lead=lead).select_related('created_by', 'enquiry__course'))
+    notes = mine(VoiceNote.objects.filter(lead=lead, call__isnull=True).select_related(
+        'created_by', 'enquiry__course',
+    ))
     for v in notes:
         items.append(_item(
             'voice_note', v.pk, v.created_at, 'Voice note',

@@ -795,11 +795,31 @@ class BranchSetOnCreate:
         return super().update(instance, validated_data)
 
 
+def call_recording(call):
+    """The call's uploaded recording (played at calls/{id}/recording/), or None."""
+    try:
+        recording = call.recording
+    except VoiceNote.DoesNotExist:
+        return None
+    return {
+        'id': recording.id,
+        'content_type': recording.content_type,
+        'size_bytes': recording.size_bytes,
+        'duration_seconds': recording.duration_seconds,
+        'created_by': recording.created_by_id,
+        'created_at': recording.created_at,
+    }
+
+
 class LeadCallSerializer(BranchSetOnCreate, serializers.ModelSerializer):
     caller_name = serializers.CharField(source='caller', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     duration_input = serializers.CharField(write_only=True, required=False)
     duration_formatted = serializers.SerializerMethodField()
+    recording = serializers.SerializerMethodField()
+
+    def get_recording(self, obj):
+        return call_recording(obj)
 
     class Meta:
         model = LeadCall
@@ -845,13 +865,17 @@ class GlobalCallSerializer(serializers.ModelSerializer):
         source='lead.reference_number', read_only=True,
     )
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
+    recording = serializers.SerializerMethodField()
+
+    def get_recording(self, obj):
+        return call_recording(obj)
 
     class Meta:
         model = LeadCall
         fields = [
             'id', 'lead', 'lead_name', 'lead_reference_number',
             'call_timestamp', 'direction', 'caller', 'phone_number',
-            'duration_seconds', 'outcome', 'notes', 'recording_url',
+            'duration_seconds', 'outcome', 'notes', 'recording_url', 'recording',
             'next_followup_at', 'next_action',
             'branch', 'created_by', 'created_by_name', 'created_at',
         ]
@@ -920,7 +944,7 @@ class VoiceNoteSerializer(serializers.ModelSerializer):
     def validate_file(self, file):
         from apps.lead import voice_notes
 
-        if voice_notes.base_type(file.content_type) not in voice_notes.AUDIO_TYPES:
+        if voice_notes.audio_type(file) is None:
             raise ValidationError('Only a sound recording can be saved.')
         if file.size > voice_notes.MAX_BYTES:
             raise ValidationError('The recording is too large (10 MB at most).')
@@ -940,6 +964,24 @@ class VoiceNoteSerializer(serializers.ModelSerializer):
         if enquiry is not None and lead_pk is not None and enquiry.lead_id != int(lead_pk):
             raise ValidationError('This enquiry belongs to another lead.')
         return enquiry
+
+
+class CallRecordingSerializer(serializers.Serializer):
+    """Upload a logged call's recording: multipart `file` (audio), optional `duration_seconds`."""
+
+    file = serializers.FileField()
+    duration_seconds = serializers.IntegerField(required=False, min_value=0, default=0)
+
+    def validate_file(self, file):
+        from apps.lead import voice_notes
+
+        if voice_notes.audio_type(file) is None:
+            raise ValidationError('Only a sound recording can be saved (mp3, m4a, wav, ogg, aac or webm).')
+        if file.size > voice_notes.CALL_MAX_BYTES:
+            raise ValidationError('The recording is too large (25 MB at most).')
+        if file.size == 0:
+            raise ValidationError('The recording is empty.')
+        return file
 
 
 class GlobalFollowUpSerializer(serializers.ModelSerializer):
@@ -1053,7 +1095,7 @@ class NotificationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Notification
         fields = '__all__'
-        read_only_fields = ['recipient', 'created_at']
+        read_only_fields = ['recipient', 'kind', 'created_at']
 
 
 class TeamsLicenceSerializer(serializers.ModelSerializer):
