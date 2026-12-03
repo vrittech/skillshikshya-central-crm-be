@@ -101,8 +101,11 @@ def _item(kind, key, at, title, **extra):
 
 
 def _words(value):
-    """A stored code such as "no_answer" as words: "No answer"."""
-    return (value or '').replace('_', ' ').strip().capitalize()
+    """An old outcome code such as "no_answer" as words ("No answer"); a status name as it is."""
+    value = (value or '').strip()
+    if '_' in value or value.islower():
+        return value.replace('_', ' ').capitalize()
+    return value
 
 
 def _join(*parts):
@@ -123,6 +126,14 @@ def lead_timeline(lead):
     ]
 
     for c in LeadChange.objects.filter(lead=lead).select_related('changed_by'):
+        if c.field == LeadChange.Field.DEAD:
+            dead = bool(c.to_value)
+            items.append(_item(
+                'lead', f'change-{c.pk}', c.created_at, 'Marked dead' if dead else 'Brought back',
+                detail=c.to_value if dead else (f'Was: {c.from_value}' if c.from_value else ''),
+                by=_name(c.changed_by),
+            ))
+            continue
         label = c.get_field_display()
         items.append(_item(
             'lead', f'change-{c.pk}', c.created_at, f'{label} changed',
@@ -150,7 +161,7 @@ def lead_timeline(lead):
     for c in LeadCall.objects.filter(lead=lead).select_related('created_by'):
         items.append(_item(
             'call', c.pk, c.call_timestamp, f'{c.get_direction_display()} call',
-            detail=_join(_words(c.outcome), c.notes), by=_name(c.created_by) or c.caller,
+            detail=_join(*dict.fromkeys([_words(c.outcome), c.notes])), by=_name(c.created_by) or c.caller,
             duration_seconds=c.duration_seconds, call_recording=c.pk if c.pk in recorded else None,
         ))
 

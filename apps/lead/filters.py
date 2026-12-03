@@ -111,13 +111,22 @@ class LeadFilter(django_filters.FilterSet):
     )
     # The lead tabs. A lead starts in New (nobody has answered yet), moves to
     # Responded once someone answers (Lead.responded_at), and leaves both
-    # once enrolled: a student shows on Students, not here.
+    # once enrolled: a student shows on Students, not here. A lead marked
+    # dead leaves both for Dead (?dead=true) until it is brought back.
     responded = django_filters.BooleanFilter(method='filter_responded')
+    dead = django_filters.BooleanFilter(method='filter_dead')
 
     def filter_responded(self, queryset, name, value):
         if value is None:
             return queryset
-        return queryset.filter(is_converted=False, responded_at__isnull=not value)
+        return queryset.filter(is_converted=False, dead_at__isnull=True, responded_at__isnull=not value)
+
+    def filter_dead(self, queryset, name, value):
+        if value is None:
+            return queryset
+        if value:
+            return queryset.filter(is_converted=False, dead_at__isnull=False)
+        return queryset.filter(dead_at__isnull=True)
 
     def filter_enrollment_status(self, queryset, name, value):
         return queryset.filter(has_enrollment_in(value))

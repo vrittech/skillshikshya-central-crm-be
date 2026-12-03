@@ -595,6 +595,12 @@ class ReasonSerializer(serializers.Serializer):
     reason = serializers.CharField()
 
 
+class MarkDeadSerializer(serializers.Serializer):
+    """Body of Mark dead on a lead."""
+
+    reason = serializers.CharField(max_length=255)
+
+
 class ChangeAccountSerializer(serializers.Serializer):
     """Body of Change account on a payment: the new account and why."""
 
@@ -634,13 +640,14 @@ class LeadListSerializer(serializers.ModelSerializer):
     city_name = serializers.CharField(source='city.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
+    dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
     # The newest call and how many there are (annotated on the lead list).
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
     # The newest change other than a call: when, what (an activity type,
-    # status, counselor, follow_up or follow_up_done) and, for a status or
-    # counselor change, the new value.
+    # status, counselor, dead, follow_up, follow_up_done, enquiry or
+    # enquiry_stage) and, for a status, counselor or dead change, the new value.
     last_activity_at = serializers.SerializerMethodField()
     last_activity_type = serializers.SerializerMethodField()
     last_activity_detail = serializers.SerializerMethodField()
@@ -662,6 +669,8 @@ class LeadListSerializer(serializers.ModelSerializer):
                 (getattr(obj, 'last_change_at', None), change_field, change_to),
                 (getattr(obj, 'followup_added_at', None), 'follow_up', None),
                 (getattr(obj, 'followup_done_at', None), 'follow_up_done', None),
+                (getattr(obj, 'enquiry_added_at', None), 'enquiry', None),
+                (getattr(obj, 'enquiry_stage_at', None), 'enquiry_stage', None),
             ) if at and what
         ]
         return max(found, key=lambda item: item[0]) if found else (None, None, None)
@@ -727,6 +736,7 @@ class LeadSerializer(serializers.ModelSerializer):
     city_name = serializers.CharField(source='city.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
+    dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
 
     call_count = serializers.SerializerMethodField()
     next_followup = serializers.SerializerMethodField()
@@ -818,6 +828,11 @@ def call_recording(call):
 
 class LeadCallSerializer(serializers.ModelSerializer):
     caller_name = serializers.CharField(source='caller', read_only=True)
+    # The outcome is a lead status: it becomes the call's outcome (by name)
+    # and the lead's status. A plain outcome text is still taken.
+    status = serializers.PrimaryKeyRelatedField(
+        queryset=LeadStatus.objects.filter(is_active=True), write_only=True, required=False, allow_null=True,
+    )
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     duration_input = serializers.CharField(write_only=True, required=False)
     duration_formatted = serializers.SerializerMethodField()
@@ -851,8 +866,15 @@ class LeadCallSerializer(serializers.ModelSerializer):
                 })
         return super().to_internal_value(data)
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get('status') is not None:
+            attrs['outcome'] = attrs['status'].name
+        return attrs
+
     def create(self, validated_data):
         validated_data.pop('duration_input', None)
+        validated_data.pop('status', None)
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
@@ -861,6 +883,7 @@ class LeadCallSerializer(serializers.ModelSerializer):
         validated_data.pop('duration_seconds', None)
         validated_data.pop('duration_input', None)
         validated_data.pop('caller', None)
+        validated_data.pop('status', None)
         return super().update(instance, validated_data)
 
 
