@@ -14,6 +14,11 @@ NEPAL_TZ = ZoneInfo('Asia/Kathmandu')
 logger = logging.getLogger(__name__)
 
 
+def followup_link(fup):
+    """Opens the follow-up in its side panel on the Follow-ups page."""
+    return f'/follow-ups?followup={fup.pk}&lead={fup.lead_id}'
+
+
 @shared_task
 def send_followup_reminders_task():
     from apps.lead.models import FollowUp
@@ -57,7 +62,7 @@ def _remind(fup, user):
             f'Follow-up for {fup.lead.display_name} '
             f'({fup.lead.reference_number}) is scheduled at {local_scheduled} (Nepal Time).'
         ),
-        link=f'/leads/{fup.lead_id}',
+        link=followup_link(fup),
     )
 
     if user.email:
@@ -141,7 +146,7 @@ def _alert_missed(fup, user):
             f'Follow-up with {fup.lead.display_name} ({fup.lead.reference_number}) '
             f'was due {describe_due(fup.scheduled_at)}{detail}.'
         ),
-        link=f'/leads/{fup.lead_id}',
+        link=followup_link(fup),
     )
 
 

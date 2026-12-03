@@ -52,6 +52,39 @@ class AnyTimeTests(FlowTestCase):
         self.assertEqual((followup.scheduled_at, followup.reminder_at), (day, nepal(2026, 12, 20, 9, 0)))
 
 
+class RescheduleTests(FlowTestCase):
+    def setUp(self):
+        super().setUp()
+        self.me = self._as(self._user('Counselor', name='Mina'))
+        self.lead = self._lead(self.ktm, assigned_counselor=self.me)
+        response = self.client.post(f'/api/leads/{self.lead.id}/followups/', {
+            'scheduled_at': '2026-12-20T15:00:00+05:45', 'reminder_at': '2026-12-20T14:00:00+05:45',
+            'assigned_to': self.me.id,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.followup = FollowUp.objects.get()
+        FollowUp.objects.filter(pk=self.followup.pk).update(reminder_sent=True)
+
+    def _patch(self, body):
+        response = self.client.patch(f'/api/leads/{self.lead.id}/followups/{self.followup.id}/', body, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        return FollowUp.objects.get(pk=self.followup.pk)
+
+    def test_a_moved_follow_up_is_reminded_again(self):
+        followup = self._patch({'scheduled_at': '2026-12-22T11:00:00+05:45'})
+        self.assertEqual(followup.reminder_at, nepal(2026, 12, 22, 10, 0))
+        self.assertFalse(followup.reminder_sent)
+
+    def test_moved_to_a_day_with_no_time_it_is_reminded_that_morning(self):
+        followup = self._patch({'scheduled_at': '2026-12-22T23:59:59+05:45'})
+        self.assertEqual(followup.reminder_at, nepal(2026, 12, 22, 9, 0))
+
+    def test_completing_it_leaves_the_reminder_alone(self):
+        followup = self._patch({'status': 'completed', 'completed_at': self._now().isoformat(), 'notes': 'Paid'})
+        self.assertEqual((followup.status, followup.notes), ('completed', 'Paid'))
+        self.assertTrue(followup.reminder_sent)
+
+
 class MissedFollowUpAlertTests(FlowTestCase):
     def setUp(self):
         super().setUp()
@@ -68,10 +101,13 @@ class MissedFollowUpAlertTests(FlowTestCase):
         return list(Notification.objects.filter(kind=Notification.Kind.FOLLOWUP_MISSED))
 
     def test_a_follow_up_still_open_after_its_time_alerts_its_owner_once(self):
-        self._followup(timedelta(minutes=20), purpose='Send the fee plan')
+        fup = self._followup(timedelta(minutes=20), purpose='Send the fee plan')
         self.assertEqual(send_missed_followup_alerts_task(), 1)
         [alert] = self._alerts()
-        self.assertEqual((alert.recipient, alert.title, alert.link), (self.mina, 'Missed follow-up', f'/leads/{self.lead.id}'))
+        self.assertEqual(
+            (alert.recipient, alert.title, alert.link),
+            (self.mina, 'Missed follow-up', f'/follow-ups?followup={fup.pk}&lead={self.lead.id}'),
+        )
         self.assertIn('Hari Gurung', alert.message)
         self.assertIn('(Send the fee plan)', alert.message)
         self.assertEqual(send_missed_followup_alerts_task(), 0)
