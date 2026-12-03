@@ -39,8 +39,7 @@ class OneStepEnrollTests(MoneyFlowBase):
         self.assertEqual(self.batch.placements.filter(enrollment=enrollment).count(), 1)
 
     def test_no_received_email_only_the_confirmed_one(self):
-        with self.captureOnCommitCallbacks(execute=True):
-            _, response = self.enroll_now()
+        _, response = self.enroll_now()
         self.assertEqual(response.status_code, 201, response.data)
         kinds = set(EmailLog.objects.values_list('kind', flat=True))
         self.assertNotIn(EmailLog.Kind.ENROLLMENT_PENDING, kinds)
