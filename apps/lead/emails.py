@@ -261,7 +261,7 @@ def payment_received(payment, receipt, *, user=None):
                 ('Receipt number', receipt.invoice_number if receipt else ''),
                 ('Amount', npr(payment.amount)),
                 ('Paid on', when(payment.payment_date)),
-                ('Method', payment.get_payment_method_display()),
+                ('Paid to', payment.account_name),
                 ('Reference', payment.transaction_reference or ''),
                 ('Total paid', npr(Decimal(enrollment.total_paid) - enrollment.refunds_total)),
                 ('Balance', npr(max(enrollment.remaining_amount, Decimal('0')))),

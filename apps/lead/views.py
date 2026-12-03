@@ -24,6 +24,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
+    PaymentAccount,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -31,7 +32,7 @@ from apps.lead.serializers import (
     ProvinceSerializer, CitySerializer,
     LeadSourceSerializer, CampaignSerializer, LeadStatusSerializer,
     LeadPrioritySerializer, LeadTagSerializer, LeadSerializer,
-    LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer,
+    LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
     SeatActionSerializer,
     StatusChangeSerializer,
@@ -82,6 +83,21 @@ class LearningModeViewSet(ConfigViewSet):
     search_fields = ['name', 'code']
     ordering_fields = ['id', 'name', 'code', 'is_active']
     ordering = ['name']
+
+
+class PaymentAccountViewSet(ConfigViewSet):
+    """Where money is received. One with payments can be switched off, not deleted."""
+    queryset = PaymentAccount.objects.all()
+    serializer_class = PaymentAccountSerializer
+    filterset_fields = ['is_active']
+    search_fields = ['name']
+    ordering_fields = ['id', 'name', 'is_active']
+    ordering = ['name']
+
+    def perform_destroy(self, instance):
+        if instance.payments.exists():
+            raise ValidationError({'detail': 'This account has payments. Switch it off instead.'})
+        instance.delete()
 
 
 class InstitutionViewSet(ConfigViewSet):
@@ -675,7 +691,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return Payment.objects.select_related(
-            'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by',
+            'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
         ).prefetch_related('invoices')
 
     def get_permissions(self):
@@ -1154,7 +1170,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
-            'received_by', 'voided_by',
+            'received_by', 'voided_by', 'account',
         ).prefetch_related('invoices')
 
     @transaction.atomic

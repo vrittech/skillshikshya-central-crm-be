@@ -201,12 +201,12 @@ def lead_timeline(lead):
         ))
 
     payments = Payment.objects.filter(enrollment__lead=lead).select_related(
-        'enrollment__course', 'received_by',
+        'enrollment__course', 'received_by', 'account',
     )
     for p in payments:
         items.append(_item(
             'money', f'payment-{p.pk}', p.payment_date, 'Payment received',
-            detail=_join(p.get_payment_method_display(), p.transaction_reference),
+            detail=_join(p.account_name, p.transaction_reference),
             by=_name(p.received_by), course=_course(p.enrollment.course),
             enrollment=p.enrollment_id, amount=str(p.amount),
         ))

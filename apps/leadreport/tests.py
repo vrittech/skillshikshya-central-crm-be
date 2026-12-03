@@ -72,7 +72,7 @@ class LeadReportServiceTests(TestCase):
     def test_revenue(self):
         data = services.revenue_report(self._request())
         self.assertEqual(data['summary']['total_collected'], '14000.00')
-        self.assertEqual(data['by_payment_method'][0]['payment_method'], 'cash')
+        self.assertEqual(data['by_payment_method'][0]['account_name'], 'Cash')
 
     def test_revenue_outstanding(self):
         data = services.revenue_report(self._request())

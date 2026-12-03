@@ -323,11 +323,19 @@ def revenue_report(request):
         refunds = refunds.filter(created_at__date__lte=end_date)
     total_revenue = _collected(payments, refunds)
 
-    by_method = list(
-        payments.values('payment_method')
+    # By account; a payment from before accounts counts under its method's name.
+    method_names = dict(Payment.Method.choices)
+    by_name = {}
+    for row in (
+        payments.values('account__name', 'payment_method')
         .annotate(amount=Coalesce(Sum('amount'), Decimal('0')), count=Count('id'))
-        .order_by('-amount')
-    )
+        .order_by()
+    ):
+        name = row['account__name'] or method_names.get(row['payment_method'], row['payment_method'] or '')
+        total = by_name.setdefault(name, {'account_name': name, 'amount': Decimal('0'), 'count': 0})
+        total['amount'] += row['amount']
+        total['count'] += row['count']
+    by_method = sorted(by_name.values(), key=lambda r: -r['amount'])
 
     # What Who owes counts: the same enrollments and the same amounts. A
     # credit (we owe them) is not money to collect.
