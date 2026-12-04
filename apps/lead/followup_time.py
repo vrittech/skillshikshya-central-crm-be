@@ -15,10 +15,20 @@ ANY_TIME = time(23, 59, 59)
 MORNING = time(9, 0)
 # A timed reminder comes this long before the follow-up.
 REMINDER_BEFORE = timedelta(hours=1)
+# Saturday (date.weekday() 5), the office's day off. A follow-up the system
+# sets for it moves to Sunday, as the web app's day chips do.
+DAY_OFF = 5
 
 
 def is_any_time(when):
     return when is not None and when.astimezone(NEPAL).timetz().replace(tzinfo=None) == ANY_TIME
+
+
+def skip_day_off(when):
+    """`when`, or the same time on Sunday when it falls on a Saturday in Nepal."""
+    if when.astimezone(NEPAL).weekday() == DAY_OFF:
+        return when + timedelta(days=1)
+    return when
 
 
 def reminder_for(when):
