@@ -25,8 +25,10 @@ class LeadOriginTests(FlowTestCase):
             (self._make('Instagram'), SOCIAL),
             (self._make('Facebook Ads', created_by=self.me), SOCIAL),
             (self._make('WhatsApp'), SOCIAL),
-            (self._make('Referral', created_by=self.me), WALK_IN),
-            (self._make(None, created_by=self.me), WALK_IN),
+            (self._make('Referral', created_by=self.me), OTHER),
+            (self._make(None, created_by=self.me), OTHER),
+            (self._make(None, created_by=self.me, visited_office=True), WALK_IN),
+            (self._make('Website', created_by=self.me), WEBSITE),
             (self._make('Website'), WEBSITE),
             (self._make('Chat Widget'), WEBSITE),
             (self._make('Referral', created_by=self.me, custom_data={'import_file': 'old.xlsx'}), OTHER),
@@ -61,16 +63,17 @@ class LeadOriginTests(FlowTestCase):
         self._make('Instagram')
         old = self._make('Instagram')
         Lead.objects.filter(pk=old.pk).update(created_at=self._now() - timedelta(days=40), responded_at=self._now())
+        self._make(None, created_by=self.me, visited_office=True)
         self._make(None, created_by=self.me)
         by_origin = self.client.get('/api/leads/summary/').data['by_origin']
         self.assertEqual(set(by_origin), {WALK_IN, COUNSELING, SOCIAL, WEBSITE, OTHER})
         self.assertEqual((by_origin[SOCIAL]['week'], by_origin[SOCIAL]['new']), (1, 1))
-        self.assertEqual(by_origin[WALK_IN]['today'], 1)
+        self.assertEqual((by_origin[WALK_IN]['today'], by_origin[OTHER]['today']), (1, 1))
         self.assertEqual(by_origin[COUNSELING], {'today': 0, 'week': 0, 'month': 0, 'new': 0})
 
     def test_follow_ups_say_where_the_lead_came_from(self):
         social = self._make('Instagram')
-        walk_in = self._make(None, created_by=self.me)
+        walk_in = self._make(None, created_by=self.me, visited_office=True)
         for lead in (social, walk_in):
             FollowUp.objects.create(lead=lead, scheduled_at=self._now() + timedelta(hours=2), created_by=self.me)
         rows = self.client.get('/api/followups/').data['results']
