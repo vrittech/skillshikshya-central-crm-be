@@ -870,12 +870,19 @@ class LeadCallSerializer(serializers.ModelSerializer):
         queryset=LeadStatus.objects.filter(is_active=True), write_only=True, required=False, allow_null=True,
     )
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
+    # Blank for a lead with no number: a WhatsApp or other app call.
+    phone_number = serializers.CharField(
+        max_length=20, required=False, allow_blank=True, allow_null=True, default='',
+    )
     duration_input = serializers.CharField(write_only=True, required=False)
     duration_formatted = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
 
     def get_recording(self, obj):
         return call_recording(obj)
+
+    def validate_phone_number(self, value):
+        return value or ''
 
     class Meta:
         model = LeadCall
