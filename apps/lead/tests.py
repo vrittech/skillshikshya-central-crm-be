@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest import mock
@@ -20,6 +20,7 @@ from apps.lead.models import (
     EnquiryStageChange, LeadSource, VoiceNote,
 )
 from apps.lead import services
+from apps.lead.followup_time import NEPAL
 from apps.lead.seat_backfill import backfill_seats
 from apps.student.models import Student
 from apps.global_config.testing import give_rights, give_view_rights, view_rights_except
@@ -2287,6 +2288,22 @@ class PaymentReminderTests(ReminderTestBase):
         self.assertEqual((log.step, log.channel, log.status), ('call', 'follow_up', 'sent'))
         self.assertEqual(log.followup, followup)
         self.assertEqual(len(self.mail.outbox), 0)
+
+    def test_a_payment_follow_up_made_on_a_saturday_is_for_sunday(self):
+        self._enrollment([(-20, 30000)])
+        saturday = datetime(2026, 12, 5, 9, 0, tzinfo=NEPAL)
+        with mock.patch('apps.lead.reminders.timezone.now', return_value=saturday):
+            self._run()
+        followup = FollowUp.objects.get()
+        sunday = saturday + timedelta(days=1)
+        self.assertEqual((followup.scheduled_at, followup.reminder_at), (sunday, sunday))
+
+    def test_a_payment_follow_up_made_on_a_friday_stays(self):
+        self._enrollment([(-20, 30000)])
+        friday = datetime(2026, 12, 4, 9, 0, tzinfo=NEPAL)
+        with mock.patch('apps.lead.reminders.timezone.now', return_value=friday):
+            self._run()
+        self.assertEqual(FollowUp.objects.get().scheduled_at, friday)
 
     def test_a_missed_day_sends_only_the_step_reached(self):
         self._enrollment([(-10, 30000)])

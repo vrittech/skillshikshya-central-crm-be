@@ -18,6 +18,7 @@ from django.db.models import Exists, OuterRef, Prefetch
 from django.utils import timezone
 
 from apps.global_config.mailer import render_email
+from apps.lead.followup_time import skip_day_off
 from apps.lead.models import (
     Enrollment, FollowUp, Payment, Placement, PaymentPlan, ReminderConfig, ReminderLog,
 )
@@ -196,13 +197,14 @@ def _make_call(enrollment, items):
     ]
     if not logs:
         return
-    now = timezone.now()
+    # Due now, or on Sunday when the job runs on a Saturday.
+    when = skip_day_off(timezone.now())
     followup = FollowUp.objects.create(
         lead=enrollment.lead,
         enrollment=enrollment,
         assigned_to=counselor,
-        scheduled_at=now,
-        reminder_at=now,  # the follow-up reminder job tells the counselor
+        scheduled_at=when,
+        reminder_at=when,  # the follow-up reminder job tells the counselor
         purpose=f'Payment late ({enrollment.course.name}): '
                 + '; '.join(_line(item) for item in items),
     )
