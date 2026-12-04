@@ -96,6 +96,8 @@ class MoveMasterclassLeadsTests(FlowTestCase):
         self._run()
         self.assertEqual(self._in(second), self.mc.id)
         self.assertEqual(Course._base_manager.filter(workspace=self.mc).count(), 1)
-        self.assertEqual(LeadSource._base_manager.filter(workspace=self.mc).count(), 1)
+        self.assertEqual(
+            LeadSource._base_manager.filter(workspace=self.mc).exclude(name='Online counseling').count(), 1,
+        )
         self.assertEqual(Lead._base_manager.get(pk=first.pk).primary_course_id,
                          Lead._base_manager.get(pk=second.pk).primary_course_id)

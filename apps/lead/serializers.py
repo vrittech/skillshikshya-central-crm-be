@@ -3,10 +3,12 @@ from decimal import Decimal
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils import timezone
 
 from apps.account.models import User
 from apps.callminutes.utils import format_duration, parse_duration_to_seconds
 from apps.course.models import Course, CourseBatch
+from apps.lead.origin import lead_origin
 from apps.lead.services import STATUS_CHOICES
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -641,6 +643,8 @@ class LeadListSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
+    # walk_in, counseling, social, website or other (apps/lead/origin.py).
+    origin = serializers.SerializerMethodField()
     # The newest call and how many there are (annotated on the lead list).
     last_call_at = serializers.SerializerMethodField()
     last_call_outcome = serializers.SerializerMethodField()
@@ -684,6 +688,9 @@ class LeadListSerializer(serializers.ModelSerializer):
 
     def get_last_activity_detail(self, obj):
         return self._last_other(obj)[2]
+
+    def get_origin(self, obj):
+        return lead_origin(obj)
 
     def get_last_call_at(self, obj):
         value = getattr(obj, 'last_call_at', None)
@@ -737,6 +744,7 @@ class LeadSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
+    origin = serializers.SerializerMethodField()
 
     call_count = serializers.SerializerMethodField()
     next_followup = serializers.SerializerMethodField()
@@ -750,6 +758,9 @@ class LeadSerializer(serializers.ModelSerializer):
             'is_converted', 'converted_at', 'is_deleted', 'deleted_at', 'deleted_by',
             'lead_score',
         ]
+
+    def get_origin(self, obj):
+        return lead_origin(obj)
 
     def validate_expected_revenue(self, value):
         if value is not None and value < 0:
@@ -912,12 +923,34 @@ class GlobalCallSerializer(serializers.ModelSerializer):
 
 class LeadActivitySerializer(serializers.ModelSerializer):
     performed_by_name = serializers.CharField(source='performed_by.name', read_only=True)
+    # A note needs only its text: the title defaults to the type and the time to now.
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    activity_at = serializers.DateTimeField(required=False)
 
     class Meta:
         model = LeadActivity
         exclude = ['branch']
         # performed_by is who added it, set when it is added.
         read_only_fields = ['lead', 'performed_by', 'created_at']
+
+    def validate(self, attrs):
+        kind = attrs.get('activity_type', getattr(self.instance, 'activity_type', None))
+        description = attrs.get('description', getattr(self.instance, 'description', None))
+        title_given = attrs.get('title', getattr(self.instance, 'title', None))
+        if kind == LeadActivity.ActivityType.NOTE and not ((description or '').strip() or (title_given or '').strip()):
+            raise ValidationError({'description': 'Write the note.'})
+        if 'description' in attrs and isinstance(attrs['description'], str):
+            attrs['description'] = attrs['description'].strip()
+        if not self.instance or 'title' in attrs:
+            title = (attrs.get('title') or '').strip()
+            if not title and kind:
+                title = LeadActivity.ActivityType(kind).label
+            attrs['title'] = title
+            if not title:
+                raise ValidationError({'title': 'This field is required.'})
+        if not self.instance and not attrs.get('activity_at'):
+            attrs['activity_at'] = timezone.now()
+        return attrs
 
 
 class FollowUpSerializer(serializers.ModelSerializer):
@@ -1022,17 +1055,22 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
     lead_course_name = serializers.CharField(
         source='lead.primary_course.name', read_only=True, default=None,
     )
+    lead_source_name = serializers.CharField(source='lead.source.name', read_only=True, default=None)
+    lead_origin = serializers.SerializerMethodField()
     due = serializers.SerializerMethodField()
 
     class Meta:
         model = FollowUp
         fields = [
-            'id', 'lead', 'lead_name', 'lead_phone', 'lead_course_name',
+            'id', 'lead', 'lead_name', 'lead_phone', 'lead_course_name', 'lead_source_name', 'lead_origin',
             'assigned_to', 'assigned_to_name',
             'scheduled_at', 'due', 'purpose', 'status',
             'enrollment', 'enrollment_course_name',
         ]
         read_only_fields = fields
+
+    def get_lead_origin(self, obj):
+        return lead_origin(obj.lead)
 
     def get_due(self, obj):
         """'overdue', 'today' or 'upcoming', by Nepal days."""

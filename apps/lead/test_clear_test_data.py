@@ -110,7 +110,8 @@ class ClearTestDataTests(APITestCase):
 
         # Users and setup stay; batches stay unless asked.
         self.assertTrue(User.objects.filter(pk=self.admin.pk).exists())
-        self.assertEqual(LeadSource.objects.count(), 2)
+        # (Every workspace also has the Online counseling source from migration 0056.)
+        self.assertEqual(LeadSource.objects.exclude(name='Online counseling').count(), 2)
         self.assertTrue(Course.objects.filter(pk=self.course.pk).exists())
         self.assertEqual(CourseBatch.objects.count(), 2)
 

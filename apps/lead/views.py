@@ -502,7 +502,31 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 is_converted=True, converted_at__gte=last_month, converted_at__lt=month,
             )),
         )
-        return Response({'pending_enrollment': pending.count(), **counts})
+        return Response({
+            'pending_enrollment': pending.count(), **counts,
+            'by_origin': self._by_origin(leads, today, week_ago, month),
+        })
+
+    @staticmethod
+    def _by_origin(leads, today, week_ago, month):
+        """Leads that arrived today, in 7 days and this month, and those still on New, per origin."""
+        from apps.lead.origin import ORIGINS, origin_case
+
+        counts = {origin: {'today': 0, 'week': 0, 'month': 0, 'new': 0} for origin in ORIGINS}
+        rows = (
+            leads.prefetch_related(None).order_by()
+            .annotate(origin_code=origin_case())
+            .values('origin_code')
+            .annotate(
+                today=Count('id', filter=Q(created_at__gte=today)),
+                week=Count('id', filter=Q(created_at__gte=week_ago)),
+                month=Count('id', filter=Q(created_at__gte=month)),
+                new=Count('id', filter=Q(responded_at__isnull=True, dead_at__isnull=True, is_converted=False)),
+            )
+        )
+        for row in rows:
+            counts[row.pop('origin_code')] = row
+        return counts
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
@@ -663,7 +687,7 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return FollowUp.objects.select_related(
-            'lead', 'lead__primary_course', 'assigned_to', 'enrollment__course',
+            'lead', 'lead__primary_course', 'lead__source', 'assigned_to', 'enrollment__course',
         )
 
     def get_permissions(self):
@@ -1494,9 +1518,13 @@ class LeadActivityViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return LeadActivity.objects.filter(lead_id=self.kwargs['lead_pk']).select_related('performed_by')
 
+    # An activity does not answer a lead: it stays on New (Lead.responded_at).
+    # A note is not contact either, so it leaves Last contact alone.
     def perform_create(self, serializer):
         lead = lead_or_404(self.kwargs['lead_pk'])
         instance = serializer.save(lead=lead, performed_by=self.request.user)
+        if instance.activity_type == LeadActivity.ActivityType.NOTE:
+            return
         lead = instance.lead
         if lead.last_contact_at is None or instance.activity_at > lead.last_contact_at:
             lead.last_contact_at = instance.activity_at

@@ -5,6 +5,7 @@ import django_filters
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
+from apps.lead.origin import ORIGIN_CHOICES, origin_case
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment,
@@ -115,6 +116,11 @@ class LeadFilter(django_filters.FilterSet):
     # dead leaves both for Dead (?dead=true) until it is brought back.
     responded = django_filters.BooleanFilter(method='filter_responded')
     dead = django_filters.BooleanFilter(method='filter_dead')
+    # Where the lead came from: walk_in, counseling, social, website or other (apps/lead/origin.py).
+    origin = django_filters.ChoiceFilter(choices=ORIGIN_CHOICES, method='filter_origin')
+
+    def filter_origin(self, queryset, name, value):
+        return queryset.alias(origin_code=origin_case()).filter(origin_code=value)
 
     def filter_responded(self, queryset, name, value):
         if value is None:
@@ -266,6 +272,11 @@ class FollowUpFilter(django_filters.FilterSet):
     # course=<id>: follow-ups of leads asking about that course, and payment
     # follow-ups for it.
     course = django_filters.NumberFilter(method='filter_course')
+    # origin=walk_in|counseling|social|website|other: follow-ups of leads from there.
+    origin = django_filters.ChoiceFilter(choices=ORIGIN_CHOICES, method='filter_origin')
+
+    def filter_origin(self, queryset, name, value):
+        return queryset.alias(lead_origin_code=origin_case('lead__')).filter(lead_origin_code=value)
 
     def filter_payment(self, queryset, name, value):
         if value is None:
