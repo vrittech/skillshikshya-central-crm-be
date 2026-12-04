@@ -6,6 +6,7 @@ history as LeadChange rows.
 """
 from django.utils import timezone
 
+from apps.lead import parked
 from apps.lead.models import FollowUp, LeadChange
 from apps.lead.services import ActionRefused
 
@@ -18,7 +19,11 @@ def mark_dead(lead, *, reason, user):
     lead.dead_at = timezone.now()
     lead.dead_reason = reason
     lead.dead_by = user
-    lead.save(update_fields=['dead_at', 'dead_reason', 'dead_by', 'lead_score'])
+    # Off Not interested / next batch too: brought back, it goes to Responded.
+    parked.clear(lead)
+    lead.save(update_fields=[
+        'dead_at', 'dead_reason', 'dead_by', 'parked_as', 'parked_at', 'parked_by', 'lead_score',
+    ])
     FollowUp.objects.filter(lead=lead, status=FollowUp.Status.PENDING).update(
         status=FollowUp.Status.CANCELLED, updated_by=user, updated_at=timezone.now(),
     )

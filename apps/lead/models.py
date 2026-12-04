@@ -273,6 +273,20 @@ class Lead(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='leads_marked_dead', editable=False,
     )
+    # Not interested, or interested in the next batch (apps/lead/parked.py):
+    # off New and Responded, onto its own tab, until brought back.
+    class Parked(models.TextChoices):
+        NOT_INTERESTED = 'not_interested', 'Not interested'
+        NEXT_BATCH = 'next_batch', 'Interested in next batch'
+
+    parked_as = models.CharField(
+        max_length=20, choices=Parked.choices, blank=True, default='', db_index=True, editable=False,
+    )
+    parked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    parked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='leads_parked', editable=False,
+    )
     notes = models.TextField(null=True, blank=True)
     tags = models.ManyToManyField(LeadTag, blank=True, related_name='leads')
     is_converted = models.BooleanField(default=False)
@@ -459,6 +473,8 @@ class LeadChange(models.Model):
         COUNSELOR = 'counselor', 'Counselor'
         # Marked dead: to_value is the reason. Brought back: from_value is it.
         DEAD = 'dead', 'Dead'
+        # Not interested or next batch: to_value is which. Brought back: from_value is it.
+        PARKED = 'parked', 'Set aside'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
