@@ -375,7 +375,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     search_fields = ['full_name', 'username', 'phone', 'email', 'notes', 'reference_number']
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
-        'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at',
+        'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at', 'parked_at',
         'address', 'landmark', *ACTIVITY_SORTS,
     ]
     ordering = ['-created_at']
@@ -560,7 +560,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 today=Count('id', filter=Q(created_at__gte=today)),
                 week=Count('id', filter=Q(created_at__gte=week_ago)),
                 month=Count('id', filter=Q(created_at__gte=month)),
-                new=Count('id', filter=Q(responded_at__isnull=True, dead_at__isnull=True, is_converted=False)),
+                new=Count('id', filter=Q(
+                    responded_at__isnull=True, dead_at__isnull=True, parked_as='', is_converted=False,
+                )),
             )
         )
         for row in rows:
@@ -654,8 +656,14 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='bring-back')
     @transaction.atomic
     def bring_back(self, request, pk=None):
-        """Take a dead lead back to Responded."""
-        lead = dead.bring_back(self.get_object(), user=request.user)
+        """Take a dead, not interested or next-batch lead back to Responded."""
+        from apps.lead import parked
+
+        lead = self.get_object()
+        if lead.dead_at is None and lead.parked_as:
+            lead = parked.unpark(lead, user=request.user)
+        else:
+            lead = dead.bring_back(lead, user=request.user)
         return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'], url_path='assign-me')
@@ -1616,7 +1624,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
     def complete(self, request, lead_pk=None, pk=None):
         """Complete the follow-up and say what comes next: another follow-up, Dead leads,
         Convert to student or nothing. The lead's status can change too."""
-        from apps.lead.followup_complete import DEAD, FOLLOW_UP, complete
+        from apps.lead.followup_complete import DEAD, FOLLOW_UP, PARK, complete
 
         body = CompleteFollowUpSerializer(data=request.data)
         body.is_valid(raise_exception=True)
@@ -1626,6 +1634,8 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             raise PermissionDenied("You can't add follow-ups.")
         if data['next'] == DEAD and not can(user, 'lead.change_lead'):
             raise PermissionDenied("You can't move leads to Dead leads.")
+        if data['next'] in PARK and not can(user, 'lead.change_lead'):
+            raise PermissionDenied("You can't move leads to another tab.")
         done = complete(self.get_object(), user=user, **data)
         context = self.get_serializer_context()
         return Response({
@@ -1633,7 +1643,8 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             'next_followup': FollowUpSerializer(done.next_followup, context=context).data if done.next_followup else None,
             'lead': {
                 'id': done.lead.id, 'status': done.lead.status_id,
-                'dead_at': done.lead.dead_at, 'is_converted': done.lead.is_converted,
+                'dead_at': done.lead.dead_at, 'parked_as': done.lead.parked_as,
+                'is_converted': done.lead.is_converted,
             },
         })
 

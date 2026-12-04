@@ -668,6 +668,7 @@ class LeadListSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
+    parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
     # walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = serializers.SerializerMethodField()
     # The newest call and how many there are (annotated on the lead list).
@@ -769,6 +770,7 @@ class LeadSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
+    parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
     origin = serializers.SerializerMethodField()
 
     call_count = serializers.SerializerMethodField()

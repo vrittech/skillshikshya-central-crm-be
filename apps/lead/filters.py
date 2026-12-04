@@ -113,9 +113,12 @@ class LeadFilter(django_filters.FilterSet):
     # The lead tabs. A lead starts in New (nobody has answered yet), moves to
     # Responded once someone answers (Lead.responded_at), and leaves both
     # once enrolled: a student shows on Students, not here. A lead marked
-    # dead leaves both for Dead (?dead=true) until it is brought back.
+    # dead leaves both for Dead (?dead=true) until it is brought back, and so
+    # does one marked Not interested or Interested in next batch
+    # (?parked=not_interested or next_batch).
     responded = django_filters.BooleanFilter(method='filter_responded')
     dead = django_filters.BooleanFilter(method='filter_dead')
+    parked = django_filters.ChoiceFilter(choices=Lead.Parked.choices, method='filter_parked')
     # Where the lead came from: walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = django_filters.ChoiceFilter(choices=ORIGIN_CHOICES, method='filter_origin')
 
@@ -125,7 +128,12 @@ class LeadFilter(django_filters.FilterSet):
     def filter_responded(self, queryset, name, value):
         if value is None:
             return queryset
-        return queryset.filter(is_converted=False, dead_at__isnull=True, responded_at__isnull=not value)
+        return queryset.filter(
+            is_converted=False, dead_at__isnull=True, parked_as='', responded_at__isnull=not value,
+        )
+
+    def filter_parked(self, queryset, name, value):
+        return queryset.filter(is_converted=False, dead_at__isnull=True, parked_as=value)
 
     def filter_dead(self, queryset, name, value):
         if value is None:
