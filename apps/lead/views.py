@@ -504,6 +504,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['archive', 'restore', 'mark_dead', 'bring_back']:
             return [IsAuthenticated(), needs('lead.change_lead')()]
+        if self.action == 'assign_me':
+            return [IsAuthenticated(), needs('lead.add_leadcall')()]
         if self.action in [
             'create', 'update', 'partial_update', 'destroy', 'import_preview', 'import_leads',
         ]:
@@ -654,6 +656,17 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     def bring_back(self, request, pk=None):
         """Take a dead lead back to Responded."""
         lead = dead.bring_back(self.get_object(), user=request.user)
+        return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=['post'], url_path='assign-me')
+    def assign_me(self, request, pk=None):
+        """Make the signed-in user the lead's counselor, so they can log its calls."""
+        lead = lead_or_404(pk)
+        if lead.assigned_counselor_id != request.user.pk:
+            lead.assigned_counselor = request.user
+            lead.updated_by = request.user
+            lead._changed_by = request.user
+            lead.save(update_fields=['assigned_counselor', 'updated_by', 'updated_at', 'lead_score'])
         return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'])
@@ -1419,6 +1432,7 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.callminutes.services import charge_for_call
 
         lead = lead_or_404(self.kwargs['lead_pk'])
+        check_counselor(lead, self.request.user)
         outcome_status = serializer.validated_data.get('status')
         instance = charge_for_call(
             user=self.request.user,
@@ -1676,6 +1690,20 @@ class LeadDocumentViewSet(ReadRights, viewsets.ModelViewSet):
 def lead_or_404(lead_pk):
     """The lead in the address, unless it was deleted; else 404."""
     return get_object_or_404(Lead.objects.filter(is_deleted=False), pk=lead_pk)
+
+
+COUNSELOR_NEEDED = 'counselor_needed'
+
+
+def check_counselor(lead, user):
+    """Only the lead's counselor logs its calls: anyone else assigns themselves first (POST assign-me)."""
+    if lead.assigned_counselor_id == user.pk:
+        return
+    if lead.assigned_counselor_id is None:
+        message = 'Assign yourself as the counselor to log a call.'
+    else:
+        message = f'{lead.assigned_counselor.name} is the counselor. Assign yourself to log a call.'
+    raise ValidationError({'detail': message, 'code': COUNSELOR_NEEDED})
 
 
 class VoiceNoteViewSet(ReadRights, 

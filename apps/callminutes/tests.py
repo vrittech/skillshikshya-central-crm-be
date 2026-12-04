@@ -23,8 +23,10 @@ class CallMinutesBase(APITestCase):
         )
         set_balance(self.counselor, 10 * 60)  # 10 minutes
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
+        # Only the lead's counselor logs its calls.
         self.lead = Lead.objects.create(
             full_name='Test Lead', phone='9800000009', branch=self.branch,
+            assigned_counselor=self.counselor,
         )
         now = timezone.now().isoformat()
         self.call_payload = {
@@ -123,9 +125,9 @@ class CallDeductionTests(CallMinutesBase):
 
     def test_cannot_delete_call(self):
         # Even staff/superusers must not be able to delete call records.
-        self.client.force_authenticate(self.admin)
         response = self._post_call()
         call_id = response.data['id']
+        self.client.force_authenticate(self.admin)
         delete = self.client.delete(f'/api/leads/{self.lead.id}/calls/{call_id}/')
         self.assertEqual(delete.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         self.assertTrue(LeadCall.objects.filter(pk=call_id).exists())
