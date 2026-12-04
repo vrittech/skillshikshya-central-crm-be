@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.account.models import User
 from apps.callminutes.utils import format_duration, parse_duration_to_seconds
 from apps.course.models import Course, CourseBatch
+from apps.lead.followup_complete import NEXT_CHOICES
 from apps.lead.origin import lead_origin
 from apps.lead.services import STATUS_CHOICES
 from apps.lead.models import (
@@ -597,6 +598,30 @@ class ReasonSerializer(serializers.Serializer):
     reason = serializers.CharField()
 
 
+class CompleteFollowUpSerializer(serializers.Serializer):
+    """Body of Complete on a follow-up: what happened, and what comes next (apps/lead/followup_complete.py)."""
+
+    next = serializers.ChoiceField(choices=NEXT_CHOICES, default='done')
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+    # The lead's new status, if it changes.
+    status = serializers.PrimaryKeyRelatedField(
+        queryset=LeadStatus.objects.filter(is_active=True), required=False, allow_null=True, default=None,
+    )
+    # next=follow_up
+    scheduled_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    reminder_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    purpose = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
+    # next=dead
+    dead_reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
+
+    def validate(self, attrs):
+        if attrs['next'] == 'follow_up' and not attrs.get('scheduled_at'):
+            raise ValidationError({'scheduled_at': 'Pick when the next follow-up is.'})
+        if attrs['next'] == 'dead' and not attrs.get('dead_reason', '').strip():
+            raise ValidationError({'dead_reason': 'Give a reason.'})
+        return attrs
+
+
 class MarkDeadSerializer(serializers.Serializer):
     """Body of Mark dead on a lead."""
 
@@ -1057,12 +1082,17 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
     )
     lead_source_name = serializers.CharField(source='lead.source.name', read_only=True, default=None)
     lead_origin = serializers.SerializerMethodField()
+    # For Complete: what the lead can still become, its status and course.
+    lead_is_converted = serializers.BooleanField(source='lead.is_converted', read_only=True)
+    lead_status = serializers.IntegerField(source='lead.status_id', read_only=True, default=None)
+    lead_course = serializers.IntegerField(source='lead.primary_course_id', read_only=True, default=None)
     due = serializers.SerializerMethodField()
 
     class Meta:
         model = FollowUp
         fields = [
             'id', 'lead', 'lead_name', 'lead_phone', 'lead_course_name', 'lead_source_name', 'lead_origin',
+            'lead_is_converted', 'lead_status', 'lead_course',
             'assigned_to', 'assigned_to_name',
             'scheduled_at', 'due', 'purpose', 'status',
             'enrollment', 'enrollment_course_name',
