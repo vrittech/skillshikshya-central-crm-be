@@ -108,10 +108,15 @@ class LeadWorkFlowTests(FlowTestCase):
         self.assertTrue(Notification.objects.filter(recipient=sita, link=f'/leads/{response.data["id"]}').exists())
 
         now = self._now()
-        call = self.client.post(f'{base}calls/', {
+        call_body = {
             'call_timestamp': now.isoformat(), 'caller': 'Mina', 'phone_number': '9801110001',
             'outcome': 'Interested',
-        }, format='json')
+        }
+        # Sita is the counselor: Mina assigns herself before logging the call.
+        refused = self.client.post(f'{base}calls/', call_body, format='json')
+        self.assertEqual((refused.status_code, refused.data['code']), (400, 'counselor_needed'))
+        self.assertEqual(self.client.post(f'{base}assign-me/').status_code, 200)
+        call = self.client.post(f'{base}calls/', call_body, format='json')
         self.assertEqual(call.status_code, 201, call.data)
         note = self.client.post(f'{base}activities/', {
             'activity_type': 'note', 'title': 'Asked about fees', 'activity_at': now.isoformat(),
@@ -136,7 +141,7 @@ class LeadWorkFlowTests(FlowTestCase):
         lead = self.client.get(base).data
         self.assertIsNone(lead['next_followup'])
         self.assertEqual(lead['call_count'], 1)
-        self.assertEqual((lead['assigned_counselor'], lead['status']), (sita.id, contacted.id))
+        self.assertEqual((lead['assigned_counselor'], lead['status']), (me.id, contacted.id))
         self.assertNotIn('branch', lead)
         self.assertIsNotNone(lead['last_contact_at'])
 
@@ -149,8 +154,8 @@ class LeadWorkFlowTests(FlowTestCase):
             'Outbound call', 'Asked about fees', 'Follow-up set', 'Follow-up done', 'Citizenship',
         ):
             self.assertIn(title, titles)
-        changed = next(i for i in items if i['title'] == 'Counselor changed')
-        self.assertEqual((changed['after'], changed['by']), ({'Counselor': 'Sita'}, 'Mina'))
+        changed = [(i['after'], i['by']) for i in items if i['title'] == 'Counselor changed']
+        self.assertEqual(changed, [({'Counselor': 'Mina'}, 'Mina'), ({'Counselor': 'Sita'}, 'Mina')])
 
 
 class RoleRouteWalkTests(FlowTestCase):

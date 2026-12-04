@@ -149,9 +149,8 @@ class RespondedTests(FlowTestCase):
 class CallFollowUpTests(FlowTestCase):
     def setUp(self):
         super().setUp()
-        self.counselor = self._user('Counselor', name='Sita')
         self.me = self._as(self._user('Counselor', name='Mina'))
-        self.lead = self._lead(self.ktm, assigned_counselor=self.counselor)
+        self.lead = self._lead(self.ktm, assigned_counselor=self.me)
         self.when = self._now() + timedelta(days=2)
 
     def _call(self, **extra):
@@ -169,7 +168,7 @@ class CallFollowUpTests(FlowTestCase):
         self.assertEqual(followup.scheduled_at, self.when)
         self.assertEqual(followup.reminder_at, self.when - timedelta(hours=1))
         self.assertEqual((followup.status, followup.purpose), ('pending', 'Send the fee plan'))
-        self.assertEqual((followup.assigned_to, followup.created_by), (self.counselor, self.me))
+        self.assertEqual((followup.assigned_to, followup.created_by), (self.me, self.me))
         self.assertEqual(Lead.objects.get(pk=self.lead.pk).next_followup_at, self.when)
 
     def test_it_shows_on_the_follow_ups_page(self):
@@ -182,9 +181,10 @@ class CallFollowUpTests(FlowTestCase):
         self._call()
         self.assertFalse(FollowUp.objects.exists())
 
-    def test_without_a_counselor_it_goes_to_the_caller(self):
+    def test_without_a_counselor_the_caller_assigns_themselves_and_gets_it(self):
         self.lead.assigned_counselor = None
         self.lead.save()
+        self.assertEqual(self.client.post(f'/api/leads/{self.lead.id}/assign-me/').status_code, 200)
         self._call(next_followup_at=self.when.isoformat())
         self.assertEqual(FollowUp.objects.get().assigned_to, self.me)
 
