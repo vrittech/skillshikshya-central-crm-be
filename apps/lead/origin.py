@@ -2,13 +2,13 @@
 
 First match wins:
 
-1. walk_in     - marked Visited office.
+1. walk_in     - marked Visited office. Only these: a lead typed in by staff
+                 is not a walk-in unless it is marked so.
 2. counseling  - its source is an online counseling one ("Online counseling").
 3. social      - its source is a social network or chat app (Facebook, Instagram,
                  Messenger, WhatsApp, TikTok...). Orbit chat names its sources so.
-4. walk_in     - typed in by staff (not imported): the people who come in.
-5. website     - its source is the website (the enroll form, the chat widget).
-6. other       - anything else: imports, referrals, no source.
+4. website     - its source is the website (the enroll form, the chat widget).
+5. other       - anything else: referrals, calls, imports, no source.
 
 The same rules run in SQL (origin_case, for filters and counts) and in Python
 (lead_origin, for a lead already loaded). The patterns use only alternation,
@@ -38,12 +38,10 @@ def origin_case(prefix=''):
     def q(**lookups):
         return Q(**{f'{prefix}{key}': value for key, value in lookups.items()})
 
-    manual = q(created_by__isnull=False) & ~q(custom_data__has_key='import_file')
     return Case(
         When(q(visited_office=True), then=Value(WALK_IN)),
         When(q(source__name__iregex=COUNSELING_RE), then=Value(COUNSELING)),
         When(q(source__name__iregex=SOCIAL_RE), then=Value(SOCIAL)),
-        When(manual, then=Value(WALK_IN)),
         When(q(source__name__iregex=WEBSITE_RE), then=Value(WEBSITE)),
         default=Value(OTHER),
         output_field=CharField(),
@@ -66,9 +64,6 @@ def lead_origin(lead):
         return COUNSELING
     if matches(SOCIAL_RE):
         return SOCIAL
-    custom = lead.custom_data if isinstance(lead.custom_data, dict) else {}
-    if lead.created_by_id and 'import_file' not in custom:
-        return WALK_IN
     if matches(WEBSITE_RE):
         return WEBSITE
     return OTHER
