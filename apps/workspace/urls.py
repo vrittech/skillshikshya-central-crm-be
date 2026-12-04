@@ -1,7 +1,11 @@
-from django.urls import path
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
 
-from apps.workspace.views import workspace_list
+from apps.workspace.views import WorkspaceViewSet
+
+router = SimpleRouter()
+router.register('workspaces', WorkspaceViewSet, basename='workspace')
 
 urlpatterns = [
-    path('workspaces/', workspace_list, name='workspace_list'),
+    path('', include(router.urls)),
 ]
