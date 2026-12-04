@@ -2,8 +2,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, Subquery, Sum
-from django.db.models.functions import Coalesce
+from django.db.models import Count, F, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce, Greatest
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -329,6 +329,36 @@ class LeadTagViewSet(ConfigViewSet):
     ordering = ['name']
 
 
+# Sort keys the lead list annotates (LeadViewSet.get_queryset): the last call,
+# and the last change other than a call. Leads with none go last.
+ACTIVITY_SORTS = {'last_call_at', 'last_other_at'}
+
+
+class LeadOrdering(OrderingFilter):
+    """The usual ?ordering=, with the activity sorts on the list only, nulls last."""
+
+    def get_ordering(self, request, queryset, view):
+        ordering = super().get_ordering(request, queryset, view)
+        if ordering and view.action != 'list':
+            ordering = [o for o in ordering if o.lstrip('-') not in ACTIVITY_SORTS] or self.get_default_ordering(view)
+        return ordering
+
+    def filter_queryset(self, request, queryset, view):
+        ordering = self.get_ordering(request, queryset, view)
+        if not ordering:
+            return queryset
+        terms = []
+        for term in ordering:
+            name = term.lstrip('-')
+            if name not in ACTIVITY_SORTS:
+                terms.append(term)
+            elif term.startswith('-'):
+                terms.append(F(name).desc(nulls_last=True))
+            else:
+                terms.append(F(name).asc(nulls_last=True))
+        return queryset.order_by(*terms, '-id')
+
+
 class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_lead'
     read_perms = {
@@ -341,12 +371,12 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     ).prefetch_related('tags')
     pagination_class = CustomPagination
     filterset_class = LeadFilter
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, SearchFilter, LeadOrdering]
     search_fields = ['full_name', 'username', 'phone', 'email', 'notes', 'reference_number']
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
         'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at',
-        'address', 'landmark',
+        'address', 'landmark', *ACTIVITY_SORTS,
     ]
     ordering = ['-created_at']
 
@@ -403,6 +433,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 calls_count=Coalesce(Subquery(
                     calls.order_by().values('lead').annotate(n=Count('id')).values('n')[:1]
                 ), 0),
+            ).annotate(
+                # The newest of the changes above other than a call (the
+                # Responded tab's "Other" sort). Greatest skips the blanks.
+                last_other_at=Greatest(
+                    F('other_activity_at'), F('last_change_at'), F('followup_added_at'),
+                    F('followup_done_at'), F('enquiry_added_at'), F('enquiry_stage_at'),
+                ),
             )
         return qs
 
