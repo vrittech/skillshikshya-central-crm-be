@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from rest_framework import mixins, viewsets, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter, OrderingFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
@@ -41,7 +41,7 @@ from apps.lead.serializers import (
     SendTeamsDetailsSerializer, AddTeamsAccountsSerializer,
     EnquiryStageChangeSerializer, EnquiryStageSerializer, EnquiryLostSerializer,
     PhoneMatchSerializer,
-    LeadCallSerializer, LeadActivitySerializer, FollowUpSerializer,
+    LeadCallSerializer, LeadActivitySerializer, FollowUpSerializer, CompleteFollowUpSerializer,
     LeadDocumentSerializer, NotificationSerializer, VoiceNoteSerializer, CallRecordingSerializer,
     LeadListSerializer, LeadMinSerializer,
     GlobalFollowUpSerializer, GlobalEnrollmentSerializer, GlobalPaymentSerializer,
@@ -1560,6 +1560,32 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         serializer.save(lead=lead, created_by=self.request.user)
         lead.mark_responded()
 
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def complete(self, request, lead_pk=None, pk=None):
+        """Complete the follow-up and say what comes next: another follow-up, Dead leads,
+        Convert to student or nothing. The lead's status can change too."""
+        from apps.lead.followup_complete import DEAD, FOLLOW_UP, complete
+
+        body = CompleteFollowUpSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        user = request.user
+        if data['next'] == FOLLOW_UP and not can(user, 'lead.add_followup'):
+            raise PermissionDenied("You can't add follow-ups.")
+        if data['next'] == DEAD and not can(user, 'lead.change_lead'):
+            raise PermissionDenied("You can't move leads to Dead leads.")
+        done = complete(self.get_object(), user=user, **data)
+        context = self.get_serializer_context()
+        return Response({
+            'followup': FollowUpSerializer(done.followup, context=context).data,
+            'next_followup': FollowUpSerializer(done.next_followup, context=context).data if done.next_followup else None,
+            'lead': {
+                'id': done.lead.id, 'status': done.lead.status_id,
+                'dead_at': done.lead.dead_at, 'is_converted': done.lead.is_converted,
+            },
+        })
+
     def perform_update(self, serializer):
         followup = serializer.instance
         data = serializer.validated_data
@@ -1577,6 +1603,8 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         serializer.save(updated_by=self.request.user, **extra)
 
     def get_permissions(self):
+        if self.action == 'complete':
+            return [IsAuthenticated(), needs('lead.change_followup')()]
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
         else:
