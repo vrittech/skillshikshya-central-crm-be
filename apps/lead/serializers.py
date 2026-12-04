@@ -1079,6 +1079,9 @@ class CallRecordingSerializer(serializers.Serializer):
 
 class GlobalFollowUpSerializer(serializers.ModelSerializer):
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
+    # The name as saved (blank when there is none) and the username, apart.
+    lead_full_name = serializers.CharField(source='lead.full_name', read_only=True, default='')
+    lead_username = serializers.CharField(source='lead.username', read_only=True, default=None)
     lead_phone = serializers.CharField(source='lead.phone', read_only=True)
     assigned_to_name = serializers.CharField(source='assigned_to.name', read_only=True)
     enrollment_course_name = serializers.CharField(
@@ -1098,7 +1101,8 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
     class Meta:
         model = FollowUp
         fields = [
-            'id', 'lead', 'lead_name', 'lead_phone', 'lead_course_name', 'lead_source_name', 'lead_origin',
+            'id', 'lead', 'lead_name', 'lead_full_name', 'lead_username', 'lead_phone',
+            'lead_course_name', 'lead_source_name', 'lead_origin',
             'lead_is_converted', 'lead_status', 'lead_course',
             'assigned_to', 'assigned_to_name',
             'scheduled_at', 'due', 'purpose', 'status',
