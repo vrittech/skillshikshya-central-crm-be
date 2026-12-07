@@ -5,6 +5,7 @@ import django_filters
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
+from apps.lead import business_day
 from apps.lead.origin import ORIGIN_CHOICES, origin_case
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -103,9 +104,10 @@ class LeadFilter(django_filters.FilterSet):
     created_at__lte = django_filters.DateTimeFilter(field_name='created_at', lookup_expr='lte')
     next_followup_at__gte = django_filters.DateTimeFilter(field_name='next_followup_at', lookup_expr='gte')
     next_followup_at__lte = django_filters.DateTimeFilter(field_name='next_followup_at', lookup_expr='lte')
-    created_date = django_filters.DateFilter(field_name='created_at', lookup_expr='date')
-    from_date = django_filters.DateFilter(field_name='created_at', lookup_expr='date__gte')
-    to_date = django_filters.DateFilter(field_name='created_at', lookup_expr='date__lte')
+    # Days are working days: a lead that came after 6 PM is the next day's (business_day.py).
+    created_date = django_filters.DateFilter(method='filter_created_date')
+    from_date = django_filters.DateFilter(method='filter_from_date')
+    to_date = django_filters.DateFilter(method='filter_to_date')
     # Leads with at least one enrollment in this status: ?enrollment_status=pending.
     enrollment_status = django_filters.ChoiceFilter(
         choices=Enrollment.Status.choices, method='filter_enrollment_status',
@@ -119,11 +121,23 @@ class LeadFilter(django_filters.FilterSet):
     responded = django_filters.BooleanFilter(method='filter_responded')
     dead = django_filters.BooleanFilter(method='filter_dead')
     parked = django_filters.ChoiceFilter(choices=Lead.Parked.choices, method='filter_parked')
+    # An action's tab on the Leads page (Settings › Actions).
+    action = django_filters.NumberFilter(method='filter_action')
     # Where the lead came from: walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = django_filters.ChoiceFilter(choices=ORIGIN_CHOICES, method='filter_origin')
 
     def filter_origin(self, queryset, name, value):
         return queryset.alias(origin_code=origin_case()).filter(origin_code=value)
+
+    def filter_created_date(self, queryset, name, value):
+        start, end = business_day.bounds(value)
+        return queryset.filter(created_at__gte=start, created_at__lt=end)
+
+    def filter_from_date(self, queryset, name, value):
+        return queryset.filter(created_at__gte=business_day.start_of(value))
+
+    def filter_to_date(self, queryset, name, value):
+        return queryset.filter(created_at__lt=business_day.end_of(value))
 
     def filter_responded(self, queryset, name, value):
         if value is None:
@@ -134,6 +148,9 @@ class LeadFilter(django_filters.FilterSet):
 
     def filter_parked(self, queryset, name, value):
         return queryset.filter(is_converted=False, dead_at__isnull=True, parked_as=value)
+
+    def filter_action(self, queryset, name, value):
+        return queryset.filter(action_id=value, dead_at__isnull=True)
 
     def filter_dead(self, queryset, name, value):
         if value is None:
@@ -272,6 +289,8 @@ class FollowUpFilter(django_filters.FilterSet):
     payment = django_filters.BooleanFilter(method='filter_payment')
     # open=true: still to do (pending or missed); false: completed or cancelled.
     open = django_filters.BooleanFilter(method='filter_open')
+    # missed=true: missed at least once and moved on (apps/lead/missed.py).
+    missed = django_filters.BooleanFilter(method='filter_missed')
     due = django_filters.ChoiceFilter(
         choices=[(b, b.title()) for b in DUE_CHOICES], method='filter_due',
     )
@@ -295,6 +314,11 @@ class FollowUpFilter(django_filters.FilterSet):
         if value is None:
             return queryset
         return queryset.filter(OPEN_FOLLOWUP) if value else queryset.exclude(OPEN_FOLLOWUP)
+
+    def filter_missed(self, queryset, name, value):
+        if value is None:
+            return queryset
+        return queryset.filter(missed_count__gt=0) if value else queryset.filter(missed_count=0)
 
     def filter_due(self, queryset, name, value):
         return queryset.filter(due_q(value, nepal_today_bounds()))

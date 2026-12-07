@@ -153,6 +153,14 @@ def lead_timeline(lead):
                 by=_name(c.changed_by),
             ))
             continue
+        if c.field == LeadChange.Field.ACTION:
+            items.append(_item(
+                'lead', f'change-{c.pk}', c.created_at,
+                f'Action: {c.to_value}' if c.to_value else 'Action removed',
+                detail=f'Was: {c.from_value}' if c.from_value else '',
+                by=_name(c.changed_by),
+            ))
+            continue
         label = c.get_field_display()
         items.append(_item(
             'lead', f'change-{c.pk}', c.created_at, f'{label} changed',

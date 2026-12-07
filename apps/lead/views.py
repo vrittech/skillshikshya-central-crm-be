@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Count, F, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, F, Max, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, Greatest
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -25,14 +25,14 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
-    PaymentAccount, EnquiryStageChange, EmailTemplate,
+    PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
     LearningModeSerializer, InstitutionSerializer,
     ProvinceSerializer, CitySerializer,
     LeadSourceSerializer, CampaignSerializer, LeadStatusSerializer,
-    LeadPrioritySerializer, LeadTagSerializer, LeadSerializer,
+    LeadPrioritySerializer, LeadTagSerializer, LeadSerializer, LeadActionSerializer,
     LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
     ChangeAccountSerializer, MovePaymentsSerializer, MarkDeadSerializer,
@@ -323,6 +323,50 @@ class LeadPriorityViewSet(ConfigViewSet):
     ordering = ['sort_order', 'name']
 
 
+class LeadActionViewSet(ConfigViewSet):
+    """Settings › Actions: what a call or follow-up ended with. All of them, in order (no pages).
+
+    Deleting one takes it off its leads; those it set aside go back to Responded.
+    POST reorder {"ids": [...]} saves the order.
+    """
+    queryset = LeadAction.objects.all()
+    serializer_class = LeadActionSerializer
+    pagination_class = None
+    filter_backends = []
+
+    def get_queryset(self):
+        return LeadAction.objects.annotate(
+            leads_count=Count('leads', filter=Q(leads__is_deleted=False)),
+        ).order_by('position', 'id')
+
+    def get_permissions(self):
+        if self.action == 'reorder':
+            return [IsAuthenticated(), needs('lead.change_leadaction')()]
+        return super().get_permissions()
+
+    def perform_create(self, serializer):
+        last = LeadAction.objects.aggregate(last=Max('position'))['last']
+        serializer.save(position=(last + 1) if last is not None else 0)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        from apps.lead import actions
+
+        actions.remove(instance)
+
+    @action(detail=False, methods=['post'])
+    def reorder(self, request):
+        ids = request.data.get('ids')
+        if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+            raise ValidationError({'ids': 'Send the action ids in their new order.'})
+        mine = dict(LeadAction.objects.filter(pk__in=ids).values_list('pk', 'position'))
+        with transaction.atomic():
+            for position, pk in enumerate(i for i in ids if i in mine):
+                if mine[pk] != position:
+                    LeadAction.objects.filter(pk=pk).update(position=position)
+        return Response(LeadActionSerializer(self.get_queryset(), many=True).data)
+
+
 class LeadTagViewSet(ConfigViewSet):
     queryset = LeadTag.objects.all()
     serializer_class = LeadTagSerializer
@@ -423,7 +467,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     queryset = Lead.objects.select_related(
         'source', 'campaign', 'priority', 'status',
         'assigned_counselor', 'primary_course', 'created_by', 'updated_by',
-        'province', 'city',
+        'province', 'city', 'action',
     ).prefetch_related('tags')
     pagination_class = CustomPagination
     filterset_class = LeadFilter
@@ -561,7 +605,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         if self.action in ['archive', 'restore', 'mark_dead', 'bring_back']:
             return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action == 'assign_me':
-            return [IsAuthenticated(), needs('lead.add_leadcall')()]
+            return [IsAuthenticated(), needs('lead.assign_self')()]
         if self.action in ['send_email', 'bulk_email']:
             return [IsAuthenticated(), needs('lead.send_email')()]
         if self.action in [
@@ -599,9 +643,12 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 is_converted=True, converted_at__gte=last_month, converted_at__lt=month,
             )),
         )
+        from apps.lead import business_day
+
+        # "Today" for new leads is the working day: one after 6 PM is the next day's.
         return Response({
             'pending_enrollment': pending.count(), **counts,
-            'by_origin': self._by_origin(leads, today, week_ago, month),
+            'by_origin': self._by_origin(leads, business_day.today_bounds()[0], week_ago, month),
         })
 
     @staticmethod
@@ -715,13 +762,17 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     @transaction.atomic
     def bring_back(self, request, pk=None):
         """Take a dead, not interested or next-batch lead back to Responded."""
-        from apps.lead import parked
+        from apps.lead import actions, parked
 
         lead = self.get_object()
         if lead.dead_at is None and lead.parked_as:
             lead = parked.unpark(lead, user=request.user)
         else:
             lead = dead.bring_back(lead, user=request.user)
+        # Off its action's tab too (Not interested, Interested in next batch);
+        # "Brought back" is its history row.
+        if lead.action_id and lead.action.kind in actions.SETS_ASIDE:
+            lead = actions.clear(lead, user=request.user, record=False)
         return Response(LeadSerializer(lead, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'], url_path='assign-me')
@@ -866,13 +917,15 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'])
     def summary(self, request):
         """How many follow-ups are overdue, due today and upcoming, with the list's filters."""
-        from apps.lead.filters import DUE_BUCKETS, due_q, nepal_today_bounds
+        from apps.lead.filters import DUE_BUCKETS, OPEN_FOLLOWUP, due_q, nepal_today_bounds
 
         bounds = nepal_today_bounds()
-        counts = self.filter_queryset(self.get_queryset()).aggregate(**{
-            bucket: Count('id', filter=due_q(bucket, bounds)) for bucket in (*DUE_BUCKETS, 'tomorrow')
-        })
-        # Tomorrow is part of upcoming.
+        counts = self.filter_queryset(self.get_queryset()).aggregate(
+            **{bucket: Count('id', filter=due_q(bucket, bounds)) for bucket in (*DUE_BUCKETS, 'tomorrow')},
+            # Still open and missed at least once.
+            missed=Count('id', filter=Q(missed_count__gt=0) & OPEN_FOLLOWUP),
+        )
+        # Tomorrow is part of upcoming; missed ones are in their new day too.
         total = sum(counts[bucket] for bucket in DUE_BUCKETS)
         return Response({**counts, 'total': total})
 
@@ -1532,6 +1585,14 @@ class EnrollmentReminderViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         )
 
 
+def check_action_right(action, user):
+    """Not interested / next-batch actions move the lead to another tab: that needs the right to change leads."""
+    from apps.lead.actions import SETS_ASIDE
+
+    if action is not None and action.kind in SETS_ASIDE and not can(user, 'lead.change_lead'):
+        raise PermissionDenied("You can't move leads to another tab.")
+
+
 class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_leadcall'
     serializer_class = LeadCallSerializer
@@ -1551,12 +1612,18 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
 
         lead = lead_or_404(self.kwargs['lead_pk'])
         check_counselor(lead, self.request.user)
+        check_action_right(serializer.validated_data.get('action'), self.request.user)
         outcome_status = serializer.validated_data.get('status')
-        instance = charge_for_call(
-            user=self.request.user,
-            duration_seconds=serializer.validated_data.get('duration_seconds'),
-            create_call=lambda: serializer.save(lead=lead, created_by=self.request.user),
-        )
+        create_call = lambda: serializer.save(lead=lead, created_by=self.request.user)  # noqa: E731
+        if serializer.validated_data.get('direction') == LeadCall.Direction.WHATSAPP:
+            # A WhatsApp call uses no call minutes.
+            instance = create_call()
+        else:
+            instance = charge_for_call(
+                user=self.request.user,
+                duration_seconds=serializer.validated_data.get('duration_seconds'),
+                create_call=create_call,
+            )
         lead = instance.lead
         fields = ['lead_score', 'last_contact_at']
         if lead.last_contact_at is None or instance.call_timestamp > lead.last_contact_at:
@@ -1567,6 +1634,10 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
             fields.append('status')
         lead.save(update_fields=fields)
         lead.mark_responded()
+        if instance.action_id:
+            from apps.lead import actions
+
+            actions.apply(lead, instance.action, user=self.request.user)
         if instance.next_followup_at:
             from apps.lead.call_followups import sync_call_followup
 
@@ -1576,7 +1647,9 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.lead.call_followups import sync_call_followup
 
         before = (serializer.instance.next_followup_at, serializer.instance.next_action)
+        action_before = serializer.instance.action_id
         outcome_status = serializer.validated_data.get('status')
+        check_action_right(serializer.validated_data.get('action'), self.request.user)
         call = serializer.save()
         if (call.next_followup_at, call.next_action) != before:
             sync_call_followup(call, self.request.user)
@@ -1587,6 +1660,11 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
             lead.status = outcome_status
             lead._changed_by = self.request.user
             lead.save(update_fields=['status', 'lead_score'])
+        # So is a new action.
+        if call.action_id and call.action_id != action_before and newest == call:
+            from apps.lead import actions
+
+            actions.apply(Lead.objects.get(pk=call.lead_id), call.action, user=self.request.user)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -1735,6 +1813,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         """Complete the follow-up and say what comes next: another follow-up, Dead leads,
         Convert to student or nothing. The lead's status can change too. Talk time
         logs a call of that length (the counselor's, like Log call)."""
+        from apps.lead.actions import SETS_ASIDE
         from apps.lead.followup_complete import DEAD, FOLLOW_UP, PARK, complete
 
         body = CompleteFollowUpSerializer(data=request.data)
@@ -1745,7 +1824,8 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             raise PermissionDenied("You can't add follow-ups.")
         if data['next'] == DEAD and not can(user, 'lead.change_lead'):
             raise PermissionDenied("You can't move leads to Dead leads.")
-        if data['next'] in PARK and not can(user, 'lead.change_lead'):
+        sets_aside = data['next'] in PARK or (data.get('action') and data['action'].kind in SETS_ASIDE)
+        if sets_aside and not can(user, 'lead.change_lead'):
             raise PermissionDenied("You can't move leads to another tab.")
         followup = self.get_object()
         if data['talk_seconds']:
@@ -1760,7 +1840,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             'lead': {
                 'id': done.lead.id, 'status': done.lead.status_id,
                 'dead_at': done.lead.dead_at, 'parked_as': done.lead.parked_as,
-                'is_converted': done.lead.is_converted,
+                'is_converted': done.lead.is_converted, 'action': done.lead.action_id,
             },
         })
 

@@ -1921,7 +1921,7 @@ class FollowUpAndPaymentListTests(SeatTestBase):
 
         summary = self.client.get('/api/followups/summary/', {'open': 'true'}).data
         self.assertEqual(
-            summary, {'overdue': 1, 'today': 1, 'tomorrow': 1, 'upcoming': 1, 'total': 3},
+            summary, {'overdue': 1, 'today': 1, 'tomorrow': 1, 'upcoming': 1, 'missed': 0, 'total': 3},
         )
         everything = self.client.get('/api/followups/summary/').data
         self.assertEqual(everything['overdue'], 2)

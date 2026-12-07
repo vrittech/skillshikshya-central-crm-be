@@ -16,7 +16,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate,
+    EmailTemplate, LeadAction,
 )
 
 
@@ -71,6 +71,33 @@ class LeadPrioritySerializer(serializers.ModelSerializer):
     class Meta:
         model = LeadPriority
         exclude = ['branch']
+
+
+class LeadActionSerializer(serializers.ModelSerializer):
+    """An action in Settings › Actions; `leads` is how many leads have it now."""
+    leads = serializers.IntegerField(source='leads_count', read_only=True, default=0)
+
+    class Meta:
+        model = LeadAction
+        fields = ['id', 'name', 'kind', 'show_on_leads', 'position', 'leads']
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Enter a name.')
+        taken = LeadAction.objects.filter(name__iexact=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError('There is already an action with this name.')
+        return value
+
+    def validate_kind(self, value):
+        if self.instance is not None and value != self.instance.kind:
+            raise serializers.ValidationError("An action's effect can't be changed. Add a new action.")
+        if value and LeadAction.objects.filter(kind=value).exclude(pk=getattr(self.instance, 'pk', None)).exists():
+            raise serializers.ValidationError('Another action already does this.')
+        return value
 
 
 class LeadTagSerializer(serializers.ModelSerializer):
@@ -616,10 +643,17 @@ class CompleteFollowUpSerializer(serializers.Serializer):
     dead_reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
     # How long they talked: logs a call of that length, like Log call.
     talk_seconds = serializers.IntegerField(min_value=0, max_value=4 * 60 * 60, required=False, default=0)
+    # The lead's action (apps/lead/actions.py), e.g. Seems interested.
+    action = serializers.PrimaryKeyRelatedField(
+        queryset=LeadAction.objects.all(), required=False, allow_null=True, default=None,
+    )
 
     def validate(self, attrs):
         if attrs['next'] == 'follow_up' and not attrs.get('scheduled_at'):
             raise ValidationError({'scheduled_at': 'Pick when the next follow-up is.'})
+        action = attrs.get('action')
+        if action and action.kind == LeadAction.Kind.NOT_INTERESTED and attrs['next'] == 'follow_up':
+            raise ValidationError({'action': f'A lead marked {action.name} gets no follow-up.'})
         if attrs['next'] == 'dead' and not attrs.get('dead_reason', '').strip():
             raise ValidationError({'dead_reason': 'Give a reason.'})
         return attrs
@@ -672,6 +706,8 @@ class LeadListSerializer(serializers.ModelSerializer):
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
     parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
+    action_name = serializers.CharField(source='action.name', read_only=True, default=None)
+    action_kind = serializers.CharField(source='action.kind', read_only=True, default=None)
     # walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = serializers.SerializerMethodField()
     # The newest call and how many there are (annotated on the lead list).
@@ -774,6 +810,8 @@ class LeadSerializer(serializers.ModelSerializer):
     updated_by_name = serializers.CharField(source='updated_by.name', read_only=True)
     dead_by_name = serializers.CharField(source='dead_by.name', read_only=True, default=None)
     parked_by_name = serializers.CharField(source='parked_by.name', read_only=True, default=None)
+    action_name = serializers.CharField(source='action.name', read_only=True, default=None)
+    action_kind = serializers.CharField(source='action.kind', read_only=True, default=None)
     origin = serializers.SerializerMethodField()
 
     call_count = serializers.SerializerMethodField()
@@ -882,6 +920,10 @@ class LeadCallSerializer(serializers.ModelSerializer):
     duration_input = serializers.CharField(write_only=True, required=False)
     duration_formatted = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
+    action = serializers.PrimaryKeyRelatedField(
+        queryset=LeadAction.objects.all(), required=False, allow_null=True,
+    )
+    action_name = serializers.CharField(source='action.name', read_only=True, default=None)
 
     def get_recording(self, obj):
         return call_recording(obj)
@@ -918,6 +960,10 @@ class LeadCallSerializer(serializers.ModelSerializer):
         attrs = super().validate(attrs)
         if attrs.get('status') is not None:
             attrs['outcome'] = attrs['status'].name
+        action = attrs.get('action')
+        when = attrs.get('next_followup_at', getattr(self.instance, 'next_followup_at', None))
+        if action is not None and action.kind == LeadAction.Kind.NOT_INTERESTED and when:
+            raise serializers.ValidationError({'action': f'A lead marked {action.name} gets no follow-up.'})
         return attrs
 
     def create(self, validated_data):
@@ -1004,7 +1050,7 @@ class FollowUpSerializer(serializers.ModelSerializer):
         # enrollment is set only by the payment reminder job.
         read_only_fields = [
             'lead', 'enrollment', 'created_by', 'updated_by', 'created_at', 'updated_at',
-            'reminder_sent',
+            'reminder_sent', 'missed_count', 'missed_since',
         ]
 
 
@@ -1112,6 +1158,8 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
             'assigned_to', 'assigned_to_name',
             'scheduled_at', 'due', 'purpose', 'status',
             'enrollment', 'enrollment_course_name',
+            # Missed and moved on (apps/lead/missed.py): how many times, and the day it was first due.
+            'missed_count', 'missed_since',
         ]
         read_only_fields = fields
 

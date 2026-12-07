@@ -160,6 +160,8 @@ class DefaultRolesMigrationTests(APITestCase):
             # Roles that change leads also got the email rights.
             if ('lead', 'change_lead') in expected:
                 expected |= {('lead', codename) for codename in lead_emails.RIGHTS}
+            # Every role can assign itself to a lead and see the actions (lead 0060).
+            expected |= {('lead', 'assign_self'), ('lead', 'view_leadaction')}
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )
@@ -246,7 +248,8 @@ class DigitalMarketingRoleTests(APITestCase):
     def test_the_role_only_reads(self):
         rights = set(Group.objects.get(name='Digital Marketing').permissions.values_list('codename', flat=True))
         self.assertTrue(rights)
-        self.assertEqual({r for r in rights if not r.startswith('view_')}, set())
+        # Assign yourself is everyone's (lead 0060).
+        self.assertEqual({r for r in rights if not r.startswith('view_')}, {'assign_self'})
         for perm in [
             'lead.view_lead', 'lead.view_followup', 'lead.view_leadcall', 'lead.view_enrollment',
             'student.view_student', 'course.view_coursebatch', 'lead.view_teamsaccount',
