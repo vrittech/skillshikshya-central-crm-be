@@ -476,7 +476,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
         'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at', 'parked_at',
-        'address', 'landmark', *ACTIVITY_SORTS,
+        'action_at', 'address', 'landmark', *ACTIVITY_SORTS,
     ]
     ordering = ['-created_at']
 
