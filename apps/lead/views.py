@@ -2073,6 +2073,8 @@ class TeamsLicenceViewSet(ReadRights,
     in a batch with no licence.
     """
     read_perm = 'lead.view_teamslicence'
+    # Only people who give licences see a saved password or the students who need one.
+    read_perms = {'password': 'lead.add_teamslicence', 'students': 'lead.add_teamslicence'}
 
     serializer_class = TeamsLicenceSerializer
     pagination_class = CustomPagination
@@ -2097,8 +2099,6 @@ class TeamsLicenceViewSet(ReadRights,
             'free': 'lead.change_teamslicence',
             'send_details': 'lead.add_teamslicence',
             'edit': 'lead.change_teamslicence',
-            'password': 'lead.add_teamslicence',
-            'students': 'lead.add_teamslicence',
         }
         if self.action in perms:
             return [IsAuthenticated(), needs(perms[self.action])()]

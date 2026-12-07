@@ -291,6 +291,7 @@ class DueRowSerializer(serializers.Serializer):
 
 class EnrollmentSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
+    course_is_coding = serializers.BooleanField(source='course.is_coding', read_only=True)
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     student_name = serializers.CharField(source='student.full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
@@ -358,6 +359,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             'assigned_at': licence.assigned_at, 'paused_at': licence.paused_at,
             'details_sent_at': licence.details_sent_at, 'details_sent_to': licence.details_sent_to,
             'state': state, 'state_label': STATE_LABELS[state], 'reason': reason,
+            'is_coding': licence.is_coding, 'has_password': bool(licence.password_encrypted),
         }
 
     def get_has_fee_invoice(self, obj):
