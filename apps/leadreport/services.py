@@ -66,7 +66,10 @@ def _resolve_date_range(request):
 
 
 def _leads():
-    return Lead.objects.filter(is_deleted=False)
+    # Leads still on Ledger (the old sheet) count once someone answers them.
+    from apps.lead.ledger import ON_LEDGER
+
+    return Lead.objects.filter(is_deleted=False).exclude(ON_LEDGER)
 
 
 def _apply_lead_filters(request, qs, date_field='created_at'):

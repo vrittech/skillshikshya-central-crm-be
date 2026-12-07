@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Count, F, Max, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, Greatest
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -25,7 +25,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
-    PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction,
+    PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -476,7 +476,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
         'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at', 'parked_at',
-        'action_at', 'address', 'landmark', *ACTIVITY_SORTS,
+        'action_at', 'ledger_at', 'address', 'landmark', *ACTIVITY_SORTS,
     ]
     ordering = ['-created_at']
 
@@ -624,8 +624,10 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         next pending one.
         """
         from apps.lead.filters import has_enrollment_in, nepal_today_bounds
+        from apps.lead.ledger import ON_LEDGER
 
-        leads = self.get_queryset()
+        # Leads still on Ledger (the old sheet) aren't counted until someone answers them.
+        leads = self.get_queryset().exclude(ON_LEDGER)
         pending = leads.filter(has_enrollment_in(Enrollment.Status.PENDING))
         today, tomorrow = nepal_today_bounds()
         month = today.replace(day=1)
@@ -673,6 +675,61 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         for row in rows:
             counts[row.pop('origin_code')] = row
         return counts
+
+    @action(detail=False, methods=['get'])
+    def ledger(self, request):
+        """Leads on Ledger (apps/lead/ledger.py), with the list's filters and search,
+        newest sheet date first, each with its newest sheet row."""
+        from apps.lead.ledger import ON_LEDGER
+        from apps.lead.serializers import LedgerLeadSerializer
+
+        leads = self.filter_queryset(self.get_queryset()).filter(ON_LEDGER)
+        if not request.query_params.get('ordering'):
+            leads = leads.order_by('-ledger_at', '-id')
+        leads = leads.prefetch_related(
+            Prefetch('sheet_rows', queryset=LeadSheetRow.objects.order_by('-submitted_at', '-id')),
+        )
+        page = self.paginate_queryset(leads)
+        return self.get_paginated_response(LedgerLeadSerializer(page, many=True).data)
+
+    @action(detail=False, methods=['get'], url_path='ledger-options')
+    def ledger_options(self, request):
+        """What the Ledger filters offer, with how many leads on Ledger have each."""
+        from apps.lead.ledger import ON_LEDGER
+
+        leads = self.get_queryset().filter(ON_LEDGER)
+        rows = LeadSheetRow.objects.filter(lead__in=leads.values('pk'))
+
+        def values(field):
+            # One choice per value whatever its case; named the way most rows write it.
+            groups = {}
+            for value, n in rows.exclude(**{field: ''}).values_list(field).annotate(n=Count('lead', distinct=True)):
+                group = groups.setdefault(value.strip().lower(), {'value': value.strip(), 'leads': 0, 'top': 0})
+                group['leads'] += n
+                if n > group['top']:
+                    group['value'], group['top'] = value.strip(), n
+            return sorted(
+                ({'value': g['value'], 'leads': g['leads']} for g in groups.values()),
+                key=lambda g: -g['leads'],
+            )
+
+        return Response({
+            'total': leads.count(),
+            'enrolled': rows.filter(enrollment_status__iexact='enrolled').values('lead').distinct().count(),
+            'highlight': values('highlight'),
+            'call_status': values('call_status'),
+            'course': values('course_name'),
+            'years': [d.year for d in leads.dates('ledger_at', 'year', order='DESC')],
+        })
+
+    @action(detail=True, methods=['get'], url_path='sheet-rows')
+    def sheet_rows(self, request, pk=None):
+        """The lead's rows from the old sheet, newest first, every column."""
+        from apps.lead.serializers import LeadSheetRowSerializer
+
+        lead = self.get_object()
+        rows = lead.sheet_rows.order_by('-submitted_at', '-id')
+        return Response(LeadSheetRowSerializer(rows, many=True).data)
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):

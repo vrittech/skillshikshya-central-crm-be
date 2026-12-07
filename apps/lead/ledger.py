@@ -1,0 +1,302 @@
+"""Ledger: the enquiries from the old Google Sheet, brought into the CRM.
+
+Each sheet row is kept as a LeadSheetRow with every column. Rows are grouped
+by phone number (else email) into people:
+
+- A person whose number is already on a lead: the rows are added to that
+  lead, which stays where it is.
+- Anyone else becomes a new lead on Ledger (Lead.ledger_at), not New. The
+  first sheet date is its created date; ledger_at is the last one.
+
+A lead leaves Ledger for Responded when someone answers it (a call, a
+follow-up, an enquiry added by staff: Lead.mark_responded), and for New when
+the person enquires again through the website or Orbit (back_to_new).
+Importing the same file again skips the rows already in (row_key).
+"""
+import csv
+import hashlib
+import io
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from apps.lead.models import Lead, LeadSheetRow
+from apps.lead.phones import MIN_DIGITS, phone_key
+
+NEPAL = ZoneInfo('Asia/Kathmandu')
+
+# On Ledger: from the sheet, and nobody has answered it, closed it or enrolled it yet.
+ON_LEDGER = Q(
+    ledger_at__isnull=False, responded_at__isnull=True,
+    dead_at__isnull=True, parked_as='', is_converted=False,
+)
+
+# Columns read into lead fields, found by how the sheet's header starts.
+FIELDS = {
+    'date': 'date',
+    'email': 'email address',
+    'course': 'interested course',
+    'name': 'name',
+    'phone': 'phone',
+    'address': 'address',
+    'mode': 'how do you wish to take this course',
+    'laptop': 'do you have a laptop',
+    'grade': 'in which grade do you study',
+    'found': 'how did you find about us',
+    'call_status': 'call status',
+    'highlight': 'highlight status',
+    'enrollment': 'enrollment status',
+}
+# The sheet's own email and chat automation: not about the person.
+LEFT_OUT = (
+    'sent automatic app script email', 'emailed time stamp',
+    'sent notification in chats', 'chat sent time stamp',
+)
+
+
+def on_ledger(lead):
+    return (
+        lead.ledger_at is not None and lead.responded_at is None and lead.dead_at is None
+        and not lead.parked_as and not lead.is_converted
+    )
+
+
+def back_to_new(lead):
+    """The person enquired again (website, Orbit): off Ledger, onto New, as of now."""
+    if not on_ledger(lead):
+        return
+    now = timezone.now()
+    Lead._base_manager.filter(pk=lead.pk).update(ledger_at=None, created_at=now)
+    lead.ledger_at, lead.created_at = None, now
+
+
+# --------------------------------------------------------------- reading
+
+
+def _header(text):
+    return re.sub(r'\s+', ' ', text or '').strip()
+
+
+def _label(header):
+    """The header without its long notes in brackets."""
+    return re.sub(r'\s*\((note|in case|if not)[^)]*\)', '', header, flags=re.I).strip()
+
+
+def _when(text):
+    """A sheet date, day first: 06/03/2023 18:05:48 (Nepal time)."""
+    m = re.match(r'^\s*(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?', text or '')
+    if not m:
+        return None
+    day, month, year, hour, minute, second = (int(v) if v else 0 for v in m.groups())
+    try:
+        return datetime(year, month, day, hour, minute, second, tzinfo=NEPAL)
+    except ValueError:
+        return None
+
+
+def _phones(text):
+    """The numbers in a phone cell ("98.../98..." holds two)."""
+    parts = [p.strip() for p in re.split(r'[/,;]|\bor\b', text or '') if p.strip()]
+    return [p for p in parts if len(phone_key(p)) >= MIN_DIGITS]
+
+
+def _email(text):
+    text = (text or '').strip()
+    try:
+        validate_email(text)
+    except ValidationError:
+        return None
+    return text[:254]
+
+
+@dataclass
+class SheetRow:
+    key: str
+    submitted_at: datetime | None
+    values: dict
+    columns: list
+
+    def get(self, name):
+        return self.values.get(name, '').strip()
+
+
+def read_rows(text, sheet):
+    """The rows of a sheet tab saved as CSV: (rows, missing headers)."""
+    reader = csv.reader(io.StringIO(text))
+    headers = [_header(h) for h in next(reader, [])]
+    lower = [h.lower() for h in headers]
+    where = {}
+    for name, start in FIELDS.items():
+        where[name] = next((i for i, h in enumerate(lower) if h.startswith(start)), None)
+    missing = [FIELDS[n] for n in ('name', 'phone', 'date') if where[n] is None]
+    rows = []
+    for cells in reader:
+        if not any(c.strip() for c in cells):
+            continue
+        cells = cells + [''] * (len(headers) - len(cells))
+        values = {n: cells[i] for n, i in where.items() if i is not None}
+        columns = [
+            [_label(h), cells[i].strip()] for i, h in enumerate(headers)
+            if h and cells[i].strip() and not lower[i].startswith(LEFT_OUT)
+        ]
+        raw = '|'.join([sheet, *(values.get(n, '').strip() for n in ('date', 'phone', 'email', 'course', 'name'))])
+        rows.append(SheetRow(
+            key=hashlib.sha1(raw.encode()).hexdigest(),
+            submitted_at=_when(values.get('date')),
+            values=values,
+            columns=columns,
+        ))
+    return rows, missing
+
+
+# --------------------------------------------------------------- importing
+
+
+@dataclass
+class Person:
+    rows: list = field(default_factory=list)
+
+    def latest(self, name):
+        """The value from the newest row that has one."""
+        for row in sorted(self.rows, key=_row_order, reverse=True):
+            if row.get(name):
+                return row.get(name)
+        return ''
+
+    def dates(self):
+        return [r.submitted_at for r in self.rows if r.submitted_at]
+
+
+def _row_order(row):
+    return row.submitted_at or datetime.min.replace(tzinfo=NEPAL)
+
+
+def _person_key(row):
+    phones = _phones(row.get('phone'))
+    if phones:
+        return 'phone:' + phone_key(phones[0])
+    email = _email(row.get('email'))
+    if email:
+        return 'email:' + email.lower()
+    return 'row:' + row.key
+
+
+def _existing_leads():
+    """Lead ids (not deleted) by phone key and by email, the newest winning."""
+    found = {}
+    rows = Lead.objects.filter(is_deleted=False).order_by('created_at').values_list(
+        'id', 'phone', 'secondary_phone', 'email',
+    )
+    for lead_id, phone, secondary, email in rows:
+        for number in (phone, secondary):
+            key = phone_key(number)
+            if len(key) >= MIN_DIGITS:
+                found['phone:' + key] = lead_id
+        if email:
+            found['email:' + email.lower()] = lead_id
+    return found
+
+
+_courses = {}
+
+
+def _course(name):
+    """The CRM course for a sheet course name; the import never adds courses."""
+    from apps.course.matching import match_existing_course
+
+    if name not in _courses:
+        _courses[name] = match_existing_course(name)
+    return _courses[name]
+
+
+def _yes_no(text):
+    text = (text or '').strip().lower()
+    return True if text == 'yes' else False if text == 'no' else None
+
+
+def _new_lead(person):
+    phones = _phones(person.latest('phone'))
+    custom = {}
+    if person.latest('mode'):
+        custom['preferred_learning_mode'] = person.latest('mode')
+    if _yes_no(person.latest('laptop')) is not None:
+        custom['has_laptop'] = _yes_no(person.latest('laptop'))
+    if person.latest('grade'):
+        custom['education_level'] = person.latest('grade')
+    lead = Lead.objects.create(
+        full_name=person.latest('name')[:255],
+        phone=phones[0][:20] if phones else None,
+        secondary_phone=phones[1][:20] if len(phones) > 1 else None,
+        email=_email(person.latest('email')),
+        address=person.latest('address') or None,
+        heard_from=person.latest('found')[:500] or None,
+        primary_course=_course(person.latest('course')),
+        custom_data=custom,
+    )
+    dates = person.dates()
+    first = min(dates) if dates else timezone.now()
+    last = max(dates) if dates else first
+    Lead._base_manager.filter(pk=lead.pk).update(created_at=first, ledger_at=last)
+    return lead
+
+
+def _sheet_row(lead, row, sheet):
+    return LeadSheetRow(
+        lead=lead,
+        sheet=sheet[:100],
+        row_key=row.key,
+        submitted_at=row.submitted_at,
+        course_name=row.get('course')[:255],
+        call_status=row.get('call_status')[:100],
+        highlight=row.get('highlight')[:100],
+        enrollment_status=row.get('enrollment')[:50],
+        columns=row.columns,
+    )
+
+
+def import_rows(rows, *, sheet, dry_run=False):
+    """Bring sheet rows in (in the current workspace). Returns what happened, as counts."""
+    _courses.clear()
+    done = set(LeadSheetRow._base_manager.filter(
+        row_key__in=[r.key for r in rows],
+    ).values_list('row_key', flat=True))
+    people = {}
+    seen = set()
+    skipped = 0
+    for row in rows:
+        if row.key in done or row.key in seen:
+            skipped += 1
+            continue
+        seen.add(row.key)
+        people.setdefault(_person_key(row), Person()).rows.append(row)
+
+    found = _existing_leads()
+    existing = Lead.objects.in_bulk([found[k] for k in people if k in found])
+    counts = {'rows': len(rows), 'already_in': skipped, 'new_leads': 0, 'added_to_existing': 0, 'rows_added': 0}
+    with transaction.atomic():
+        new_rows = []
+        for key, person in people.items():
+            counts['rows_added'] += len(person.rows)
+            lead = existing.get(found.get(key))
+            if lead is None:
+                counts['new_leads'] += 1
+                if dry_run:
+                    continue
+                lead = _new_lead(person)
+            else:
+                counts['added_to_existing'] += 1
+                newest = max(person.dates(), default=None)
+                if not dry_run and on_ledger(lead) and newest and newest > lead.ledger_at:
+                    Lead._base_manager.filter(pk=lead.pk).update(ledger_at=newest)
+            if not dry_run:
+                new_rows += [_sheet_row(lead, row, sheet) for row in person.rows]
+        if not dry_run:
+            LeadSheetRow.objects.bulk_create(new_rows, batch_size=500)
+    return counts

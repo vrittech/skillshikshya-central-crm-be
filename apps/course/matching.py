@@ -101,6 +101,40 @@ def _upsert_from_public(item, requested_name, full_amount):
     return course, created
 
 
+def _best_public(name):
+    """The public catalog course whose title matches the name best, if close enough."""
+    public = _fetch_public_courses()
+    if public is None:
+        return None
+    query_tokens = _normalize(name)
+    best = None
+    best_score = 0.0
+    for item in public:
+        title = (item.get('title') or '').strip()
+        if not title:
+            continue
+        if title.lower() == name.lower():
+            return item
+        score = _match_score(query_tokens, _normalize(title))
+        if score > best_score:
+            best_score = score
+            best = item
+    return best if best and best_score >= MATCH_THRESHOLD else None
+
+
+def match_existing_course(raw_name):
+    """The CRM course for a course name, by the same matching, but never a new one."""
+    name = (raw_name or '').strip()
+    if not name:
+        return None
+    existing = Course.objects.filter(name__iexact=name).first()
+    if existing:
+        return existing
+    best = _best_public(name)
+    title = (best.get('title') or '').strip() if best else ''
+    return Course.objects.filter(name__iexact=title).first() if title else None
+
+
 def match_or_create_course(raw_name, full_amount=None, create_unknown=True):
     """
     Resolve a plain-text inbound course name to a Course without duplicating.
@@ -122,28 +156,10 @@ def match_or_create_course(raw_name, full_amount=None, create_unknown=True):
     if existing:
         return existing, False
 
-    query_tokens = _normalize(name)
-
     # 2. Public catalog match (preferred)
-    public = _fetch_public_courses()
-    if public is not None:
-        best = None
-        best_score = 0.0
-        for item in public:
-            title = (item.get('title') or '').strip()
-            if not title:
-                continue
-            if title.lower() == name.lower():
-                best = item
-                best_score = 1.0
-                break
-            candidate_tokens = _normalize(title)
-            score = _match_score(query_tokens, candidate_tokens)
-            if score > best_score:
-                best_score = score
-                best = item
-        if best and best_score >= MATCH_THRESHOLD:
-            return _upsert_from_public(best, name, full_amount)
+    best = _best_public(name)
+    if best is not None:
+        return _upsert_from_public(best, name, full_amount)
 
     # 3. Not in API: get-or-create with amount 0.00 (no duplicates).
     if not create_unknown:

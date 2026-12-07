@@ -16,7 +16,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate, LeadAction,
+    EmailTemplate, LeadAction, LeadSheetRow,
 )
 
 
@@ -768,6 +768,38 @@ class LeadListSerializer(serializers.ModelSerializer):
         return getattr(obj, 'calls_count', 0)
 
 
+class LeadSheetRowSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LeadSheetRow
+        fields = [
+            'id', 'sheet', 'submitted_at', 'course_name', 'call_status', 'highlight',
+            'enrollment_status', 'columns', 'imported_at',
+        ]
+
+
+class LedgerLeadSerializer(serializers.ModelSerializer):
+    """A lead on Ledger, with its newest sheet row (sheet_rows prefetched newest first)."""
+    primary_course_name = serializers.CharField(source='primary_course.name', read_only=True, default=None)
+    assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True, default=None)
+    sheet = serializers.SerializerMethodField()
+    sheet_rows_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Lead
+        fields = [
+            'id', 'reference_number', 'full_name', 'phone', 'secondary_phone', 'email', 'address',
+            'primary_course', 'primary_course_name', 'assigned_counselor', 'assigned_counselor_name',
+            'heard_from', 'custom_data', 'created_at', 'ledger_at', 'sheet', 'sheet_rows_count',
+        ]
+
+    def get_sheet(self, obj):
+        rows = list(obj.sheet_rows.all())
+        return LeadSheetRowSerializer(rows[0]).data if rows else None
+
+    def get_sheet_rows_count(self, obj):
+        return len(obj.sheet_rows.all())
+
+
 class LeadImportSerializer(serializers.Serializer):
     """An import file, what to do with duplicates, and the defaults for blanks."""
 
@@ -813,6 +845,8 @@ class LeadSerializer(serializers.ModelSerializer):
     action_name = serializers.CharField(source='action.name', read_only=True, default=None)
     action_kind = serializers.CharField(source='action.kind', read_only=True, default=None)
     origin = serializers.SerializerMethodField()
+    on_ledger = serializers.SerializerMethodField()
+    sheet_rows_count = serializers.SerializerMethodField()
 
     call_count = serializers.SerializerMethodField()
     next_followup = serializers.SerializerMethodField()
@@ -829,6 +863,14 @@ class LeadSerializer(serializers.ModelSerializer):
 
     def get_origin(self, obj):
         return lead_origin(obj)
+
+    def get_on_ledger(self, obj):
+        from apps.lead.ledger import on_ledger
+
+        return on_ledger(obj)
+
+    def get_sheet_rows_count(self, obj):
+        return obj.sheet_rows.count()
 
     def validate_expected_revenue(self, value):
         if value is not None and value < 0:

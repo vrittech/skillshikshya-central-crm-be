@@ -101,7 +101,9 @@ class Scope:
         return q
 
     def leads(self):
-        return Lead.objects.filter(is_deleted=False)
+        from apps.lead.ledger import ON_LEDGER
+
+        return Lead.objects.filter(is_deleted=False).exclude(ON_LEDGER)
 
     def enrollments(self):
         return Enrollment.objects.all()
