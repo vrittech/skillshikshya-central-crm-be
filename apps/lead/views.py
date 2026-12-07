@@ -11,13 +11,14 @@ from django.utils import timezone
 from rest_framework import mixins, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.filters import SearchFilter, OrderingFilter
+from rest_framework.filters import OrderingFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
+from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -372,7 +373,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     pagination_class = CustomPagination
     filterset_class = LeadFilter
     filter_backends = [DjangoFilterBackend, SearchFilter, LeadOrdering]
-    search_fields = ['full_name', 'username', 'phone', 'email', 'notes', 'reference_number']
+    search_fields = ['full_name', 'username', 'phone', 'secondary_phone', 'email', 'notes', 'reference_number']
     ordering_fields = [
         'id', 'reference_number', 'full_name', 'lead_score', 'expected_revenue',
         'created_at', 'updated_at', 'last_contact_at', 'next_followup_at', 'responded_at', 'dead_at', 'parked_at',
@@ -1623,7 +1624,8 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
     @transaction.atomic
     def complete(self, request, lead_pk=None, pk=None):
         """Complete the follow-up and say what comes next: another follow-up, Dead leads,
-        Convert to student or nothing. The lead's status can change too."""
+        Convert to student or nothing. The lead's status can change too. Talk time
+        logs a call of that length (the counselor's, like Log call)."""
         from apps.lead.followup_complete import DEAD, FOLLOW_UP, PARK, complete
 
         body = CompleteFollowUpSerializer(data=request.data)
@@ -1636,7 +1638,12 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             raise PermissionDenied("You can't move leads to Dead leads.")
         if data['next'] in PARK and not can(user, 'lead.change_lead'):
             raise PermissionDenied("You can't move leads to another tab.")
-        done = complete(self.get_object(), user=user, **data)
+        followup = self.get_object()
+        if data['talk_seconds']:
+            if not can(user, 'lead.add_leadcall'):
+                raise PermissionDenied("You can't log calls.")
+            check_counselor(followup.lead, user)
+        done = complete(followup, user=user, **data)
         context = self.get_serializer_context()
         return Response({
             'followup': FollowUpSerializer(done.followup, context=context).data,
@@ -1711,10 +1718,12 @@ def check_counselor(lead, user):
     if lead.assigned_counselor_id == user.pk:
         return
     if lead.assigned_counselor_id is None:
-        message = 'Assign yourself as the counselor to log a call.'
-    else:
-        message = f'{lead.assigned_counselor.name} is the counselor. Assign yourself to log a call.'
-    raise ValidationError({'detail': message, 'code': COUNSELOR_NEEDED})
+        raise ValidationError({'detail': 'Assign yourself as the counselor to log a call.', 'code': COUNSELOR_NEEDED})
+    counselor = lead.assigned_counselor.name
+    raise ValidationError({
+        'detail': f'{counselor} is the counselor. Assign yourself to log a call.',
+        'code': COUNSELOR_NEEDED, 'counselor': counselor,
+    })
 
 
 class VoiceNoteViewSet(ReadRights, 

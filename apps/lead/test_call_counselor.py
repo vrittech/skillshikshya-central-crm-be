@@ -40,6 +40,7 @@ class CallNeedsCounselorTests(FlowTestCase):
         refused = self._call(lead)
         self.assertEqual(refused.status_code, 400)
         self.assertEqual(refused.data['detail'], 'Sita is the counselor. Assign yourself to log a call.')
+        self.assertEqual(refused.data['counselor'], 'Sita')
 
         self.assertEqual(self._assign_me(lead).status_code, 200)
         lead = Lead.objects.get(pk=lead.pk)

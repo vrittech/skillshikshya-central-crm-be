@@ -8,7 +8,9 @@ What comes next (`next`) is one of:
 - done:      nothing more.
 
 The lead's status can change at the same time, the way a call's outcome
-sets it. Every part shows in the lead's history. All of it is saved, or none.
+sets it. Talk time (`talk_seconds`) logs a call of that length, charged to the
+caller's call minutes like Log call. Every part shows in the lead's history.
+All of it is saved, or none.
 """
 from dataclasses import dataclass
 
@@ -16,7 +18,7 @@ from django.utils import timezone
 
 from apps.lead import dead, parked
 from apps.lead.followup_time import reminder_for
-from apps.lead.models import FollowUp, Lead
+from apps.lead.models import FollowUp, Lead, LeadCall
 from apps.lead.services import ActionRefused
 
 FOLLOW_UP, DEAD, STUDENT, DONE = 'follow_up', 'dead', 'student', 'done'
@@ -38,7 +40,7 @@ class Completed:
 
 
 def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=None,
-             reminder_at=None, purpose=None, dead_reason=''):
+             reminder_at=None, purpose=None, dead_reason='', talk_seconds=0):
     if followup.status not in OPEN:
         raise ActionRefused('This follow-up is already closed.')
     lead = Lead.objects.get(pk=followup.lead_id)
@@ -51,6 +53,9 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
         followup.notes = notes.strip()
     followup.updated_by = user
     followup.save()
+
+    if talk_seconds:
+        _log_call(lead, user=user, seconds=talk_seconds, notes=followup.notes)
 
     lead.refresh_from_db()
     if status is not None and status.pk != lead.status_id:
@@ -77,3 +82,18 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
 
     lead.refresh_from_db()
     return Completed(followup=followup, next_followup=created, lead=lead)
+
+
+def _log_call(lead, *, user, seconds, notes):
+    """The call this follow-up was: charged to the caller's call minutes, like Log call."""
+    from apps.callminutes.services import charge_for_call
+
+    now = timezone.now()
+    charge_for_call(user, seconds, lambda: LeadCall.objects.create(
+        lead=lead, call_timestamp=now, direction=LeadCall.Direction.OUTBOUND,
+        caller=user.name or user.email, phone_number=(lead.phone or '')[:20],
+        duration_seconds=seconds, notes=notes or None, created_by=user,
+    ))
+    if lead.last_contact_at is None or now > lead.last_contact_at:
+        Lead._base_manager.filter(pk=lead.pk).update(last_contact_at=now)
+    lead.mark_responded()
