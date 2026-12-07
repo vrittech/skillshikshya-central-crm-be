@@ -10,7 +10,7 @@ from apps.lead.origin import ORIGIN_CHOICES, origin_case
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment,
-    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, TeamsLicence,
+    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, TeamsLicence, LeadSheetRow,
 )
 
 
@@ -125,6 +125,32 @@ class LeadFilter(django_filters.FilterSet):
     action = django_filters.NumberFilter(method='filter_action')
     # Where the lead came from: walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = django_filters.ChoiceFilter(choices=ORIGIN_CHOICES, method='filter_origin')
+    # Ledger (apps/lead/ledger.py): from the old sheet and not answered yet.
+    # The sheet_ filters match any of the lead's sheet rows.
+    ledger = django_filters.BooleanFilter(method='filter_ledger')
+    sheet_enrolled = django_filters.BooleanFilter(method='filter_sheet_enrolled')
+    sheet_highlight = django_filters.CharFilter(method='filter_sheet_value')
+    sheet_call_status = django_filters.CharFilter(method='filter_sheet_value')
+    sheet_course = django_filters.CharFilter(method='filter_sheet_value')
+    ledger_year = django_filters.NumberFilter(field_name='ledger_at', lookup_expr='year')
+
+    def filter_ledger(self, queryset, name, value):
+        from apps.lead.ledger import ON_LEDGER
+
+        if value is None:
+            return queryset
+        return queryset.filter(ON_LEDGER) if value else queryset.exclude(ON_LEDGER)
+
+    def filter_sheet_enrolled(self, queryset, name, value):
+        if value is None:
+            return queryset
+        enrolled = Exists(LeadSheetRow.objects.filter(lead=OuterRef('pk'), enrollment_status__iexact='enrolled'))
+        return queryset.filter(enrolled if value else ~enrolled)
+
+    def filter_sheet_value(self, queryset, name, value):
+        field = {'sheet_highlight': 'highlight', 'sheet_call_status': 'call_status', 'sheet_course': 'course_name'}[name]
+        rows = LeadSheetRow.objects.filter(lead=OuterRef('pk'), **{f'{field}__iexact': value.strip()})
+        return queryset.filter(Exists(rows))
 
     def filter_origin(self, queryset, name, value):
         return queryset.alias(origin_code=origin_case()).filter(origin_code=value)
@@ -142,9 +168,11 @@ class LeadFilter(django_filters.FilterSet):
     def filter_responded(self, queryset, name, value):
         if value is None:
             return queryset
-        return queryset.filter(
+        queryset = queryset.filter(
             is_converted=False, dead_at__isnull=True, parked_as='', responded_at__isnull=not value,
         )
+        # Not answered and from the old sheet: on Ledger, not New.
+        return queryset if value else queryset.filter(ledger_at__isnull=True)
 
     def filter_parked(self, queryset, name, value):
         return queryset.filter(is_converted=False, dead_at__isnull=True, parked_as=value)

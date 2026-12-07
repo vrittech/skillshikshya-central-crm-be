@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from apps.global_config.throttles import LeadIntakeThrottle
 
 from apps.lead.enquiries import add_enquiry, open_enquiry_for
+from apps.lead.ledger import back_to_new
 from apps.lead.models import LeadCourseInterest, LeadSource, Lead
 from apps.lead.phones import phone_matches
 from apps.course.matching import match_or_create_course
@@ -139,6 +140,8 @@ def _take_lead(data):
     existing = phone_matches(phone).first()
     if existing is not None:
         # The same person asking again: add the new courses to their lead.
+        # Someone from the old sheet (Ledger) asking again is new again.
+        back_to_new(existing)
         if visited_office and not existing.visited_office:
             existing.visited_office = True
             existing.save(update_fields=['visited_office', 'updated_at'])

@@ -300,6 +300,10 @@ class Lead(models.Model):
     # When someone first answered the lead: logged a call, set a follow-up or
     # added an enquiry. Leads without it make the New tab of the lead list.
     responded_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # Came in from the old Google Sheet (apps/lead/ledger.py): when the person
+    # last enquired there. Until someone answers it, the lead is on Ledger, not
+    # New. A new enquiry from the website or Orbit clears it: back to New.
+    ledger_at = models.DateTimeField(null=True, blank=True, db_index=True, editable=False)
     # Marked dead: off New and Responded, onto the Dead tab, until brought back.
     dead_at = models.DateTimeField(null=True, blank=True, db_index=True, editable=False)
     dead_reason = models.CharField(max_length=255, blank=True, default='', editable=False)
@@ -1379,6 +1383,37 @@ class LeadCall(models.Model):
 
     def __str__(self):
         return f'{self.get_direction_display()} - {self.caller} ({self.call_timestamp})'
+
+
+class LeadSheetRow(models.Model):
+    """One row of the old Google Sheet of enquiries, kept with every column (Ledger).
+
+    A person who filled the form more than once has a row for each time.
+    The columns are kept in the sheet's order, blanks left out; the ones the
+    Ledger filters on are copied into their own fields.
+    """
+    objects = ByLead()
+
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='sheet_rows')
+    # The sheet tab the row came from, e.g. AllCourses.
+    sheet = models.CharField(max_length=100)
+    # The same row imported again is skipped (apps/lead/ledger.py: row_key).
+    row_key = models.CharField(max_length=64, unique=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    course_name = models.CharField(max_length=255, blank=True, default='')
+    call_status = models.CharField(max_length=100, blank=True, default='')
+    highlight = models.CharField(max_length=100, blank=True, default='')
+    enrollment_status = models.CharField(max_length=50, blank=True, default='')
+    # [[column, value], ...] as in the sheet.
+    columns = models.JSONField(default=list)
+    imported_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'lead_sheet_rows'
+        ordering = ['-submitted_at', '-id']
+
+    def __str__(self):
+        return f'{self.sheet} row for lead {self.lead_id}'
 
 
 class LeadActivity(models.Model):

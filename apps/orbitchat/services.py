@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from apps.course.matching import match_or_create_course
 from apps.lead.enquiries import add_enquiry, open_enquiry_for
+from apps.lead.ledger import back_to_new
 from apps.lead.models import Lead, LeadCourseInterest, LeadSource
 from apps.lead.phones import phone_matches
 from apps.orbitchat.client import OrbitChatError, contacts_since, orbitchat_config
@@ -85,6 +86,7 @@ def handle_contact(raw):
             source = source_for(contact.channel)
             existing = phone_matches(contact.phone).first()
             if existing is not None:
+                back_to_new(existing)  # someone from the old sheet (Ledger) asking again
                 _add_course(existing, contact.course, source, primary=False)
                 OrbitChatContact.objects.create(orbit_id=contact.orbit_id, lead=existing)
                 return MATCHED
