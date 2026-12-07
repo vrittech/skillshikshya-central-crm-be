@@ -18,6 +18,10 @@ enrollment, so staff know what to do in Microsoft 365:
 While a student is paused their licence is marked paused (paused_at), and
 resuming clears it. Each give, take back, pause and resume writes an
 EnrollmentHistory row.
+
+A licence keeps the Teams password (encrypted) and whether the course is a
+coding course. Giving one emails the student their sign-in; coding licences
+also get the VS Code install guide. Resending uses the saved password.
 """
 from django.db import transaction
 from django.db.models import Prefetch
@@ -159,9 +163,45 @@ def _lock_account(account):
     return TeamsAccount.objects.select_for_update().get(pk=account.pk)
 
 
+def account_for(email, *, user):
+    """The Teams account with this email, added to the accounts if new."""
+    email = (email or '').strip().lower()
+    account, _ = TeamsAccount.objects.get_or_create(email=email, defaults={'created_by': user})
+    return account
+
+
+def students_without_licence(search='', limit=20):
+    """Students sitting in a batch with no Teams licence yet, for the Add form."""
+    from django.db.models import Exists, OuterRef, Q
+
+    has_licence = TeamsLicence.objects.filter(enrollment=OuterRef('pk'), released_at__isnull=True)
+    rows = Enrollment.objects.filter(
+        ~Exists(has_licence), status__in=Enrollment.SEAT_STATUSES, current_batch__isnull=False,
+    ).select_related('lead', 'student', 'course', 'current_batch')
+    search = (search or '').strip()
+    if search:
+        rows = rows.filter(
+            Q(student__full_name__icontains=search) | Q(lead__full_name__icontains=search)
+            | Q(student__email__icontains=search) | Q(lead__email__icontains=search)
+            | Q(student__student_id__icontains=search) | Q(lead__phone__icontains=search)
+            | Q(student__phone__icontains=search)
+        )
+    return [
+        {
+            'enrollment': e.id,
+            'name': _name(e),
+            'email': (e.student.email if e.student_id else None) or e.lead.email or '',
+            'course_name': e.course.name,
+            'batch_name': e.current_batch.name if e.current_batch_id else None,
+            'is_coding': e.course.is_coding,
+        }
+        for e in rows.order_by('-id')[:limit]
+    ]
+
+
 @transaction.atomic
-def give_licence(enrollment, *, teams_account, user):
-    """Give a ready account to a student sitting in a batch."""
+def give_licence(enrollment, *, teams_account, user, password='', is_coding=None):
+    """Give an account to a student sitting in a batch, keeping the password."""
     account = _lock_account(teams_account)
     enrollment = _lock(enrollment)
     if enrollment.status not in Enrollment.SEAT_STATUSES or not enrollment.current_batch_id:
@@ -175,9 +215,12 @@ def give_licence(enrollment, *, teams_account, user):
     ).first()
     if holder is not None:
         raise ActionRefused(f'{account.email} is in use by {_name(holder.enrollment)}. Take it back first.')
-    licence = TeamsLicence.objects.create(
+    licence = TeamsLicence(
         enrollment=enrollment, teams_account=account, account=account.email, assigned_by=user,
+        is_coding=enrollment.course.is_coding if is_coding is None else is_coding,
     )
+    licence.password = password
+    licence.save()
     EnrollmentHistory.record(
         enrollment=enrollment,
         action=EnrollmentHistory.Action.GIVE_LICENCE,
@@ -189,13 +232,19 @@ def give_licence(enrollment, *, teams_account, user):
     return licence
 
 
-def send_details(licence, *, password, user):
-    """Email the student their Teams sign-in. The password is sent, never kept."""
+def send_details(licence, *, password='', user):
+    """Email the student their Teams sign-in, with the saved password unless a new one is given."""
     from apps.global_config.models import EmailLog
     from apps.lead.emails import teams_details
 
     if not licence.is_open:
         raise ActionRefused('This licence was taken back.')
+    if password and password != licence.password:
+        licence.password = password
+        licence.save(update_fields=['password_encrypted'])
+    password = password or licence.password
+    if not password:
+        raise ActionRefused('Enter the Teams password.')
     log = teams_details(licence, password, user=user)
     if log.status == EmailLog.Status.SENT:
         licence.details_sent_at = log.sent_at
@@ -217,6 +266,32 @@ def _free(licence, *, reason, user):
         before={'teams_account': licence.account},
         after={'teams_account': None},
     )
+    return licence
+
+
+@transaction.atomic
+def change_sign_in(licence, *, account_email, password, is_coding, user):
+    """Edit a licence. A new Teams email takes this one back and gives the new
+    account (a new licence row, so the history stays); a blank password keeps it."""
+    licence = TeamsLicence.objects.select_for_update().get(pk=licence.pk)
+    if not licence.is_open:
+        raise ActionRefused('This licence was taken back.')
+    email = (account_email or '').strip().lower()
+    if email and email != licence.account:
+        account = account_for(email, user=user)
+        keep = password or licence.password
+        coding = licence.is_coding if is_coding is None else is_coding
+        _free(licence, reason=f'Teams email changed to {email}.', user=user)
+        return give_licence(licence.enrollment, teams_account=account, user=user, password=keep, is_coding=coding)
+    changed = []
+    if password and password != licence.password:
+        licence.password = password
+        changed.append('password_encrypted')
+    if is_coding is not None and is_coding != licence.is_coding:
+        licence.is_coding = is_coding
+        changed.append('is_coding')
+    if changed:
+        licence.save(update_fields=changed)
     return licence
 
 

@@ -2646,14 +2646,14 @@ class TeamsLicenceTests(APITestCase):
         services.resume_enrollment(student, self.batch, reason='Back', user=self.admin)
         self.assertFalse(TeamsLicence.objects.filter(released_at__isnull=True).exists())
 
-    def test_sign_in_details_are_emailed_and_the_password_is_not_kept(self):
+    def test_sign_in_details_are_emailed_and_the_password_is_kept_encrypted(self):
         from django.core import mail
         from apps.global_config.models import EmailLog
 
         student = self._student(email='learner@example.com')
         account = self._account('learner1@skillshikshya.com')
         self.assertEqual(
-            self._give(student, account, send_details=True).data['password'], ['Enter the password to send.'],
+            self._give(student, account, send_details=True).data['password'], ['Enter the Teams password.'],
         )
         response = self._give(student, account, password='Temp#4821', send_details=True)
         self.assertEqual(response.status_code, 201, response.data)
@@ -2672,6 +2672,11 @@ class TeamsLicenceTests(APITestCase):
         self.assertEqual(log.status, EmailLog.Status.SENT)
         self.assertNotIn('Temp#4821', log.body_html + log.body_text)
         self.assertIn('learner1@skillshikshya.com', log.body_text)
+
+        licence = TeamsLicence.objects.get(pk=response.data['id'])
+        self.assertNotIn('Temp#4821', licence.password_encrypted)
+        self.assertEqual(licence.password, 'Temp#4821')
+        self.assertTrue(response.data['has_password'])
 
         # Sent again later, e.g. after a password reset in Microsoft 365.
         response = self.client.post(
@@ -2704,6 +2709,116 @@ class TeamsLicenceTests(APITestCase):
         coder = self._student(email='coder@example.com')
         self._give(coder, self._account('learner3@skillshikshya.com'), password='Temp#2', send_details=True)
         self.assertIn('Install VS Code', mail.outbox[-1].body)
+
+    def test_add_by_typing_the_teams_email_and_resend_with_the_saved_password(self):
+        from django.core import mail
+
+        student = self._student(email='learner@example.com')
+        response = self.client.post(self.URL, {
+            'enrollment': student.id, 'account_email': 'Student1787@SkillShikshya.com',
+            'password': 'Temp#77', 'send_details': True,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['account'], 'student1787@skillshikshya.com')
+        self.assertEqual(response.data['student_email'], 'learner@example.com')
+        self.assertTrue(TeamsAccount.objects.filter(email='student1787@skillshikshya.com').exists())
+        self.assertEqual(len(mail.outbox), 1)
+
+        licence_id = response.data['id']
+        self.assertEqual(self.client.get(f'{self.URL}{licence_id}/password/').data, {'password': 'Temp#77'})
+        # Resend: no password typed, the saved one goes out.
+        response = self.client.post(f'{self.URL}{licence_id}/send-details/', {}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['email']['status'], 'sent')
+        self.assertIn('Temp#77', mail.outbox[-1].body)
+
+        # Nothing saved and nothing typed: refused.
+        other = self._student(email='other@example.com')
+        given = self._give(other, self._account('student1788@skillshikshya.com'))
+        refused = self.client.post(f'{self.URL}{given.data["id"]}/send-details/', {}, format='json')
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.data['detail'], 'Enter the Teams password.')
+        self.assertFalse(given.data['has_password'])
+
+        # Someone who can only see licences cannot see a password.
+        viewer = User.objects.create_user(email='teams-viewer@test.com', name='Viewer', password='pass')
+        give_view_rights(viewer)
+        self.client.force_authenticate(viewer)
+        self.assertEqual(self.client.get(f'{self.URL}{licence_id}/password/').status_code, 403)
+
+    def test_coding_switch_decides_the_vs_code_guide(self):
+        from django.core import mail
+
+        # Left out: as the course is ticked (not coding here).
+        plain = self._give(self._student(email='a@example.com'), self._account('s1@x.com'), password='p', send_details=True)
+        self.assertFalse(plain.data['is_coding'])
+        self.assertNotIn('VS Code', mail.outbox[-1].body)
+        self.assertIn('Microsoft Teams Setup', mail.outbox[-1].body)
+
+        coder = self._give(
+            self._student(email='b@example.com'), self._account('s2@x.com'),
+            password='p', send_details=True, is_coding=True,
+        )
+        self.assertTrue(coder.data['is_coding'])
+        self.assertIn('Install VS Code', mail.outbox[-1].body)
+
+        # Turned off on a coding course: Teams only.
+        self.course.is_coding = True
+        self.course.save()
+        teams_only = self._give(
+            self._student(email='c@example.com'), self._account('s3@x.com'),
+            password='p', send_details=True, is_coding=False,
+        )
+        self.assertFalse(teams_only.data['is_coding'])
+        self.assertNotIn('VS Code', mail.outbox[-1].body)
+
+    def test_edit_password_coding_and_teams_email(self):
+        student = self._student(email='learner@example.com')
+        given = self._give(student, self._account('old@x.com'), password='First#1')
+        licence_id = given.data['id']
+
+        edited = self.client.post(
+            f'{self.URL}{licence_id}/edit/', {'password': 'Second#2', 'is_coding': True}, format='json',
+        )
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertEqual(edited.data['id'], licence_id)
+        self.assertTrue(edited.data['is_coding'])
+        self.assertEqual(TeamsLicence.objects.get(pk=licence_id).password, 'Second#2')
+
+        # A blank password keeps the saved one.
+        self.client.post(f'{self.URL}{licence_id}/edit/', {'password': '', 'is_coding': True}, format='json')
+        self.assertEqual(TeamsLicence.objects.get(pk=licence_id).password, 'Second#2')
+
+        # A new Teams email: the old licence is taken back, a new one carries the password and switch.
+        moved = self.client.post(f'{self.URL}{licence_id}/edit/', {'account_email': 'New@X.com'}, format='json')
+        self.assertEqual(moved.status_code, 200, moved.data)
+        self.assertNotEqual(moved.data['id'], licence_id)
+        self.assertEqual(moved.data['account'], 'new@x.com')
+        self.assertTrue(moved.data['is_coding'])
+        new = TeamsLicence.objects.get(pk=moved.data['id'])
+        self.assertEqual(new.password, 'Second#2')
+        old = TeamsLicence.objects.get(pk=licence_id)
+        self.assertEqual(old.release_reason, 'Teams email changed to new@x.com.')
+        self.assertEqual(self._rows()['old@x.com']['state'], 'ready')
+
+        # The new email in use by someone else: refused, nothing changes.
+        other = self._student(email='other@example.com')
+        self._give(other, self._account('busy@x.com'))
+        refused = self.client.post(f'{self.URL}{new.id}/edit/', {'account_email': 'busy@x.com'}, format='json')
+        self.assertEqual(refused.status_code, 400)
+        self.assertIsNone(TeamsLicence.objects.get(pk=new.id).released_at)
+
+    def test_students_without_a_licence_for_the_add_form(self):
+        seated = self._student(email='seated@example.com')
+        self._student(seated=False)
+        has_one = self._student()
+        self._give(has_one, self._account('taken@x.com'))
+        rows = self.client.get(f'{self.URL}students/').data
+        self.assertEqual([r['enrollment'] for r in rows], [seated.id])
+        self.assertEqual(rows[0]['email'], 'seated@example.com')
+        self.assertEqual(rows[0]['batch_name'], 'Python Nov')
+        self.assertEqual(self.client.get(f'{self.URL}students/', {'search': 'nobody'}).data, [])
+        self.assertEqual(len(self.client.get(f'{self.URL}students/', {'search': 'seated@'}).data), 1)
 
     def test_no_email_address_means_nothing_is_sent(self):
         from django.core import mail

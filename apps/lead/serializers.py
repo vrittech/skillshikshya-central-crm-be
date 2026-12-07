@@ -291,6 +291,7 @@ class DueRowSerializer(serializers.Serializer):
 
 class EnrollmentSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
+    course_is_coding = serializers.BooleanField(source='course.is_coding', read_only=True)
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     student_name = serializers.CharField(source='student.full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
@@ -358,6 +359,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             'assigned_at': licence.assigned_at, 'paused_at': licence.paused_at,
             'details_sent_at': licence.details_sent_at, 'details_sent_to': licence.details_sent_to,
             'state': state, 'state_label': STATE_LABELS[state], 'reason': reason,
+            'is_coding': licence.is_coding, 'has_password': bool(licence.password_encrypted),
         }
 
     def get_has_fee_invoice(self, obj):
@@ -1305,20 +1307,29 @@ class TeamsLicenceSerializer(serializers.ModelSerializer):
     assigned_by_name = serializers.CharField(source='assigned_by.name', read_only=True)
     released_by_name = serializers.CharField(source='released_by.name', read_only=True, default=None)
     state = serializers.SerializerMethodField()
+    student_email = serializers.SerializerMethodField()
+    has_password = serializers.SerializerMethodField()
 
     class Meta:
         model = TeamsLicence
         fields = [
-            'id', 'enrollment', 'lead', 'name', 'student_id', 'course_name', 'batch_name',
+            'id', 'enrollment', 'lead', 'name', 'student_id', 'student_email', 'course_name', 'batch_name',
             'teams_account', 'account', 'assigned_by', 'assigned_by_name', 'assigned_at',
             'released_at', 'released_by', 'released_by_name', 'release_reason', 'paused_at',
-            'details_sent_at', 'details_sent_to', 'state',
+            'details_sent_at', 'details_sent_to', 'state', 'is_coding', 'has_password',
         ]
         read_only_fields = fields
 
     def get_name(self, obj):
         e = obj.enrollment
         return e.student.full_name if e.student_id else e.lead.display_name
+
+    def get_student_email(self, obj):
+        e = obj.enrollment
+        return (e.student.email if e.student_id else None) or e.lead.email or ''
+
+    def get_has_password(self, obj):
+        return bool(obj.password_encrypted)
 
     def get_state(self, obj):
         from apps.lead.teams import STATE_LABELS, licence_state
@@ -1331,24 +1342,33 @@ class TeamsLicenceSerializer(serializers.ModelSerializer):
 
 class GiveLicenceSerializer(serializers.Serializer):
     enrollment = serializers.PrimaryKeyRelatedField(queryset=Enrollment.objects.all())
-    teams_account = serializers.PrimaryKeyRelatedField(queryset=TeamsAccount.objects.all())
-    # Sent to the student with the account when send_details is on. Never kept.
+    # A ready account, or a Teams email typed in (added to the accounts if new).
+    teams_account = serializers.PrimaryKeyRelatedField(queryset=TeamsAccount.objects.all(), required=False)
+    account_email = serializers.EmailField(required=False)
+    # Kept encrypted on the licence; sent to the student when send_details is on.
     password = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False, max_length=256)
+    # Left out: as the course is ticked.
+    is_coding = serializers.BooleanField(required=False, allow_null=True, default=None)
     send_details = serializers.BooleanField(default=False)
 
     def validate(self, attrs):
+        if not attrs.get('teams_account') and not attrs.get('account_email'):
+            raise serializers.ValidationError({'account_email': 'Enter the Teams email.'})
         if attrs['send_details'] and not attrs.get('password', '').strip():
-            raise serializers.ValidationError({'password': 'Enter the password to send.'})
+            raise serializers.ValidationError({'password': 'Enter the Teams password.'})
         return attrs
 
 
 class SendTeamsDetailsSerializer(serializers.Serializer):
-    password = serializers.CharField(trim_whitespace=False, max_length=256)
+    # Left out: the saved password.
+    password = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False, max_length=256)
 
-    def validate_password(self, value):
-        if not value.strip():
-            raise serializers.ValidationError('Enter the password to send.')
-        return value
+
+class EditLicenceSerializer(serializers.Serializer):
+    account_email = serializers.EmailField(required=False)
+    # Blank keeps the saved password.
+    password = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False, max_length=256)
+    is_coding = serializers.BooleanField(required=False, allow_null=True, default=None)
 
 
 class AddTeamsAccountsSerializer(serializers.Serializer):

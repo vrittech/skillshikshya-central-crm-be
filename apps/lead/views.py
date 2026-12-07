@@ -39,7 +39,7 @@ from apps.lead.serializers import (
     SeatActionSerializer,
     StatusChangeSerializer,
     DueDatesSerializer, ReminderLogSerializer, GiveLicenceSerializer, TeamsLicenceSerializer,
-    SendTeamsDetailsSerializer, AddTeamsAccountsSerializer,
+    SendTeamsDetailsSerializer, AddTeamsAccountsSerializer, EditLicenceSerializer,
     EnquiryStageChangeSerializer, EnquiryStageSerializer, EnquiryLostSerializer,
     PhoneMatchSerializer,
     LeadCallSerializer, LeadActivitySerializer, FollowUpSerializer, CompleteFollowUpSerializer,
@@ -2065,16 +2065,25 @@ class TeamsLicenceViewSet(ReadRights,
 ):
     """Teams licences given to students.
 
-    POST gives a ready account (and can email the sign-in), POST {id}/free/
-    takes it back with a reason, POST {id}/send-details/ emails the sign-in.
+    POST gives an account (a ready one, or a Teams email typed in) and emails
+    the sign-in. POST {id}/free/ takes it back with a reason, POST
+    {id}/send-details/ emails the sign-in again (saved password unless one is
+    given), POST {id}/edit/ changes the Teams email, password or coding switch,
+    GET {id}/password/ shows the saved password, GET students/ lists students
+    in a batch with no licence.
     """
     read_perm = 'lead.view_teamslicence'
+    # Only people who give licences see a saved password or the students who need one.
+    read_perms = {'password': 'lead.add_teamslicence', 'students': 'lead.add_teamslicence'}
 
     serializer_class = TeamsLicenceSerializer
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = TeamsLicenceFilter
-    search_fields = ['account', 'enrollment__lead__full_name', 'enrollment__student__full_name']
+    search_fields = [
+        'account', 'enrollment__lead__full_name', 'enrollment__student__full_name',
+        'enrollment__lead__email', 'enrollment__student__email', 'enrollment__student__student_id',
+    ]
     ordering_fields = ['assigned_at', 'released_at']
     ordering = ['-assigned_at']
 
@@ -2089,6 +2098,7 @@ class TeamsLicenceViewSet(ReadRights,
             'create': 'lead.add_teamslicence',
             'free': 'lead.change_teamslicence',
             'send_details': 'lead.add_teamslicence',
+            'edit': 'lead.change_teamslicence',
         }
         if self.action in perms:
             return [IsAuthenticated(), needs(perms[self.action])()]
@@ -2102,12 +2112,17 @@ class TeamsLicenceViewSet(ReadRights,
         return Response(data, status=status_code)
 
     def create(self, request, *args, **kwargs):
-        from apps.lead.teams import give_licence, send_details
+        from apps.lead.teams import account_for, give_licence, send_details
 
         body = GiveLicenceSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         data = body.validated_data
-        licence = give_licence(data['enrollment'], teams_account=data['teams_account'], user=request.user)
+        with transaction.atomic():
+            account = data.get('teams_account') or account_for(data['account_email'], user=request.user)
+            licence = give_licence(
+                data['enrollment'], teams_account=account, user=request.user,
+                password=data.get('password', ''), is_coding=data.get('is_coding'),
+            )
         email = None
         if data['send_details']:
             email = send_details(licence, password=data['password'], user=request.user)
@@ -2120,8 +2135,31 @@ class TeamsLicenceViewSet(ReadRights,
         body = SendTeamsDetailsSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         licence = self.get_object()
-        email = send_details(licence, password=body.validated_data['password'], user=request.user)
+        email = send_details(licence, password=body.validated_data.get('password', ''), user=request.user)
         return self._reply(licence, email=email)
+
+    @action(detail=True, methods=['post'])
+    def edit(self, request, *args, **kwargs):
+        from apps.lead.teams import change_sign_in
+
+        body = EditLicenceSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        licence = change_sign_in(
+            self.get_object(), account_email=data.get('account_email', ''),
+            password=data.get('password', ''), is_coding=data.get('is_coding'), user=request.user,
+        )
+        return self._reply(licence)
+
+    @action(detail=True, methods=['get'])
+    def password(self, request, *args, **kwargs):
+        return Response({'password': self.get_object().password})
+
+    @action(detail=False, methods=['get'])
+    def students(self, request):
+        from apps.lead.teams import students_without_licence
+
+        return Response(students_without_licence(request.query_params.get('search', '')))
 
     @action(detail=True, methods=['post'])
     def free(self, request, *args, **kwargs):
