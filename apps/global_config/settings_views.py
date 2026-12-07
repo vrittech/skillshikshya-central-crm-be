@@ -67,6 +67,7 @@ def _email_payload(request):
         'username': cfg.username,
         'password_set': bool(cfg.password),
         'from_email': cfg.from_email,
+        'shared_from': cfg.shared_from,
         'test_to': request.user.email,
         **_saved_meta(EmailSettings),
     }

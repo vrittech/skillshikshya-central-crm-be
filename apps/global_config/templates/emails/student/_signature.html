@@ -1,0 +1,34 @@
+{% comment %}The signature under the email card (Email templates › Design › Signature).{% endcomment %}
+<table role="presentation" style="width: 100%; max-width: 600px; margin: 20px auto 0 auto; background-color: #ffffff; border-radius: 12px; border-collapse: collapse;">
+  <tr>
+    <td style="padding: 20px 24px;">
+      <table role="presentation" style="border-collapse: collapse;">
+        <tr>
+          {% if design.signature_photo_url %}
+          <td style="vertical-align: middle; padding: 0 16px 0 0; width: 76px;">
+            <img src="{{ design.signature_photo_url }}" alt="{{ design.signature_name }}" width="72" height="72" style="width: 72px; height: 72px; border-radius: 50%; border: 2px solid {{ design.brand_color }}; object-fit: cover; display: block;" />
+          </td>
+          {% endif %}
+          <td style="vertical-align: middle; font-family: 'Outfit', Arial, sans-serif;">
+            <p style="margin: 0 0 2px 0; font-size: 18px; font-weight: 700; color: #1f2937;">{{ design.signature_name }}</p>
+            {% if design.signature_title %}<p style="margin: 0 0 8px 0; font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: {{ design.brand_color }};">{{ design.signature_title }}</p>{% endif %}
+            {% if design.signature_phone %}<p style="margin: 0 0 2px 0; font-size: 13px; color: #374151;">📞 <a href="tel:{{ design.signature_phone }}" style="color: #374151; text-decoration: none;">{{ design.signature_phone }}</a></p>{% endif %}
+            {% if design.signature_email %}<p style="margin: 0 0 2px 0; font-size: 13px; color: #374151;">✉️ <a href="mailto:{{ design.signature_email }}" style="color: #374151; text-decoration: none;">{{ design.signature_email }}</a></p>{% endif %}
+            {% if design.signature_address %}<p style="margin: 0; font-size: 13px; color: #374151;">📍 {{ design.signature_address }}</p>{% endif %}
+          </td>
+        </tr>
+      </table>
+      <div style="height: 3px; width: 70%; margin: 14px 0 12px 0; background-color: {{ design.brand_color }}; background-image: linear-gradient(90deg, {{ design.brand_color }} 0%, #ef4444 55%, #facc15 100%); border-radius: 2px;"></div>
+      <table role="presentation" style="border-collapse: collapse;">
+        <tr>
+          {% for social in design.socials %}{% if social.url and social.icon %}
+          <td style="padding: 0 10px 0 0;"><a href="{{ social.url }}" style="text-decoration: none;"><img src="{{ social.icon }}" alt="{{ social.network|capfirst }}" style="width: 20px; height: auto; display: block; border: 0;" /></a></td>
+          {% endif %}{% endfor %}
+          {% if design.signature_website %}
+          <td style="padding: 0 0 0 6px; font-size: 13px; font-weight: 700; color: #1f2937; font-family: 'Outfit', Arial, sans-serif;">{{ design.signature_website }}</td>
+          {% endif %}
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>

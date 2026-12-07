@@ -1,0 +1,20 @@
+{% extends "emails/student/base.html" %}
+{% comment %}A course's syllabus, sent to a lead from the CRM: the website's "Your Requested Course Syllabus" email.{% endcomment %}
+{% block subject %}{{ subject }}{% endblock %}
+{% block preheader %}The syllabus for {{ course }}.{% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    <table role="presentation" style="border-collapse: collapse; margin: 0 0 24px 0;">
+      <tr>
+        <td style="background-color: {{ design.brand_color }}; border-radius: 12px;">
+          <a href="{{ syllabus }}" style="display: inline-block; color: #ffffff; text-decoration: none; padding: 10px 28px; font-size: 14px; font-weight: 400; font-family: 'Outfit', Arial, sans-serif;">Download Syllabus</a>
+        </td>
+      </tr>
+    </table>
+    {% include "emails/student/_heading.html" with text="COURSE INFO:" only %}
+    {% include "emails/student/_table.html" with heading="Details" rows=rows design=design only %}
+    {% include "emails/student/_counselling.html" with design=design only %}
+  </td>
+</tr>
+{% endblock %}

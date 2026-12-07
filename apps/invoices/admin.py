@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from apps.invoices.models import Invoice, InvoiceEmailConfig
+from apps.invoices.models import Invoice
 from apps.lead.admin import ReadOnlyAdmin
 
 
@@ -14,6 +14,3 @@ class InvoiceAdmin(ReadOnlyAdmin):
     )
     list_filter = ('type', 'status')
     search_fields = ('invoice_number', 'course_name', 'emailed_to')
-
-
-admin.site.register(InvoiceEmailConfig)

@@ -5,8 +5,9 @@ worker send it once the transaction commits (with retries). send_now() sends
 straight away and is used for Teams sign-in details, so a password never waits
 in the queue or sits in the log.
 
-Every email uses the shared layout in global_config/templates/emails/base.html
-with the organisation details from the Settings page. An invoice or receipt
+Every email uses a shared layout (global_config/templates/emails/) with the
+organisation details from the Settings page and the look from Email
+templates › Design (apps.global_config.email_design). An invoice or receipt
 linked to the row goes with it as a PDF.
 """
 import logging
@@ -90,11 +91,15 @@ def html_to_text(html):
 
 
 def render_email(template, context):
-    """(html, text) for a template that extends emails/base.html."""
+    """(html, text) for an email template. The look (logo, colours, links,
+    signature) comes from the saved design; a preview passes its own `design`."""
+    from apps.global_config.email_design import design
+
     html = render_to_string(template, {
         'org': organisation(),
         'frontend_url': (getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/'),
         **context,
+        'design': context.get('design') or design(),
     })
     return html, html_to_text(html)
 
@@ -162,7 +167,7 @@ def _skipped(kind, subject, *, reason, **links):
 
 
 def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=None,
-                invoice=None, cc=(), user=None, countdown=None):
+                invoice=None, cc=(), user=None, countdown=None, reply_to=''):
     """Render and log an email, and send it from the worker after commit.
 
     With no address, a "not sent" row is kept so staff can see why.
@@ -177,7 +182,7 @@ def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=N
     html, text = render_email(template, context)
     log = EmailLog.objects.create(
         kind=kind, to_email=to, cc=[c for c in cc if c and c != to], subject=subject,
-        body_html=html, body_text=text, **links,
+        body_html=html, body_text=text, reply_to=reply_to or '', **links,
     )
     log_id = log.id
     transaction.on_commit(lambda: send_email_task.apply_async((log_id,), countdown=countdown))

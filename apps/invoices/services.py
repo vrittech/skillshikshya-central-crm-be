@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from apps.invoices.models import Invoice, InvoiceEmailConfig
+from apps.invoices.models import Invoice
 
 
 def create_invoice(enrollment, invoice_type, amount, payment=None, created_by=None):
@@ -30,32 +30,6 @@ def create_invoice(enrollment, invoice_type, amount, payment=None, created_by=No
         created_by=created_by,
     )
 
-
-def _addresses(emails):
-    """Each address once, trimmed and lower-cased."""
-    cc, seen = [], set()
-    for email in emails or []:
-        email = str(email).strip().lower()
-        if email and email not in seen:
-            seen.add(email)
-            cc.append(email)
-    return cc
-
-
-def invoice_cc():
-    """Addresses copied on every invoice and receipt email, when turned on."""
-    config = InvoiceEmailConfig.load()
-    return _addresses(config.cc_emails) if config.is_active else []
-
-
-def teams_cc():
-    """Addresses copied on every Teams sign-in email, like the website's Teams list."""
-    return _addresses(InvoiceEmailConfig.load().teams_cc_emails)
-
-
-def build_email_recipients(invoice):
-    """Returns (to_email, cc_list)."""
-    return invoice.emailed_to, invoice_cc()
 
 
 @transaction.atomic

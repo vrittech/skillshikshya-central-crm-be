@@ -296,6 +296,46 @@ class SavedSettingsEmailBackendTests(TestCase):
         self.assertEqual(own_from.from_email, 'Someone <someone@test.com>')
 
 
+class SharedEmailAccountTests(TestCase):
+    """A workspace that never saved an email account sends through the default workspace's."""
+
+    def save_account(self, host, username):
+        row = EmailSettings(host=host, port=465, security='ssl', username=username, from_email=f'CRM <{username}>')
+        row.password = 'p'
+        row.save()
+        return row
+
+    def test_uses_the_default_workspace_account(self):
+        from apps.workspace.context import use_workspace
+        from apps.workspace.models import Workspace
+
+        self.save_account('smtp.b2c.test', 'crm@b2c.test')  # saved in the default workspace
+        b2c = Workspace.objects.get(slug='b2c')
+        with use_workspace(Workspace.objects.get(slug='masterclass').id):
+            cfg = integrations.email_config()
+            backend = SavedSettingsEmailBackend()
+        self.assertEqual((cfg.source, cfg.host, cfg.shared_from), ('saved', 'smtp.b2c.test', b2c.name))
+        self.assertEqual((backend.host, backend.username, backend.password), ('smtp.b2c.test', 'crm@b2c.test', 'p'))
+        self.assertEqual(backend.saved_from_email, 'CRM <crm@b2c.test>')
+
+    def test_own_account_wins(self):
+        from apps.workspace.context import use_workspace
+        from apps.workspace.models import Workspace
+
+        self.save_account('smtp.b2c.test', 'crm@b2c.test')
+        with use_workspace(Workspace.objects.get(slug='masterclass').id):
+            self.save_account('smtp.mc.test', 'crm@mc.test')
+            cfg = integrations.email_config()
+        self.assertEqual((cfg.host, cfg.shared_from), ('smtp.mc.test', ''))
+
+    def test_sign_in_needed_message(self):
+        cfg = integrations.EmailConfig(host='smtp.gmail.com', port=465)
+        exc = smtplib.SMTPSenderRefused(530, b'5.7.0 Authentication Required.', 'crm@test.com')
+        self.assertIn('needs a sign-in', integrations.email_error_message(exc, cfg))
+        refused = smtplib.SMTPSenderRefused(553, b'not yours', 'crm@test.com')
+        self.assertIn('refused the From address', integrations.email_error_message(refused, cfg))
+
+
 class SecretsTests(TestCase):
     def test_round_trip_and_wrong_key(self):
         from apps.global_config.secrets import decrypt, encrypt

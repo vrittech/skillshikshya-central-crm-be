@@ -23,6 +23,7 @@ from django.core.mail import EmailMessage, get_connection
 from django.utils import timezone
 
 from apps.global_config.models import EmailSettings, StorageSettings, uses_env_fallback
+from apps.workspace.context import default_workspace_id
 
 SMTP_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
@@ -170,6 +171,8 @@ class EmailConfig:
     password: str = ''
     from_email: str = ''
     source: str = 'none'
+    # The workspace whose saved account this is, when it isn't the current one's.
+    shared_from: str = ''
 
     @property
     def ready(self):
@@ -189,20 +192,33 @@ class EmailConfig:
         )
 
 
+def _saved_email(saved, shared_from=''):
+    return EmailConfig(
+        host=saved.host,
+        port=saved.port,
+        security=saved.security,
+        username=saved.username,
+        password=saved.password,
+        from_email=saved.from_email,
+        source='saved',
+        shared_from=shared_from,
+    )
+
+
 def email_config():
+    """The email account to send through.
+
+    The workspace's own saved account; a workspace that never saved one sends
+    through the default workspace's account, so its emails still go out.
+    """
     saved = EmailSettings.load()
     if saved is not None:
-        return EmailConfig(
-            host=saved.host,
-            port=saved.port,
-            security=saved.security,
-            username=saved.username,
-            password=saved.password,
-            from_email=saved.from_email,
-            source='saved',
-        )
+        return _saved_email(saved)
     if not uses_env_fallback():
-        return EmailConfig()
+        shared = EmailSettings.objects.filter(workspace_id=default_workspace_id()).select_related(
+            'workspace',
+        ).first()
+        return _saved_email(shared, shared.workspace.name) if shared else EmailConfig()
     if getattr(settings, 'EMAIL_USE_SSL', False):
         security = EmailSettings.Security.SSL
     elif settings.EMAIL_USE_TLS:
@@ -226,6 +242,8 @@ def email_error_message(exc, cfg):
     if isinstance(exc, smtplib.SMTPAuthenticationError):
         return 'The username or password is wrong. For Gmail, use an app password.'
     if isinstance(exc, smtplib.SMTPSenderRefused):
+        if exc.smtp_code == 530:
+            return 'The email server needs a sign-in. Check the email account in Settings.'
         return 'The server refused the From address.'
     if isinstance(exc, smtplib.SMTPRecipientsRefused):
         return 'The server refused the To address.'

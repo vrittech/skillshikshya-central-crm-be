@@ -1,15 +1,12 @@
 {% extends "emails/student/base.html" %}
 {% block subject %}Welcome to Skill Shikshya - Secure Your Seat in {{ course }}{% endblock %}
 {% block preheader %}We have received your registration for {{ course }}.{% endblock %}
-{% block intro %}
-<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Thank you for your interest in Skill Shikshya! We have successfully received your registration for the {{ course }}.</p>
-{% endblock %}
 {% block content %}
 <tr>
   <td style="padding: 0 40px;">
-    {% include "emails/student/_note.html" with text="Your enrollment is not yet confirmed. To secure your seat and complete your enrollment, please make the payment." only %}
+    {% include "emails/student/_note.html" with text="Your enrollment is not yet confirmed. To secure your seat and complete your enrollment, please make the payment." design=design only %}
     <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Here are your enrollment details:</p>
-    {% include "emails/student/_table.html" with heading="Details" rows=rows link_label="Course Syllabus" link_url=syllabus link_text="View course syllabus" only %}
+    {% include "emails/student/_table.html" with heading="Details" rows=rows link_label="Course Syllabus" link_url=syllabus link_text="View course syllabus" design=design only %}
     <p style="font-size: 12px; color: #4b5563; line-height: 1.6; margin: -12px 0 24px 0; font-family: 'Outfit', Arial, sans-serif;">Please review the details above and ensure they are correct. If any information needs to be updated, reply to this email with the corrected details.</p>
     {% include "emails/student/_heading.html" with text="NEXT STEPS:" only %}
     <table role="presentation" style="width: 100%; margin: 0 0 24px 0;">
@@ -17,9 +14,8 @@
       {% include "emails/student/_bullet.html" with text="After payment, reply to this email with your payment screenshot." only %}
       {% include "emails/student/_bullet.html" with text="We'll confirm your enrollment and provide access to course materials." only %}
     </table>
-    {% include "emails/student/_note.html" with text="After completing the payment, please reply to this email with an attachment of the payment screenshot for quick processing." only %}
-    {% include "emails/student/_counselling.html" only %}
+    {% include "emails/student/_note.html" with text="After completing the payment, please reply to this email with an attachment of the payment screenshot for quick processing." design=design only %}
+    {% include "emails/student/_counselling.html" with design=design only %}
   </td>
 </tr>
 {% endblock %}
-{% block closing %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">We're excited to have you join our learning community and look forward to helping you achieve your career goals!</p>{% endblock %}

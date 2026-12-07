@@ -585,8 +585,11 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         from apps.lead.enquiries import ensure_primary_enquiry
 
+        from apps.lead.emails import enquiry_received
+
         lead = serializer.save(created_by=self.request.user)
         ensure_primary_enquiry(lead, user=self.request.user)
+        enquiry_received(lead, user=self.request.user)
 
     def perform_update(self, serializer):
         from apps.lead.enquiries import ensure_primary_enquiry
@@ -606,7 +609,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action == 'assign_me':
             return [IsAuthenticated(), needs('lead.assign_self')()]
-        if self.action in ['send_email', 'bulk_email']:
+        if self.action in ['send_email', 'bulk_email', 'send_syllabus']:
             return [IsAuthenticated(), needs('lead.send_email')()]
         if self.action in [
             'create', 'update', 'partial_update', 'destroy', 'import_preview', 'import_leads',
@@ -882,6 +885,23 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             lead, request.user, subject=data['subject'], body=data['body'],
             template=data.get('template'), to=data.get('to'),
         )
+        return Response({'id': log.id, 'to': log.to_email, 'status': log.status}, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='send-syllabus')
+    def send_syllabus(self, request, pk=None):
+        """Email the lead the syllabus of their course (Email templates › Automatic › Course syllabus)."""
+        from apps.lead.emails import course_syllabus
+        from apps.lead.lead_mail import _course
+
+        lead = self.get_object()
+        if not lead.email:
+            raise ValidationError({'detail': 'This lead has no email address.'})
+        course = _course(lead)
+        if course is None:
+            raise ValidationError({'detail': 'This lead has no course.'})
+        if not course.syllabus:
+            raise ValidationError({'detail': f'{course.name} has no syllabus link. Add it on the course.'})
+        log = course_syllabus(lead, user=request.user)
         return Response({'id': log.id, 'to': log.to_email, 'status': log.status}, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'], url_path='bulk-email')

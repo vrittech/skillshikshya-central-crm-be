@@ -4,6 +4,7 @@ from apps.lead.counseling_views import (
     counseling_booking_types, counseling_bookings, counseling_calendar, counseling_summary,
 )
 from apps.lead.new_leads_views import got_it, my_new_leads
+from apps.lead import email_setup
 from apps.lead.views import (
     LearningModeViewSet, InstitutionViewSet,
     ProvinceViewSet, CityViewSet,
@@ -63,6 +64,12 @@ urlpatterns = [
     path('online-counseling/calendar/', counseling_calendar, name='online-counseling-calendar'),
     path('online-counseling/booking-types/', counseling_booking_types,
          name='online-counseling-booking-types'),
+    path('emails/automatic/', email_setup.automatic_list, name='emails-automatic'),
+    path('emails/automatic/<str:kind>/', email_setup.automatic_save, name='emails-automatic-save'),
+    path('emails/automatic/<str:kind>/reset/', email_setup.automatic_reset, name='emails-automatic-reset'),
+    path('emails/automatic/<str:kind>/test/', email_setup.automatic_test, name='emails-automatic-test'),
+    path('emails/design/', email_setup.design_settings, name='emails-design'),
+    path('emails/preview/', email_setup.preview, name='emails-preview'),
     path('', include(router.urls)),
     path('leads/<int:lead_pk>/', include(lead_router.urls)),
     path('leads/<int:lead_pk>/enrollments/<int:enrollment_pk>/', include(enrollment_router.urls)),
