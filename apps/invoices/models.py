@@ -77,12 +77,15 @@ class Invoice(models.Model):
 
 
 class InvoiceEmailConfig(models.Model):
-    """One row per workspace: who is copied on invoice emails, and the subject."""
+    """One row per workspace: who is copied on invoice and Teams emails, and the subject."""
     workspace = models.OneToOneField(
         'workspace.Workspace', on_delete=models.CASCADE, related_name='+',
         default=workspace_for_new_row,
     )
     cc_emails = models.JSONField(default=list, blank=True)
+    # Copied on Teams sign-in emails (they carry the password), whether or not
+    # invoice copies are on.
+    teams_cc_emails = models.JSONField(default=list, blank=True)
     subject_prefix = models.CharField(max_length=100, default='Skill Shikshya')
     is_active = models.BooleanField(default=True)
     updated_at = models.DateTimeField(auto_now=True)

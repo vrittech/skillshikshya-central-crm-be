@@ -9,9 +9,14 @@
 - Teams account: the student's Teams sign-in, sent straight away. The
   password is in the email only; the log keeps it hidden.
 
+The emails to students copy the website's (skillshikshya.com) emails: the
+same design, wording and subjects (templates in emails/student/). They have
+no payment link: the website's payment page only knows website enrollments.
+
 No email goes out when a lead is created. Each one is logged in EmailLog
 (see apps.global_config.mailer) and shows on the lead's History tab.
 """
+import re
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -93,26 +98,6 @@ def batch_rows(enrollment):
     ]
 
 
-def fee_rows(enrollment):
-    discount = Decimal(enrollment.standard_discount or 0) + Decimal(enrollment.additional_discount or 0)
-    return [
-        ('Course fee', npr(enrollment.listed_fee)),
-        ('Discount', npr(discount) if discount else ''),
-        ('Amount to pay', npr(enrollment.agreed_amount)),
-    ]
-
-
-def counselor_of(lead):
-    counselor = lead.assigned_counselor
-    if counselor is None:
-        return None
-    return {
-        'name': counselor.name or counselor.email,
-        'email': counselor.email,
-        'phone': getattr(counselor, 'phone', '') or '',
-    }
-
-
 def lead_assigned(lead, *, user=None):
     """To the counselor the lead was given to. Not when they gave it to themselves."""
     counselor = lead.assigned_counselor
@@ -175,62 +160,133 @@ def leads_assigned(counselor, leads, *, user=None):
         user=user,
     )
 
+def phone_text(phone):
+    """A Nepali number the standard way, as the CRM pages show it: 986-0534340, 01-4123456."""
+    if not phone:
+        return ''
+    digits = re.sub(r'\D', '', phone)
+    if digits.startswith('00977'):
+        digits = digits[5:]
+    elif digits.startswith('977') and len(digits) > 10:
+        digits = digits[3:]
+    elif phone.strip().startswith('+'):
+        return phone
+    if len(digits) == 10 and digits.startswith('9'):
+        return f'{digits[:3]}-{digits[3:]}'
+    if len(digits) == 8 and digits[0] in '12345678':
+        digits = f'0{digits}'
+    if len(digits) == 9 and digits.startswith('01'):
+        return f'01-{digits[2:]}'
+    if len(digits) == 9 and digits.startswith('0'):
+        return f'{digits[:3]}-{digits[3:]}'
+    return phone
+
+
+def _phone(enrollment):
+    student = enrollment.student
+    return phone_text((student.phone if student else '') or enrollment.lead.phone)
+
+
+def _discount(enrollment):
+    return Decimal(enrollment.standard_discount or 0) + Decimal(enrollment.additional_discount or 0)
+
+
+def _paid(enrollment):
+    return Decimal(enrollment.total_paid) - enrollment.refunds_total
+
+
+def _balance(enrollment):
+    return max(enrollment.remaining_amount, Decimal('0'))
+
+
 def enrollment_received(enrollment, *, user=None):
-    """To the lead, when an enrollment is saved as pending."""
-    lead = enrollment.lead
+    """To the lead, when an enrollment is saved as pending: the website's "Secure your seat" email."""
+    course = enrollment.course
+    discount = _discount(enrollment)
     return queue_email(
         EmailLog.Kind.ENROLLMENT_PENDING,
         to=recipient(enrollment),
-        subject=f'Enrollment received: {enrollment.course.name}',
+        subject=f'Welcome to Skill Shikshya - Secure Your Seat in {course.name} - Skill Shikshya',
         template='lead/emails/enrollment_received.html',
         context={
             'name': _name(enrollment),
-            'course': enrollment.course.name,
-            'rows': [('Course', enrollment.course.name), *batch_rows(enrollment), *fee_rows(enrollment)],
-            'counselor': counselor_of(lead),
+            'course': course.name,
+            'rows': [
+                ('Name', _name(enrollment)),
+                ('Email Address', recipient(enrollment)),
+                ('Phone', _phone(enrollment)),
+                ('Course Selected', course.name),
+                *batch_rows(enrollment),
+                ('Course Fee', npr(enrollment.listed_fee)),
+                ('Discount', npr(discount) if discount else ''),
+                ('Amount to Pay', npr(enrollment.agreed_amount)),
+            ],
+            'syllabus': course.syllabus or '',
         },
-        lead=lead, enrollment=enrollment, user=user,
+        lead=enrollment.lead, enrollment=enrollment, user=user,
         countdown=PENDING_DELAY_SECONDS,
     )
 
 
 def _schedule(enrollment):
+    """The payment plan, when there is more than one payment or a due date to show."""
     from apps.lead.services import due_rows
 
-    return [
+    rows = [
         {'due_on': day(r['due_on']) or 'On joining', 'amount': npr(r['amount']), 'left': npr(r['left']),
          'paid': r['status'] == 'paid'}
         for r in due_rows(enrollment)
     ]
+    return rows if len(rows) > 1 or (rows and rows[0]['due_on'] != 'On joining') else []
 
 
-def enrollment_confirmed(enrollment, invoice, *, user=None):
-    """To the student, when the enrollment is confirmed. The fee invoice goes with it."""
+def _invoice_email(kind, enrollment, invoice, *, to, user):
+    """The fee invoice, in the website's invoice email. Its PDF goes with it."""
+    course = enrollment.course.name
     student = enrollment.student
-    paid = Decimal(enrollment.total_paid) - enrollment.refunds_total
+    paid, balance, discount = _paid(enrollment), _balance(enrollment), _discount(enrollment)
+    created = invoice.created_at if invoice else None
     return queue_email(
-        EmailLog.Kind.ENROLLMENT_CONFIRMED,
-        to=recipient(enrollment),
-        subject=f'Enrollment confirmed: {enrollment.course.name}',
-        template='lead/emails/enrollment_confirmed.html',
+        kind,
+        to=to,
+        subject=(
+            f'Invoice for {course} - Complete Your Payment - Skill Shikshya' if balance > 0
+            else f'Invoice for {course} - Skill Shikshya'
+        ),
+        template='lead/emails/invoice.html',
         context={
             'name': _name(enrollment),
-            'course': enrollment.course.name,
-            'invoice': invoice,
-            'rows': [
+            'course': course,
+            'invoice_number': invoice.invoice_number if invoice else '',
+            'invoice_rows': [
+                ('Invoice Number', invoice.invoice_number if invoice else ''),
+                ('Date', day(created.astimezone(NEPAL)) if created else ''),
+                ('Course', course),
                 ('Student ID', student.student_id if student else ''),
-                ('Course', enrollment.course.name),
+                ('Student Name', _name(enrollment)),
+                ('Email', recipient(enrollment)),
+                ('Phone', _phone(enrollment)),
                 *batch_rows(enrollment),
             ],
             'money_rows': [
-                *fee_rows(enrollment),
-                ('Paid so far', npr(paid) if paid else ''),
-                ('Balance', npr(max(enrollment.remaining_amount, Decimal('0')))),
+                ('Course Fee', npr(enrollment.listed_fee)),
+                ('Discount Applied', npr(discount) if discount else ''),
+                ('Amount to Pay', npr(enrollment.agreed_amount)),
+                ('Paid So Far', npr(paid) if paid else ''),
+                ('Due Amount', npr(balance)),
             ],
+            'payment_status': 'Paid' if balance <= 0 else ('Partial' if paid > 0 else 'Pending'),
             'schedule': _schedule(enrollment),
-            'counselor': counselor_of(enrollment.lead),
+            'due': balance > 0,
         },
         lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(), user=user,
+    )
+
+
+def enrollment_confirmed(enrollment, invoice, *, user=None):
+    """To the student, when the enrollment is confirmed: the fee invoice."""
+    return _invoice_email(
+        EmailLog.Kind.ENROLLMENT_CONFIRMED, enrollment, invoice, to=recipient(enrollment), user=user,
     )
 
 
@@ -243,85 +299,108 @@ def _next_due(enrollment):
     return None
 
 
-def payment_received(payment, receipt, *, user=None):
-    """To the student, when a payment is received. The receipt goes with it."""
-    enrollment = payment.enrollment
-    next_due = _next_due(enrollment)
+def _receipt_email(kind, enrollment, receipt, payment, *, to, amount, total_paid, balance, next_due, user):
+    """A payment's receipt, in the website's "Payment Received" email. The receipt PDF goes with it."""
+    course = enrollment.course.name
+    discount = _discount(enrollment)
+    if next_due:
+        due_on = day(next_due['due_on'])
+        next_payment = f"{npr(next_due['left'])} due on {due_on}" if due_on else npr(next_due['left'])
+    else:
+        next_payment = ''
     return queue_email(
-        EmailLog.Kind.PAYMENT_RECEIVED,
-        to=recipient(enrollment),
-        subject=f'Payment received: {npr(payment.amount)} for {enrollment.course.name}',
+        kind,
+        to=to,
+        subject='Payment Received - Thank You for Your Payment - Skill Shikshya',
         template='lead/emails/payment_received.html',
         context={
             'name': _name(enrollment),
-            'course': enrollment.course.name,
-            'amount': npr(payment.amount),
-            'receipt': receipt,
-            'rows': [
-                ('Receipt number', receipt.invoice_number if receipt else ''),
-                ('Amount', npr(payment.amount)),
-                ('Paid on', when(payment.payment_date)),
-                ('Paid to', payment.account_name),
-                ('Reference', payment.transaction_reference or ''),
-                ('Total paid', npr(Decimal(enrollment.total_paid) - enrollment.refunds_total)),
-                ('Balance', npr(max(enrollment.remaining_amount, Decimal('0')))),
+            'course': course,
+            'amount': npr(amount),
+            'receipt_number': receipt.invoice_number if receipt else '',
+            'confirmation_rows': [
+                ('Receipt Number', receipt.invoice_number if receipt else ''),
+                ('Transaction ID', (payment.transaction_reference or '') if payment else ''),
+                ('Date', when(payment.payment_date) if payment else ''),
+                ('Amount Paid', npr(amount)),
+                ('Payment Method', payment.account_name if payment else ''),
             ],
-            'next_due': {
-                'amount': npr(next_due['left']), 'due_on': day(next_due['due_on']),
-            } if next_due else None,
+            'info_rows': [
+                ('Course', course),
+                ('Course Fee', npr(enrollment.listed_fee)),
+                ('Discount Applied', npr(discount) if discount else ''),
+                ('Total Paid', npr(total_paid)),
+                ('Remaining Balance', npr(balance)),
+                ('Next Payment', next_payment),
+            ],
+            'payment_status': 'Paid' if balance <= 0 else 'Partial',
         },
         lead=enrollment.lead, enrollment=enrollment, invoice=receipt, cc=_invoice_cc(), user=user,
     )
 
 
-def invoice_again(invoice, *, user=None):
-    """An invoice or receipt sent again, with its PDF."""
-    enrollment = invoice.enrollment
-    is_receipt = invoice.type == 'payment'
-    label = 'Receipt' if is_receipt else 'Invoice'
-    return queue_email(
-        EmailLog.Kind.INVOICE,
-        to=invoice.emailed_to or recipient(enrollment),
-        subject=f'{label} {invoice.invoice_number}: {invoice.course_name}',
-        template='lead/emails/invoice.html',
-        context={
-            'name': _name(enrollment),
-            'invoice': invoice,
-            'label': label,
-            'rows': [
-                (f'{label} number', invoice.invoice_number),
-                ('Date', day(invoice.created_at.astimezone(NEPAL))),
-                ('Course', invoice.course_name),
-                ('Amount', npr(invoice.amount)),
-                ('Balance', npr(invoice.remaining_balance)),
-            ],
-        },
-        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(), user=user,
+def payment_received(payment, receipt, *, user=None):
+    """To the student, when a payment is received. The receipt goes with it."""
+    enrollment = payment.enrollment
+    return _receipt_email(
+        EmailLog.Kind.PAYMENT_RECEIVED, enrollment, receipt, payment, to=recipient(enrollment),
+        amount=payment.amount, total_paid=_paid(enrollment), balance=_balance(enrollment),
+        next_due=_next_due(enrollment), user=user,
     )
 
 
-TEAMS_SIGN_IN_URL = 'https://teams.microsoft.com'
-HIDDEN = '\u2022' * 8
+def invoice_again(invoice, *, user=None):
+    """An invoice or receipt sent again, as the email it first went out with."""
+    enrollment = invoice.enrollment
+    to = invoice.emailed_to or recipient(enrollment)
+    if invoice.type == 'payment':
+        # The numbers as they were when this payment came in, like the receipt PDF.
+        return _receipt_email(
+            EmailLog.Kind.INVOICE, enrollment, invoice, invoice.payment, to=to,
+            amount=invoice.amount, total_paid=invoice.total_paid_so_far,
+            balance=max(invoice.remaining_balance, Decimal('0')), next_due=None, user=user,
+        )
+    return _invoice_email(EmailLog.Kind.INVOICE, enrollment, invoice, to=to, user=user)
+
+
+HIDDEN = '•' * 8
+
+
+def _teams_cc():
+    """Addresses copied on Teams sign-in emails (Invoices › Email settings)."""
+    from apps.invoices.services import teams_cc
+
+    return teams_cc()
 
 
 def teams_details(licence, password, *, user=None):
-    """To the student: their Teams sign-in. Sent now, never queued, password not kept."""
+    """To the student: the website's "You're In!" email with their Teams sign-in.
+
+    Sent now, never queued; the log keeps the password hidden. Courses ticked
+    Coding also get the VS Code install guide.
+    """
     enrollment = licence.enrollment
+    course = enrollment.course
     context = {
         'name': _name(enrollment),
-        'course': enrollment.course.name,
-        'sign_in_url': TEAMS_SIGN_IN_URL,
+        'course': course.name,
+        'coding': course.is_coding,
         'account': licence.account,
         'password': password,
-        'rows': [('Course', enrollment.course.name), *batch_rows(enrollment)],
-        'counselor': counselor_of(enrollment.lead),
+        'rows': [
+            ('Full Name', _name(enrollment)),
+            ('Email Address', recipient(enrollment)),
+            ('Phone', _phone(enrollment)),
+            ('Course Enrolled', course.name),
+            *batch_rows(enrollment),
+        ],
     }
     return send_now(
         EmailLog.Kind.TEAMS_ACCOUNT,
         to=recipient(enrollment),
-        subject=f'Your Microsoft Teams account for {enrollment.course.name}',
+        subject=f"Welcome to Skill Shikshya - You're In! {course.name} Enrollment Confirmed",
         template='lead/emails/teams_account.html',
         context=context,
         hidden_context={'password': HIDDEN},
-        lead=enrollment.lead, enrollment=enrollment, user=user,
+        lead=enrollment.lead, enrollment=enrollment, cc=_teams_cc(), user=user,
     )

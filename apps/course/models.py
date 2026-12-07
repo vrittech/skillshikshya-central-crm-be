@@ -35,6 +35,8 @@ class Course(models.Model):
         verbose_name='One Time Payment Discount',
     )
     syllabus = models.URLField(max_length=500, null=True, blank=True)
+    # Coding courses' Teams email adds the VS Code install guide.
+    is_coding = models.BooleanField(default=False)
     remarks = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

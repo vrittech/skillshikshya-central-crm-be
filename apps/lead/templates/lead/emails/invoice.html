@@ -1,9 +1,60 @@
-{% extends "emails/base.html" %}
-{% block subject %}{{ label }} {{ invoice.invoice_number }}{% endblock %}
-{% block preheader %}{{ label }} {{ invoice.invoice_number }} for {{ invoice.course_name }}.{% endblock %}
-{% block title %}{{ label }} {{ invoice.invoice_number }}{% endblock %}
-{% block content %}
-<p style="margin:0 0 12px;">Dear {{ name }},</p>
-<p style="margin:0;">Please find your {{ label|lower }} for <strong>{{ invoice.course_name }}</strong> attached to this email.</p>
-{% include "emails/_details.html" with rows=rows %}
+{% extends "emails/student/base.html" %}
+{% comment %}The fee invoice: sent with the enrollment confirmation, and when an invoice is sent again.{% endcomment %}
+{% block subject %}Invoice for {{ course }}{% endblock %}
+{% block preheader %}Invoice {{ invoice_number }} for {{ course }}.{% endblock %}
+{% block intro %}
+<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Thank you for proceeding with your enrollment for {{ course }} at Skill Shikshya!</p>
 {% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    {% include "emails/student/_table.html" with heading="Invoice Details" rows=invoice_rows only %}
+    {% include "emails/student/_table.html" with heading="Payment Information" rows=money_rows status_label="Payment Status" status=payment_status only %}
+    {% if schedule %}
+    {% include "emails/student/_heading.html" with text="PAYMENT SCHEDULE:" only %}
+    <div style="margin: 0 0 24px 0; border: 1px solid #bfc5d0; border-radius: 8px;">
+      <table role="presentation" style="width: 100%; border-collapse: collapse; overflow: hidden; border-radius: 8px;">
+        <tr style="background-color: #eaeaea;">
+          <td style="padding: 12px 16px; border-bottom: 2px solid #c4c6c9; font-weight: 600; color: #2b2b2b; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">Due on</td>
+          <td style="padding: 12px 16px; border-bottom: 2px solid #c4c6c9; font-weight: 600; color: #2b2b2b; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">Amount</td>
+          <td style="padding: 12px 16px; border-bottom: 2px solid #c4c6c9; font-weight: 600; color: #2b2b2b; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">Left to pay</td>
+        </tr>
+        {% for row in schedule %}
+        <tr>
+          <td style="padding: 12px 16px; border-top: 1px solid #e5e7eb; color: #333; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">{{ row.due_on }}</td>
+          <td style="padding: 12px 16px; border-top: 1px solid #e5e7eb; color: #333; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">{{ row.amount }}</td>
+          <td style="padding: 12px 16px; border-top: 1px solid #e5e7eb; color: {% if row.paid %}#1da077{% else %}#333{% endif %}; font-size: 14px; font-family: 'Outfit', Arial, sans-serif;">{% if row.paid %}Paid{% else %}{{ row.left }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+    {% if due %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Please complete your payment to confirm your enrollment and secure your seat.</p>{% endif %}
+    {% if invoice_number %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Your invoice <strong>{{ invoice_number }}</strong> is attached to this email.</p>{% endif %}
+    <div style="display: inline-block; border-radius: 10px; border: 1px solid #33b98f; margin: 0 0 24px 0;">
+      <a href="https://skillshikshya.com/online-counselling" style="display: inline-block; text-decoration: none; padding: 10px 16px; font-size: 14px; font-weight: 400; color: #1c9972; font-family: 'Fustat', Arial, sans-serif;">Book counselling</a>
+    </div>
+    {% if due %}
+    {% include "emails/student/_heading.html" with text="PAYMENT OPTIONS:" only %}
+    <table role="presentation" style="width: 100%; margin: 0 0 24px 0;">
+      {% include "emails/student/_bullet.html" with text="Contact us for payment methods." only %}
+    </table>
+    <div style="border: 1px solid #fef3c7; border-radius: 8px; margin: 0 0 24px 0;">
+      <table role="presentation" style="width: 100%; background-color: #fffbeb; border-radius: 8px; border-collapse: collapse;">
+        <tr>
+          <td style="padding: 16px; vertical-align: top; width: 22px;"><img src="https://ik.imagekit.io/nxb9qwf3j456/information-circle.png?updatedAt=1758172477513" alt="" style="height: auto; width: 22px; border: 0; display: block;" /></td>
+          <td style="padding: 16px 16px 16px 0; vertical-align: top; color: #3d3d3d; font-size: 14px; line-height: 1.5; font-family: 'Outfit', Arial, sans-serif;">
+            <p style="margin: 0 0 8px 0; font-weight: 600;">IMPORTANT NOTICE:</p>
+            <p style="margin: 0 0 6px 0;">• Your seat will be confirmed once payment is received</p>
+            <p style="margin: 0 0 6px 0;">• After payment, reply to this email with your payment screenshot</p>
+            <p style="margin: 0;">• Course materials will be provided after enrollment confirmation</p>
+          </td>
+        </tr>
+      </table>
+    </div>
+    {% endif %}
+  </td>
+</tr>
+{% endblock %}
+{% block closing %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">We look forward to welcoming you to the Skill Shikshya family!</p>{% endblock %}
+{% block signoff %}SkillShikshya Accounts Department.{% endblock %}

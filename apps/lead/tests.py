@@ -2681,6 +2681,29 @@ class TeamsLicenceTests(APITestCase):
         self.assertEqual(len(mail.outbox), 2)
         self.assertIn('New#9911', mail.outbox[1].body)
 
+    def test_sign_in_email_is_the_websites_welcome_copied_to_the_teams_list(self):
+        from django.core import mail
+
+        from apps.invoices.models import InvoiceEmailConfig
+
+        InvoiceEmailConfig.objects.create(cc_emails=['accounts@x.com'], teams_cc_emails=['it@x.com'], is_active=False)
+        student = self._student(email='learner@example.com')
+        response = self._give(student, self._account('learner2@skillshikshya.com'), password='Temp#1', send_details=True)
+        self.assertEqual(response.status_code, 201, response.data)
+        sent = mail.outbox[-1]
+        self.assertEqual(sent.subject, "Welcome to Skill Shikshya - You're In! Python Enrollment Confirmed")
+        self.assertEqual(sent.cc, ['it@x.com'])
+        self.assertIn('MS TEAMS ACCESS CREDENTIALS', sent.body)
+        self.assertNotIn('VS Code', sent.body)
+
+        # A course ticked Coding adds the VS Code guide.
+        self.assertEqual(
+            self.client.patch(f'/api/courses/{self.course.id}/', {'is_coding': True}, format='json').status_code, 200,
+        )
+        coder = self._student(email='coder@example.com')
+        self._give(coder, self._account('learner3@skillshikshya.com'), password='Temp#2', send_details=True)
+        self.assertIn('Install VS Code', mail.outbox[-1].body)
+
     def test_no_email_address_means_nothing_is_sent(self):
         from django.core import mail
 
@@ -4169,10 +4192,79 @@ class EmailTests(SeatTestBase):
         self.assertEqual(len(self._logs('enrollment_confirmed')), 1)
         [log] = self._logs('payment_received')
         self.assertEqual((log.to_email, log.cc, log.invoice.type), ('ram@student.com', ['accounts@test.com'], 'payment'))
-        self.assertIn('NPR 10,000', log.subject)
+        self.assertEqual(log.subject, 'Payment Received - Thank You for Your Payment - Skill Shikshya')
+        self.assertIn('NPR 10,000', log.body_text)
         self.assertIn('NPR 20,000', log.body_text)  # balance
         self._send(log)
         self.assertEqual(mail.outbox[-1].cc, ['accounts@test.com'])
+
+    def test_student_emails_follow_the_website(self):
+        """Pending, invoice and payment emails: the website's design, wording and subjects, no payment link."""
+        self.course.syllabus = 'https://skillshikshya.com/syllabus/python'
+        self.course.save(update_fields=['syllabus'])
+        lead = self._student_lead()
+        Lead._base_manager.filter(pk=lead.pk).update(phone='9779860534340')
+        enrollment = self._enroll(self.batch, lead=lead)
+        [pending] = self._logs('enrollment_pending')
+        self.assertEqual(pending.subject, 'Welcome to Skill Shikshya - Secure Your Seat in Python - Skill Shikshya')
+        self.assertIn('Your enrollment is not yet confirmed', pending.body_html)
+        self.assertIn('href="https://skillshikshya.com/syllabus/python"', pending.body_html)
+        self.assertIn('986-0534340', pending.body_text)
+        self.assertIn('NEED HELP?', pending.body_text)
+
+        self._confirm(enrollment)  # 5,000 of 30,000 paid
+        [invoice] = self._logs('enrollment_confirmed')
+        self.assertEqual(invoice.subject, 'Invoice for Python - Complete Your Payment - Skill Shikshya')
+        self.assertIn('Partial', invoice.body_text)
+        self.assertIn('NPR 25,000', invoice.body_text)
+        self.assertIn('SkillShikshya Accounts Department.', invoice.body_text)
+        [receipt] = self._logs('payment_received')
+        self.assertIn('Remaining Balance', receipt.body_text)
+        for log in (pending, invoice, receipt):
+            self.assertNotIn('skillshikshya.com/payment', log.body_html)
+
+    def test_a_fully_paid_invoice_does_not_ask_for_payment(self):
+        enrollment = self._enroll(self.batch, lead=self._student_lead())
+        self._confirm(enrollment, paid='30000')
+        [invoice] = self._logs('enrollment_confirmed')
+        self.assertEqual(invoice.subject, 'Invoice for Python - Skill Shikshya')
+        self.assertNotIn('Please complete your payment', invoice.body_text)
+        self.assertIn('Paid', invoice.body_text)
+
+    def test_invoices_sent_again_go_out_as_the_email_they_first_went_with(self):
+        from apps.lead.emails import invoice_again
+
+        enrollment = self._enroll(self.batch, lead=self._student_lead())
+        self._confirm(enrollment, paid='10000')
+        fee_invoice = self._logs('enrollment_confirmed')[0].invoice
+        receipt = self._logs('payment_received')[0].invoice
+
+        again = invoice_again(fee_invoice)
+        self.assertEqual((again.kind, again.invoice), ('invoice', fee_invoice))
+        self.assertEqual(again.subject, 'Invoice for Python - Complete Your Payment - Skill Shikshya')
+        again = invoice_again(receipt)
+        self.assertEqual((again.kind, again.invoice), ('invoice', receipt))
+        self.assertEqual(again.subject, 'Payment Received - Thank You for Your Payment - Skill Shikshya')
+        self.assertIn(receipt.invoice_number, again.body_text)
+        self.assertIn('NPR 20,000', again.body_text)
+
+    def test_numbers_in_student_emails_are_written_the_standard_way(self):
+        from apps.lead.emails import phone_text
+
+        for saved, shown in [
+            ('9779860534340', '986-0534340'), ('+977 9860-534340', '986-0534340'), ('9860534340', '986-0534340'),
+            ('014123456', '01-4123456'), ('+44 20 7946 0958', '+44 20 7946 0958'), ('', ''),
+        ]:
+            self.assertEqual(phone_text(saved), shown, saved)
+
+    def test_email_settings_keep_a_teams_copy_list(self):
+        from apps.invoices.services import teams_cc
+
+        url = '/api/invoices/email-config/'
+        response = self.client.put(url, {'teams_cc_emails': ['IT@test.com ', 'it@test.com']}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(teams_cc(), ['it@test.com'])
+        self.assertEqual(self.client.put(url, {'teams_cc_emails': ['not an email']}, format='json').status_code, 400)
 
     def test_no_address_keeps_a_not_sent_row_off_the_history(self):
         enrollment = self._enroll(self.batch)
