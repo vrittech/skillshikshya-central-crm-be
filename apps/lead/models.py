@@ -1270,6 +1270,8 @@ class TeamsLicence(models.Model):
     PAUSE_FIELDS = {'paused_at'}
     # Set each time the sign-in details are emailed to the student.
     DETAILS_FIELDS = {'details_sent_at', 'details_sent_to'}
+    # The password and the coding switch can be changed while the licence is open.
+    SIGN_IN_FIELDS = {'password_encrypted', 'is_coding'}
 
     enrollment = models.ForeignKey(
         Enrollment, on_delete=models.PROTECT, related_name='teams_licences',
@@ -1295,10 +1297,13 @@ class TeamsLicence(models.Model):
     release_reason = models.TextField(null=True, blank=True)
     # Set while the student is paused.
     paused_at = models.DateTimeField(null=True, blank=True)
-    # The last time the sign-in details were emailed, and to whom. The
-    # password itself is never stored.
+    # The last time the sign-in details were emailed, and to whom.
     details_sent_at = models.DateTimeField(null=True, blank=True)
     details_sent_to = models.EmailField(blank=True)
+    # The Teams password, encrypted; resending the email uses it.
+    password_encrypted = models.TextField(blank=True, default='')
+    # Coding courses: the email also has the VS Code install guide.
+    is_coding = models.BooleanField(default=False)
 
     class Meta:
         db_table = 'teams_licences'
@@ -1327,9 +1332,21 @@ class TeamsLicence(models.Model):
     def is_open(self):
         return self.released_at is None
 
+    @property
+    def password(self):
+        from apps.global_config.secrets import decrypt
+
+        return decrypt(self.password_encrypted)
+
+    @password.setter
+    def password(self, value):
+        from apps.global_config.secrets import encrypt
+
+        self.password_encrypted = encrypt(value or '')
+
     def save(self, *args, **kwargs):
         update_fields = kwargs.get('update_fields')
-        allowed = self.FREE_FIELDS | self.PAUSE_FIELDS | self.DETAILS_FIELDS
+        allowed = self.FREE_FIELDS | self.PAUSE_FIELDS | self.DETAILS_FIELDS | self.SIGN_IN_FIELDS
         if self.pk is not None and not (update_fields and set(update_fields) <= allowed):
             raise ValidationError('A Teams licence cannot be changed. Take it back and give a new one.')
         self.account = (self.account or '').strip().lower()

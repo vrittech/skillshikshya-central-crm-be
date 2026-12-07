@@ -436,8 +436,8 @@ HIDDEN = '•' * 8
 def teams_details(licence, password, *, user=None):
     """To the student: the website's "You're In!" email with their Teams sign-in.
 
-    Sent now, never queued; the log keeps the password hidden. Courses ticked
-    Coding also get the VS Code install guide.
+    Sent now, never queued; the log keeps the password hidden. Licences marked
+    coding also get the VS Code install guide.
     """
     kind = EmailLog.Kind.TEAMS_ACCOUNT
     enrollment = licence.enrollment
@@ -446,7 +446,7 @@ def teams_details(licence, password, *, user=None):
     context = {
         'name': _name(enrollment),
         'course': course.name,
-        'coding': course.is_coding,
+        'coding': licence.is_coding,
         'account': licence.account,
         'password': password,
         'rows': [
