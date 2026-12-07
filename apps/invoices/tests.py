@@ -12,7 +12,7 @@ from django.test import override_settings
 from apps.callminutes.balances import set_balance
 from apps.branch.models import Branch
 from apps.course.models import Course
-from apps.invoices.models import Invoice, InvoiceEmailConfig
+from apps.invoices.models import Invoice
 from apps.invoices.services import create_invoice
 from apps.lead.models import Adjustment, Enrollment, EnrollmentHistory, Lead, Payment
 from apps.global_config.testing import give_view_rights
@@ -42,7 +42,6 @@ class InvoiceTestBase(APITestCase):
             agreed_amount=28000,
             status='active',
         )
-        InvoiceEmailConfig.load()
 
 
 class FeeInvoiceOnConfirmTests(InvoiceTestBase):
@@ -172,18 +171,6 @@ class InvoiceEndpointTests(InvoiceTestBase):
         log = EmailLog.objects.get(kind='invoice')
         self.assertEqual((log.to_email, log.invoice_id, log.status), ('student@example.com', invoice.id, 'queued'))
 
-    def test_email_config_get_put_staff_only(self):
-        response = self.client.put('/api/invoices/email-config/', {
-            'cc_emails': ['accounts@skill.com'],
-        }, format='json')
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        config = InvoiceEmailConfig.load()
-        self.assertEqual(config.cc_emails, ['accounts@skill.com'])
-
-        counselor = User.objects.create_user(email='c2@t.com', name='C2', password='x')
-        self.client.force_authenticate(counselor)
-        denied = self.client.get('/api/invoices/email-config/')
-        self.assertIn(denied.status_code, (403, 401))
 
 class InvoiceNoBranchTests(InvoiceTestBase):
     def test_every_invoice_is_listed_and_branch_id_does_not_filter(self):

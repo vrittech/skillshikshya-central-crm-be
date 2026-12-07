@@ -9,9 +9,9 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.pagination import CustomPagination
 from apps.invoices.filters import InvoiceFilter
-from apps.invoices.models import Invoice, InvoiceEmailConfig
+from apps.invoices.models import Invoice
 from apps.invoices.serializers import (
-    InvoiceEmailConfigSerializer, InvoiceSerializer,
+    InvoiceSerializer,
 )
 from apps.invoices.services import cancel_invoice as cancel_invoice_service
 from apps.lead.serializers import ReasonSerializer
@@ -99,15 +99,3 @@ def cancel_invoice(request, pk):
         invoice, reason=reason.validated_data['reason'], user=request.user,
     )
     return Response(InvoiceSerializer(invoice).data)
-
-
-@api_view(['GET', 'PUT'])
-@permission_classes([IsAdminUser])
-def email_config(request):
-    config = InvoiceEmailConfig.load()
-    if request.method == 'PUT':
-        serializer = InvoiceEmailConfigSerializer(config, data=request.data)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(serializer.data)
-    return Response(InvoiceEmailConfigSerializer(config).data)

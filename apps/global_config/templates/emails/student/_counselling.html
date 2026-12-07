@@ -1,12 +1,13 @@
+{% if design.counselling_url %}
 <div style="border: 1px solid #bae6fd; border-radius: 10px; margin: 0 0 24px 0;">
-  <table role="presentation" style="width: 100%; background-color: #1da077; background-image: url(https://ik.imagekit.io/nxb9qwf3j456/CTA.png?updatedAt=1758175962856); background-size: cover; border-radius: 10px; border-collapse: collapse;">
+  <table role="presentation" style="width: 100%; background-color: {{ design.brand_color }}; background-image: url(https://ik.imagekit.io/nxb9qwf3j456/CTA.png?updatedAt=1758175962856); background-size: cover; border-radius: 10px; border-collapse: collapse;">
     <tr>
       <td style="padding: 24px;">
         <p style="font-size: 16px; font-weight: 400; color: #ffffff; line-height: 1.6; margin: 0 0 4px 0; font-family: 'Outfit', Arial, sans-serif;">Need help choosing the right course? <br />Book a Free Online Counseling Session with our team:</p>
         <table role="presentation" style="border-collapse: collapse; margin-top: 16px;">
           <tr>
             <td style="border-radius: 12px; background: #efefef; padding: 0;">
-              <a href="https://skillshikshya.com/online-counselling" style="display: inline-block; text-decoration: none; padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 400; color: #1c9972; text-align: center; font-family: 'Fustat', Arial, sans-serif; line-height: 1.2;">Book counselling</a>
+              <a href="{{ design.counselling_url }}" style="display: inline-block; text-decoration: none; padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 400; color: #1c9972; text-align: center; font-family: 'Fustat', Arial, sans-serif; line-height: 1.2;">Book counselling</a>
             </td>
           </tr>
         </table>
@@ -14,3 +15,4 @@
     </tr>
   </table>
 </div>
+{% endif %}

@@ -2,10 +2,10 @@
 <div style="border: 1px solid #fef3c7; border-radius: 8px; margin: 0 0 24px 0;">
   <table role="presentation" style="width: 100%; background-color: #fffbeb; border-radius: 8px; border-collapse: collapse;">
     <tr>
-      <td style="padding: 16px; vertical-align: top; width: 22px;">
-        <img src="https://ik.imagekit.io/nxb9qwf3j456/information-circle.png?updatedAt=1758172477513" alt="" style="height: auto; width: 22px; border: 0; display: block;" />
-      </td>
-      <td style="padding: 16px 16px 16px 0; vertical-align: top;">
+      {% if design.note_icon_url %}<td style="padding: 16px; vertical-align: top; width: 22px;">
+        <img src="{{ design.note_icon_url }}" alt="" style="height: auto; width: 22px; border: 0; display: block;" />
+      </td>{% endif %}
+      <td style="padding: 16px {% if design.note_icon_url %}16px 16px 0{% else %}16px 16px 16px{% endif %}; vertical-align: top;">
         {% if title %}<p style="margin: 0 0 8px 0; color: #3d3d3d; font-size: 14px; line-height: 1.5; font-weight: 600; font-family: 'Outfit', Arial, sans-serif;">{{ title }}</p>{% endif %}
         {% if text %}<p style="margin: 0; color: #3d3d3d; font-size: 14px; line-height: 1.5; font-weight: 400; font-family: 'Outfit', Arial, sans-serif;">{{ text }}</p>{% endif %}
       </td>

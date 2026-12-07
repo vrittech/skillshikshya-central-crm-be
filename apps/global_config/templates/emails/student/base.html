@@ -2,16 +2,18 @@
 {% comment %}
 Student emails, in the website's (skillshikshya.com) email design (frame.html).
 Blocks: subject, preheader, intro, content (table rows), closing, signoff.
-`name` is the student's name.
+`name` is the student's name. intro, closing and signoff default to the
+automatic email's words (`message`, `closing`, `signoff`, see apps.lead.auto_emails).
 {% endcomment %}
 {% block body %}
         <tr>
           <td style="padding: 0 40px 8px 40px;">
             <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Dear {{ name }},</p>
-            {% block intro %}{% endblock %}
+            {% block intro %}{{ message|safe }}{% endblock %}
           </td>
         </tr>
         {% block content %}{% endblock %}
+        {% if design.help_phones or design.help_email %}
         <tr>
           <td style="padding: 0 40px 24px 40px;">
             <div style="border: 1px solid #ededed; border-radius: 10px;">
@@ -20,28 +22,26 @@ Blocks: subject, preheader, intro, content (table rows), closing, signoff.
                   <td style="padding: 20px;">
                     <p style="font-size: 14px; font-weight: 800; color: #5d585b; line-height: 1.6; margin: 0 0 15px 0; font-family: 'Outfit', Arial, sans-serif;">NEED HELP?</p>
                     <p style="font-size: 14px; font-weight: 400; color: #5d585b; line-height: 1.6; margin: 0 0 15px 0; font-family: 'Outfit', Arial, sans-serif;">We're here to support you every step of the way!</p>
-                    <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 8px 0; font-weight: 400; font-family: Arial, sans-serif;">
+                    {% if design.help_phones %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 8px 0; font-weight: 400; font-family: Arial, sans-serif;">
                       📞 Phone:<br />
-                      <a href="tel:9868730959" style="color: #4b5563; text-decoration: none;">9868730959</a>,
-                      <a href="tel:9860690241" style="color: #4b5563; text-decoration: none;">9860690241</a><br />
-                      <a href="tel:9766386584" style="color: #4b5563; text-decoration: none;">9766386584</a>,
-                      <a href="tel:9868730955" style="color: #4b5563; text-decoration: none;">9868730955</a>
-                    </p>
-                    <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0; font-family: 'Outfit', Arial, sans-serif;">
+                      {% for phone in design.help_phones %}<a href="tel:{{ phone }}" style="color: #4b5563; text-decoration: none;">{{ phone }}</a>{% if not forloop.last %}{% if forloop.counter|divisibleby:2 %}<br />{% else %}, {% endif %}{% endif %}{% endfor %}
+                    </p>{% endif %}
+                    {% if design.help_email %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0; font-family: 'Outfit', Arial, sans-serif;">
                       📧 Email:<br />
-                      <a href="mailto:training@skillshikshya.com" style="color: #4b5563; text-decoration: none;">training@skillshikshya.com</a>
-                    </p>
+                      <a href="mailto:{{ design.help_email }}" style="color: #4b5563; text-decoration: none;">{{ design.help_email }}</a>
+                    </p>{% endif %}
                   </td>
                 </tr>
               </table>
             </div>
           </td>
         </tr>
+        {% endif %}
         <tr>
           <td style="padding: 0 40px;">
-            {% block closing %}{% endblock %}
+            {% block closing %}{{ closing|safe }}{% endblock %}
             <p style="font-size: 14px; color: #333; line-height: 1.3; margin: 0; font-weight: 600; font-family: 'Outfit', Arial, sans-serif;">Best regards,</p>
-            <p style="font-size: 14px; color: #333; line-height: 1.6; margin: 0 0 32px 0; font-weight: 600; font-family: 'Outfit', Arial, sans-serif;">{% block signoff %}The SkillShikshya Team{% endblock %}</p>
+            <p style="font-size: 14px; color: #333; line-height: 1.6; margin: 0 0 32px 0; font-weight: 600; font-family: 'Outfit', Arial, sans-serif;">{% block signoff %}{{ signoff|default:design.signoff }}{% endblock %}</p>
           </td>
         </tr>
 {% endblock %}

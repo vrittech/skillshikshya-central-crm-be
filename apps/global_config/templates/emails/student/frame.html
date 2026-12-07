@@ -1,8 +1,9 @@
 {% comment %}
-The website's (skillshikshya.com) email design without the words: logo, green
-shadow card, social links and footer. Blocks: subject, preheader, body (table
-rows inside the card). base.html fills it for the student emails; emails a
-counselor writes to a lead put their own text in it.
+The website's (skillshikshya.com) email design without the words: logo, card
+with a coloured shadow, social links, footer and the signature under the card.
+Everything comes from `design` (Email templates › Design). Blocks: subject,
+preheader, body (table rows inside the card). base.html fills it for the
+student emails; emails a counselor writes to a lead put their own text in it.
 {% endcomment %}<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -22,31 +23,31 @@ counselor writes to a lead put their own text in it.
 <table role="presentation" style="width: 100%; border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
   <tr>
     <td style="padding: 20px 10px;">
-      <table role="presentation" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; box-shadow: 0px 6px 0px 0px #1da077; border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
+      <table role="presentation" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; box-shadow: 0px 6px 0px 0px {{ design.brand_color }}; border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
+        {% if design.logo_url %}
         <tr>
           <td style="padding: 40px 40px 20px 40px; text-align: left;">
-            <img src="https://pub-c598c3efc3aa431ea9c675a7a27196a7.r2.dev/green%20png%20copy.png" alt="Skill Shikshya" style="height: 41px; width: 160px; object-fit: cover; display: block; border: 0; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic;" />
+            <img src="{{ design.logo_url }}" alt="{{ org.name }}" style="height: 41px; width: auto; max-width: 220px; display: block; border: 0; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic;" />
           </td>
         </tr>
+        {% endif %}
 {% block body %}{% endblock %}
+        {% if design.socials %}
         <tr>
           <td style="padding: 36px 40px 24px 40px;">
-            <a href="https://www.facebook.com/skillshikshya" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/fb.png?updatedAt=1757533279199" alt="Facebook" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.instagram.com/skillshikshya/" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/insta.png?updatedAt=1757533139585" alt="Instagram" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://api.whatsapp.com/send?phone=+9779868730959" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/wattsaap.png?updatedAt=1757533601848" alt="WhatsApp" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.linkedin.com/company/skillshikshya/" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/linkedin.png?updatedAt=1757533651972" alt="LinkedIn" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://m.me/skillshikshya" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/messenger.png?updatedAt=1757533673088" alt="Messenger" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.youtube.com/@skillshikshyaNP" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/youtube.png?updatedAt=1757533693148" alt="YouTube" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
+            {% for social in design.socials %}{% if social.url and social.icon %}<a href="{{ social.url }}" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="{{ social.icon }}" alt="{{ social.network|capfirst }}" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>{% endif %}{% endfor %}
           </td>
         </tr>
+        {% endif %}
         <tr>
-          <td style="padding: 0 40px 40px 40px;">
-            <p style="font-size: 12px; color: #6b7280; line-height: 1.5; margin: 0 0 8px 0; font-family: 'Outfit', Arial, sans-serif;">Questions or faq? Contact us at <a href="mailto:info@skillshikshya.com" style="color: #10b981; text-decoration: none;">info@skillshikshya.com</a>.</p>
-            <p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 16px 0 4px 0; font-family: 'Outfit', Arial, sans-serif;">Copyright © {% now "Y" %} SkillShikshya. All rights reserved.</p>
-            <p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 0; font-family: 'Outfit', Arial, sans-serif;">Made with <span style="color: #ef4444;">❤️</span> by <a href="https://vrittechnologies.com/" style="color: #10b981; text-decoration: none; font-weight: 800;">Vrit Tech</a></p>
+          <td style="padding: {% if design.socials %}0{% else %}24px{% endif %} 40px 40px 40px;">
+            {% if design.contact_email %}<p style="font-size: 12px; color: #6b7280; line-height: 1.5; margin: 0 0 8px 0; font-family: 'Outfit', Arial, sans-serif;">Questions or faq? Contact us at <a href="mailto:{{ design.contact_email }}" style="color: {{ design.brand_color }}; text-decoration: none;">{{ design.contact_email }}</a>.</p>{% endif %}
+            {% if design.copyright_name %}<p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 16px 0 4px 0; font-family: 'Outfit', Arial, sans-serif;">Copyright © {% now "Y" %} {{ design.copyright_name }}. All rights reserved.</p>{% endif %}
+            {% if design.credit_name %}<p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 0; font-family: 'Outfit', Arial, sans-serif;">Made with <span style="color: #ef4444;">❤️</span> by {% if design.credit_url %}<a href="{{ design.credit_url }}" style="color: {{ design.brand_color }}; text-decoration: none; font-weight: 800;">{{ design.credit_name }}</a>{% else %}<strong>{{ design.credit_name }}</strong>{% endif %}</p>{% endif %}
           </td>
         </tr>
       </table>
+      {% if design.has_signature %}{% include "emails/student/_signature.html" with design=design only %}{% endif %}
     </td>
   </tr>
 </table>

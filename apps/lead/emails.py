@@ -8,12 +8,19 @@
 - Invoice: an invoice or receipt sent again.
 - Teams account: the student's Teams sign-in, sent straight away. The
   password is in the email only; the log keeps it hidden.
+- Course syllabus: to a lead, sent by a counselor from the lead.
+- Enquiry received: to a lead added in the CRM with an email (off unless
+  turned on).
+
+Each workspace can turn these off, change their words and copy others in
+(Email templates › Automatic, see apps.lead.auto_emails); the look comes from
+Email templates › Design.
 
 The emails to students copy the website's (skillshikshya.com) emails: the
 same design, wording and subjects (templates in emails/student/). They have
 no payment link: the website's payment page only knows website enrollments.
 
-No email goes out when a lead is created. Each one is logged in EmailLog
+Each one is logged in EmailLog
 (see apps.global_config.mailer) and shows on the lead's History tab.
 """
 import re
@@ -24,6 +31,7 @@ from django.conf import settings
 
 from apps.global_config.mailer import queue_email, send_now
 from apps.global_config.models import EmailLog
+from apps.lead import auto_emails
 from apps.workspace.models import Workspace
 
 NEPAL = ZoneInfo('Asia/Kathmandu')
@@ -75,11 +83,8 @@ def _name(enrollment):
     return enrollment.student.full_name if enrollment.student else enrollment.lead.display_name
 
 
-def _invoice_cc():
-    """Addresses copied on invoices and receipts (Invoices › Email settings)."""
-    from apps.invoices.services import invoice_cc
-
-    return invoice_cc()
+def _first(name):
+    return (name or '').strip().split(' ')[0]
 
 
 def batch_rows(enrollment):
@@ -102,6 +107,8 @@ def lead_assigned(lead, *, user=None):
     """To the counselor the lead was given to. Not when they gave it to themselves."""
     counselor = lead.assigned_counselor
     if counselor is None or (user is not None and user.pk == counselor.pk):
+        return None
+    if not auto_emails.is_on(EmailLog.Kind.LEAD_ASSIGNED):
         return None
     course = lead.primary_course.name if lead.primary_course_id else ''
     return queue_email(
@@ -131,6 +138,8 @@ def lead_assigned(lead, *, user=None):
 def leads_assigned(counselor, leads, *, user=None):
     """To a counselor given several leads at once (an import): one email for all."""
     if user is not None and user.pk == counselor.pk:
+        return None
+    if not auto_emails.is_on(EmailLog.Kind.LEAD_ASSIGNED):
         return None
     shown = leads[:50]
     slugs = dict(
@@ -199,14 +208,44 @@ def _balance(enrollment):
     return max(enrollment.remaining_amount, Decimal('0'))
 
 
+def _batch_values(enrollment):
+    batch = enrollment.current_batch or enrollment.batch
+    return {'batch': batch.name if batch else '', 'starts_on': day(batch.start_date) if batch else ''}
+
+
+def enrollment_values(enrollment):
+    """The {{variables}} of an email about an enrollment."""
+    name = _name(enrollment)
+    return {
+        'first_name': _first(name),
+        'name': name,
+        'email': recipient(enrollment),
+        'phone': _phone(enrollment),
+        'course': enrollment.course.name,
+        **_batch_values(enrollment),
+        'course_fee': npr(enrollment.listed_fee),
+        'total_to_pay': npr(enrollment.agreed_amount),
+        'balance': npr(_balance(enrollment)),
+    }
+
+
+def _words(kind, values, subject=None):
+    words = auto_emails.filled(kind, values, subject=subject)
+    return words, {'message': words.message, 'closing': words.closing, 'signoff': words.signoff}
+
+
 def enrollment_received(enrollment, *, user=None):
     """To the lead, when an enrollment is saved as pending: the website's "Secure your seat" email."""
+    kind = EmailLog.Kind.ENROLLMENT_PENDING
+    if not auto_emails.is_on(kind):
+        return None
     course = enrollment.course
     discount = _discount(enrollment)
+    words, texts = _words(kind, enrollment_values(enrollment))
     return queue_email(
-        EmailLog.Kind.ENROLLMENT_PENDING,
+        kind,
         to=recipient(enrollment),
-        subject=f'Welcome to Skill Shikshya - Secure Your Seat in {course.name} - Skill Shikshya',
+        subject=words.subject,
         template='lead/emails/enrollment_received.html',
         context={
             'name': _name(enrollment),
@@ -222,6 +261,7 @@ def enrollment_received(enrollment, *, user=None):
                 ('Amount to Pay', npr(enrollment.agreed_amount)),
             ],
             'syllabus': course.syllabus or '',
+            **texts,
         },
         lead=enrollment.lead, enrollment=enrollment, user=user,
         countdown=PENDING_DELAY_SECONDS,
@@ -241,18 +281,23 @@ def _schedule(enrollment):
 
 
 def _invoice_email(kind, enrollment, invoice, *, to, user):
-    """The fee invoice, in the website's invoice email. Its PDF goes with it."""
+    """The fee invoice, in the website's invoice email. Its PDF goes with it.
+
+    The words and CC are Enrollment confirmed's, also when an invoice is sent again.
+    """
+    words_kind = EmailLog.Kind.ENROLLMENT_CONFIRMED
     course = enrollment.course.name
     student = enrollment.student
     paid, balance, discount = _paid(enrollment), _balance(enrollment), _discount(enrollment)
     created = invoice.created_at if invoice else None
+    words, texts = _words(
+        words_kind, enrollment_values(enrollment),
+        subject=None if balance > 0 else 'Invoice for {{course}} - Skill Shikshya',
+    )
     return queue_email(
         kind,
         to=to,
-        subject=(
-            f'Invoice for {course} - Complete Your Payment - Skill Shikshya' if balance > 0
-            else f'Invoice for {course} - Skill Shikshya'
-        ),
+        subject=words.subject,
         template='lead/emails/invoice.html',
         context={
             'name': _name(enrollment),
@@ -278,13 +323,17 @@ def _invoice_email(kind, enrollment, invoice, *, to, user):
             'payment_status': 'Paid' if balance <= 0 else ('Partial' if paid > 0 else 'Pending'),
             'schedule': _schedule(enrollment),
             'due': balance > 0,
+            **texts,
         },
-        lead=enrollment.lead, enrollment=enrollment, invoice=invoice, cc=_invoice_cc(), user=user,
+        lead=enrollment.lead, enrollment=enrollment, invoice=invoice,
+        cc=auto_emails.cc_for(words_kind), user=user,
     )
 
 
 def enrollment_confirmed(enrollment, invoice, *, user=None):
     """To the student, when the enrollment is confirmed: the fee invoice."""
+    if not auto_emails.is_on(EmailLog.Kind.ENROLLMENT_CONFIRMED):
+        return None
     return _invoice_email(
         EmailLog.Kind.ENROLLMENT_CONFIRMED, enrollment, invoice, to=recipient(enrollment), user=user,
     )
@@ -300,7 +349,11 @@ def _next_due(enrollment):
 
 
 def _receipt_email(kind, enrollment, receipt, payment, *, to, amount, total_paid, balance, next_due, user):
-    """A payment's receipt, in the website's "Payment Received" email. The receipt PDF goes with it."""
+    """A payment's receipt, in the website's "Payment Received" email. The receipt PDF goes with it.
+
+    The words and CC are Payment received's, also when a receipt is sent again.
+    """
+    words_kind = EmailLog.Kind.PAYMENT_RECEIVED
     course = enrollment.course.name
     discount = _discount(enrollment)
     if next_due:
@@ -308,10 +361,17 @@ def _receipt_email(kind, enrollment, receipt, payment, *, to, amount, total_paid
         next_payment = f"{npr(next_due['left'])} due on {due_on}" if due_on else npr(next_due['left'])
     else:
         next_payment = ''
+    values = {
+        **enrollment_values(enrollment),
+        'amount': npr(amount),
+        'balance': npr(balance),
+        'receipt_number': receipt.invoice_number if receipt else '',
+    }
+    words, texts = _words(words_kind, values)
     return queue_email(
         kind,
         to=to,
-        subject='Payment Received - Thank You for Your Payment - Skill Shikshya',
+        subject=words.subject,
         template='lead/emails/payment_received.html',
         context={
             'name': _name(enrollment),
@@ -334,13 +394,17 @@ def _receipt_email(kind, enrollment, receipt, payment, *, to, amount, total_paid
                 ('Next Payment', next_payment),
             ],
             'payment_status': 'Paid' if balance <= 0 else 'Partial',
+            **texts,
         },
-        lead=enrollment.lead, enrollment=enrollment, invoice=receipt, cc=_invoice_cc(), user=user,
+        lead=enrollment.lead, enrollment=enrollment, invoice=receipt,
+        cc=auto_emails.cc_for(words_kind), user=user,
     )
 
 
 def payment_received(payment, receipt, *, user=None):
     """To the student, when a payment is received. The receipt goes with it."""
+    if not auto_emails.is_on(EmailLog.Kind.PAYMENT_RECEIVED):
+        return None
     enrollment = payment.enrollment
     return _receipt_email(
         EmailLog.Kind.PAYMENT_RECEIVED, enrollment, receipt, payment, to=recipient(enrollment),
@@ -350,7 +414,10 @@ def payment_received(payment, receipt, *, user=None):
 
 
 def invoice_again(invoice, *, user=None):
-    """An invoice or receipt sent again, as the email it first went out with."""
+    """An invoice or receipt sent again, as the email it first went out with.
+
+    Sent even when the automatic email is turned off: someone asked for it.
+    """
     enrollment = invoice.enrollment
     to = invoice.emailed_to or recipient(enrollment)
     if invoice.type == 'payment':
@@ -366,21 +433,16 @@ def invoice_again(invoice, *, user=None):
 HIDDEN = '•' * 8
 
 
-def _teams_cc():
-    """Addresses copied on Teams sign-in emails (Invoices › Email settings)."""
-    from apps.invoices.services import teams_cc
-
-    return teams_cc()
-
-
 def teams_details(licence, password, *, user=None):
     """To the student: the website's "You're In!" email with their Teams sign-in.
 
     Sent now, never queued; the log keeps the password hidden. Courses ticked
     Coding also get the VS Code install guide.
     """
+    kind = EmailLog.Kind.TEAMS_ACCOUNT
     enrollment = licence.enrollment
     course = enrollment.course
+    words, texts = _words(kind, {**enrollment_values(enrollment), 'teams_account': licence.account})
     context = {
         'name': _name(enrollment),
         'course': course.name,
@@ -394,13 +456,92 @@ def teams_details(licence, password, *, user=None):
             ('Course Enrolled', course.name),
             *batch_rows(enrollment),
         ],
+        **texts,
     }
     return send_now(
-        EmailLog.Kind.TEAMS_ACCOUNT,
+        kind,
         to=recipient(enrollment),
-        subject=f"Welcome to Skill Shikshya - You're In! {course.name} Enrollment Confirmed",
+        subject=words.subject,
         template='lead/emails/teams_account.html',
         context=context,
         hidden_context={'password': HIDDEN},
-        lead=enrollment.lead, enrollment=enrollment, cc=_teams_cc(), user=user,
+        lead=enrollment.lead, enrollment=enrollment, cc=auto_emails.cc_for(kind), user=user,
+    )
+
+
+# Emails to leads -------------------------------------------------------------------
+
+
+def lead_values(lead):
+    """The {{variables}} of an email to a lead."""
+    from apps.lead.lead_mail import _course, _course_fee, _course_name, _next_batch
+
+    name = (lead.full_name or lead.username or '').strip()
+    counselor = lead.assigned_counselor
+    course = _course(lead)
+    return {
+        'first_name': _first(name),
+        'name': name,
+        'email': lead.email or '',
+        'phone': phone_text(lead.phone),
+        'course': _course_name(lead),
+        'counselor': counselor.name if counselor else '',
+        'counselor_phone': phone_text(counselor.phone) if counselor else '',
+        'course_fee': _course_fee(lead),
+        'next_batch': _next_batch(lead),
+        'syllabus_link': (course.syllabus or '') if course else '',
+    }
+
+
+def lead_rows(values):
+    return [
+        ('Full Name', values['name']),
+        ('Email Address', values['email']),
+        ('Phone Number', values['phone']),
+        ('Course', values['course']),
+    ]
+
+
+def enquiry_received(lead, *, user=None):
+    """To a lead added in the CRM with an email, when Enquiry received is turned on."""
+    kind = EmailLog.Kind.ENQUIRY_RECEIVED
+    if not lead.email or not auto_emails.is_on(kind):
+        return None
+    values = lead_values(lead)
+    words, texts = _words(kind, values)
+    return queue_email(
+        kind,
+        to=lead.email,
+        subject=words.subject,
+        template='lead/emails/enquiry_received.html',
+        context={'name': values['name'], 'course': values['course'], 'rows': lead_rows(values), **texts},
+        lead=lead, user=user,
+    )
+
+
+def course_syllabus(lead, *, user=None):
+    """To a lead: their course's syllabus. Replies go to the counselor who sent it."""
+    from apps.lead.lead_mail import _course
+
+    kind = EmailLog.Kind.COURSE_SYLLABUS
+    course = _course(lead)
+    values = lead_values(lead)
+    words, texts = _words(kind, values)
+    return queue_email(
+        kind,
+        to=lead.email or '',
+        subject=words.subject,
+        template='lead/emails/course_syllabus.html',
+        context={
+            'name': values['name'],
+            'course': values['course'],
+            'syllabus': course.syllabus if course else '',
+            'rows': [
+                ('Course', values['course']),
+                ('Course Fee', values['course_fee']),
+                ('Next Batch Starts', values['next_batch']),
+            ],
+            **texts,
+        },
+        lead=lead, user=user, reply_to=(user.email if user else '') or '',
     )

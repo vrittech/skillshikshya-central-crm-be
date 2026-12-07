@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from apps.invoices.views import (
     InvoiceListAPIView, InvoicePdfAPIView, StudentInvoiceListAPIView,
-    cancel_invoice, email_config, resend_invoice,
+    cancel_invoice, resend_invoice,
 )
 
 urlpatterns = [
@@ -17,7 +17,6 @@ urlpatterns = [
         'invoices/<int:pk>/cancel/',
         cancel_invoice, name='invoice-cancel',
     ),
-    path('invoices/email-config/', email_config, name='invoice-email-config'),
     path(
         'students/<int:student_pk>/invoices/',
         StudentInvoiceListAPIView.as_view(), name='student-invoices',

@@ -1,0 +1,13 @@
+{% extends "emails/student/base.html" %}
+{% comment %}To a lead added in the CRM with an email, when Enquiry received is turned on: the website's contact-us reply.{% endcomment %}
+{% block subject %}{{ subject }}{% endblock %}
+{% block preheader %}We have received your enquiry{% if course %} about {{ course }}{% endif %}.{% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Here are your contact details (as submitted):</p>
+    {% include "emails/student/_table.html" with heading="Details" rows=rows design=design only %}
+    {% include "emails/student/_counselling.html" with design=design only %}
+  </td>
+</tr>
+{% endblock %}

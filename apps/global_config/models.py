@@ -185,6 +185,8 @@ class EmailLog(models.Model):
         INVOICE = 'invoice', 'Invoice'
         TEAMS_ACCOUNT = 'teams_account', 'Teams sign-in details'
         LEAD_EMAIL = 'lead_email', 'Email to lead'
+        ENQUIRY_RECEIVED = 'enquiry_received', 'Enquiry received'
+        COURSE_SYLLABUS = 'course_syllabus', 'Course syllabus'
 
     class Status(models.TextChoices):
         QUEUED = 'queued', 'Queued'
@@ -228,3 +230,69 @@ class EmailLog(models.Model):
 
     def __str__(self):
         return f'{self.get_kind_display()} to {self.to_email} ({self.status})'
+
+
+class EmailDesign(WorkspaceSettings):
+    """How the CRM's emails look: logo, colour, social links, help box, footer,
+    signature and the links in the Teams email. A workspace that never saved
+    it uses the default workspace's (see apps.global_config.email_design)."""
+
+    logo_url = models.URLField(max_length=500)
+    brand_color = models.CharField(max_length=7)
+    # [{"network": "facebook", "url": "...", "icon": "..."}], in the order shown.
+    socials = models.JSONField(default=list, blank=True)
+    help_phones = models.JSONField(default=list, blank=True)
+    help_email = models.EmailField(blank=True)
+    contact_email = models.EmailField(blank=True)
+    signoff = models.CharField(max_length=120, blank=True)
+    copyright_name = models.CharField(max_length=120, blank=True)
+    credit_name = models.CharField(max_length=120, blank=True)
+    credit_url = models.URLField(max_length=300, blank=True)
+    counselling_url = models.URLField(max_length=500, blank=True)
+    note_icon_url = models.URLField(max_length=500, blank=True)
+    teams_setup_url = models.URLField(max_length=500, blank=True)
+    vscode_guide_url = models.URLField(max_length=500, blank=True)
+    code_of_conduct_url = models.URLField(max_length=500, blank=True)
+    signature_on = models.BooleanField(default=False)
+    signature_name = models.CharField(max_length=120, blank=True)
+    signature_title = models.CharField(max_length=120, blank=True)
+    signature_phone = models.CharField(max_length=50, blank=True)
+    signature_email = models.EmailField(blank=True)
+    signature_address = models.CharField(max_length=255, blank=True)
+    signature_website = models.CharField(max_length=255, blank=True)
+    signature_photo_url = models.URLField(max_length=500, blank=True)
+
+    class Meta:
+        db_table = 'global_email_design'
+        verbose_name = 'Email design'
+        verbose_name_plural = 'Email design'
+
+
+class AutoEmail(models.Model):
+    """An automatic email's settings in one workspace: on or off, its words and
+    who is copied. A blank subject, message, closing or sign-off uses the
+    built-in text (apps.lead.auto_emails); with no row the email is as built."""
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    kind = models.CharField(max_length=30, choices=EmailLog.Kind.choices)
+    enabled = models.BooleanField(default=True)
+    subject = models.CharField(max_length=255, blank=True)
+    message = models.TextField(blank=True)
+    closing = models.TextField(blank=True)
+    signoff = models.CharField(max_length=120, blank=True)
+    cc = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+
+    class Meta:
+        db_table = 'auto_emails'
+        constraints = [
+            models.UniqueConstraint(fields=['workspace', 'kind'], name='auto_email_once_per_workspace'),
+        ]
+
+    def __str__(self):
+        return self.get_kind_display()

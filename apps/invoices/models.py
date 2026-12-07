@@ -1,7 +1,6 @@
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
-from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import ByEnrollment
 
 
@@ -74,29 +73,3 @@ class Invoice(models.Model):
                 seq = int(last.invoice_number.split('-')[-1]) + 1
             self.invoice_number = f'{prefix}-{seq:06d}'
         super().save(*args, **kwargs)
-
-
-class InvoiceEmailConfig(models.Model):
-    """One row per workspace: who is copied on invoice and Teams emails, and the subject."""
-    workspace = models.OneToOneField(
-        'workspace.Workspace', on_delete=models.CASCADE, related_name='+',
-        default=workspace_for_new_row,
-    )
-    cc_emails = models.JSONField(default=list, blank=True)
-    # Copied on Teams sign-in emails (they carry the password), whether or not
-    # invoice copies are on.
-    teams_cc_emails = models.JSONField(default=list, blank=True)
-    subject_prefix = models.CharField(max_length=100, default='Skill Shikshya')
-    is_active = models.BooleanField(default=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        db_table = 'invoice_email_config'
-
-    def __str__(self):
-        return f'Invoice Email Config (cc={len(self.cc_emails)})'
-
-    @classmethod
-    def load(cls):
-        obj, _ = cls.objects.get_or_create(workspace_id=workspace_or_default())
-        return obj

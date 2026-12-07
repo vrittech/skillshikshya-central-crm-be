@@ -2684,9 +2684,10 @@ class TeamsLicenceTests(APITestCase):
     def test_sign_in_email_is_the_websites_welcome_copied_to_the_teams_list(self):
         from django.core import mail
 
-        from apps.invoices.models import InvoiceEmailConfig
+        from apps.global_config.models import AutoEmail
 
-        InvoiceEmailConfig.objects.create(cc_emails=['accounts@x.com'], teams_cc_emails=['it@x.com'], is_active=False)
+        AutoEmail.objects.create(kind='payment_received', cc=['accounts@x.com'])
+        AutoEmail.objects.create(kind='teams_account', cc=['it@x.com'])
         student = self._student(email='learner@example.com')
         response = self._give(student, self._account('learner2@skillshikshya.com'), password='Temp#1', send_details=True)
         self.assertEqual(response.status_code, 201, response.data)
@@ -4179,9 +4180,9 @@ class EmailTests(SeatTestBase):
     def test_payment_email_carries_the_receipt_and_copies_accounts(self):
         from django.core import mail
 
-        from apps.invoices.models import InvoiceEmailConfig
+        from apps.global_config.models import AutoEmail
 
-        InvoiceEmailConfig.objects.create(pk=1, cc_emails=['accounts@test.com'], is_active=True)
+        AutoEmail.objects.create(kind='payment_received', cc=['accounts@test.com'])
         lead = self._student_lead()
         enrollment = self._enroll(self.batch, lead=lead)
         # The first payment is taken with Confirm: the receipt email goes with the confirmation.
@@ -4258,13 +4259,13 @@ class EmailTests(SeatTestBase):
             self.assertEqual(phone_text(saved), shown, saved)
 
     def test_email_settings_keep_a_teams_copy_list(self):
-        from apps.invoices.services import teams_cc
+        from apps.lead.auto_emails import cc_for
 
-        url = '/api/invoices/email-config/'
-        response = self.client.put(url, {'teams_cc_emails': ['IT@test.com ', 'it@test.com']}, format='json')
+        url = '/api/emails/automatic/teams_account/'
+        response = self.client.put(url, {'cc': ['IT@test.com ', 'it@test.com']}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(teams_cc(), ['it@test.com'])
-        self.assertEqual(self.client.put(url, {'teams_cc_emails': ['not an email']}, format='json').status_code, 400)
+        self.assertEqual(cc_for('teams_account'), ['it@test.com'])
+        self.assertEqual(self.client.put(url, {'cc': ['not an email']}, format='json').status_code, 400)
 
     def test_no_address_keeps_a_not_sent_row_off_the_history(self):
         enrollment = self._enroll(self.batch)
