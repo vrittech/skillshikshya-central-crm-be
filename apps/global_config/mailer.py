@@ -183,7 +183,7 @@ def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=N
 
 
 def send_now(kind, *, to, subject, template, context, hidden_context, lead=None,
-             enrollment=None, user=None):
+             enrollment=None, cc=(), user=None):
     """Send right away and keep the log with `hidden_context` in place of secrets.
 
     Returns the log row; its status says whether the email went.
@@ -194,7 +194,8 @@ def send_now(kind, *, to, subject, template, context, hidden_context, lead=None,
     html, text = render_email(template, context)
     kept_html, kept_text = render_email(template, {**context, **hidden_context})
     log = EmailLog.objects.create(
-        kind=kind, to_email=to, subject=subject, body_html=kept_html, body_text=kept_text, **links,
+        kind=kind, to_email=to, cc=[c for c in cc if c and c != to], subject=subject,
+        body_html=kept_html, body_text=kept_text, **links,
     )
     try:
         deliver(log, html=html, text=text)

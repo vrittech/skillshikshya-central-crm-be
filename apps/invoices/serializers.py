@@ -29,7 +29,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
 
 class InvoiceEmailConfigSerializer(serializers.ModelSerializer):
+    cc_emails = serializers.ListField(child=serializers.EmailField(), required=False)
+    teams_cc_emails = serializers.ListField(child=serializers.EmailField(), required=False)
+
     class Meta:
         model = InvoiceEmailConfig
-        fields = ['cc_emails', 'subject_prefix', 'is_active', 'updated_at']
+        fields = ['cc_emails', 'teams_cc_emails', 'subject_prefix', 'is_active', 'updated_at']
         read_only_fields = ['updated_at']

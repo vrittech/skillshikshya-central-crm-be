@@ -1,11 +1,24 @@
-{% extends "emails/base.html" %}
-{% block subject %}Payment received: {{ amount }}{% endblock %}
+{% extends "emails/student/base.html" %}
+{% comment %}The receipt: sent when a payment is received, and when a receipt is sent again.{% endcomment %}
+{% block subject %}Payment Received - Thank You for Your Payment{% endblock %}
 {% block preheader %}We have received {{ amount }} for {{ course }}.{% endblock %}
-{% block title %}Payment received{% endblock %}
-{% block content %}
-<p style="margin:0 0 12px;">Dear {{ name }},</p>
-<p style="margin:0;">Thank you. We have received your payment of <strong>{{ amount }}</strong> for <strong>{{ course }}</strong>.</p>
-{% include "emails/_details.html" with rows=rows %}
-{% if next_due %}<p style="margin:0 0 12px;">Next payment: <strong>{{ next_due.amount }}</strong>{% if next_due.due_on %} due on <strong>{{ next_due.due_on }}</strong>{% endif %}.</p>{% else %}<p style="margin:0 0 12px;">Your course fee is fully paid.</p>{% endif %}
-{% if receipt %}<p style="margin:0;">Your receipt <strong>{{ receipt.invoice_number }}</strong> is attached to this email. Please keep it for your records.</p>{% endif %}
+{% block intro %}
+<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Thank you! We have successfully received your payment for {{ course }}.</p>
 {% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    {% include "emails/student/_table.html" with heading="Payment Confirmation" rows=confirmation_rows only %}
+    {% include "emails/student/_table.html" with heading="Payment Information" rows=info_rows status_label="Payment Status" status=payment_status only %}
+    {% if receipt_number %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Your receipt <strong>{{ receipt_number }}</strong> is attached to this email.</p>{% endif %}
+    {% include "emails/student/_heading.html" with text="NEXT STEPS:" only %}
+    <table role="presentation" style="width: 100%; margin: 0 0 24px 0;">
+      {% include "emails/student/_bullet.html" with text="If you have a remaining balance, you can make additional payments." only %}
+      {% include "emails/student/_bullet.html" with text="Course materials and access will be provided based on your payment status" only %}
+      {% include "emails/student/_bullet.html" with text="Keep this email as your payment receipt" only %}
+    </table>
+  </td>
+</tr>
+{% endblock %}
+{% block closing %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Thank you for choosing Skill Shikshya for your learning journey!</p>{% endblock %}
+{% block signoff %}SkillShikshya Accounts Department.{% endblock %}
