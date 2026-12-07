@@ -6,12 +6,13 @@ from django.http import HttpResponse
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
-from rest_framework.filters import SearchFilter, OrderingFilter
+from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
+from apps.global_config.search import SearchFilter
 from apps.account.models import User
 from apps.account.filters import UserFilter
 from apps.account.serializers.user_serializer import UserMiniSerializer, UserSerializer

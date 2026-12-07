@@ -613,6 +613,8 @@ class CompleteFollowUpSerializer(serializers.Serializer):
     purpose = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
     # next=dead
     dead_reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
+    # How long they talked: logs a call of that length, like Log call.
+    talk_seconds = serializers.IntegerField(min_value=0, max_value=4 * 60 * 60, required=False, default=0)
 
     def validate(self, attrs):
         if attrs['next'] == 'follow_up' and not attrs.get('scheduled_at'):

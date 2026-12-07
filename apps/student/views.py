@@ -7,12 +7,13 @@ from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from rest_framework.filters import SearchFilter, OrderingFilter
+from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
+from apps.global_config.search import SearchFilter
 from apps.student.models import Student, StudentDocument, Attendance
 from apps.student.serializers import (
     StudentSerializer, StudentListSerializer, StudentDocumentSerializer, AttendanceSerializer,
