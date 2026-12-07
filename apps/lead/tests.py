@@ -5056,3 +5056,208 @@ class AnyPhoneNumberTests(APITestCase):
         response = self.client.patch(f'/api/leads/{lead_id}/', {'phone': '+1 (212) 555-0199'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(Lead.objects.get(pk=lead_id).phone, '+1 (212) 555-0199')
+
+
+class LeadEmailTests(SeatTestBase):
+    """Emails a counselor writes to leads: templates, {{variables}}, preview, send and History."""
+
+    RIGHTS = [
+        'lead.view_lead', 'lead.view_emailtemplate', 'lead.add_emailtemplate',
+        'lead.change_emailtemplate', 'lead.delete_emailtemplate', 'lead.send_email',
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.me = give_rights(
+            User.objects.create_user(email='gita@skillshikshya.com', name='Gita Rai', password='x', phone='9801234567'),
+            *self.RIGHTS,
+        )
+        self.client.force_authenticate(self.me)
+        self.next_batch.start_date = date.today() + timedelta(days=10)
+        self.next_batch.save(update_fields=['start_date'])
+        self.lead = Lead.objects.create(
+            full_name='Sita Sharma', phone='9860534340', email='sita@example.com',
+            primary_course=self.course, assigned_counselor=self.me,
+        )
+
+    def _template(self, **fields):
+        body = {
+            'name': 'Welcome', 'subject': 'About {{course}}, {{first_name}}',
+            'body': '<p>Hi {{first_name}},</p><p>Call me on {{my_phone}}.</p>', **fields,
+        }
+        return self.client.post('/api/email-templates/', body, format='json')
+
+    def _logs(self):
+        from apps.global_config.models import EmailLog
+
+        return list(EmailLog.objects.filter(kind='lead_email').order_by('id'))
+
+    def test_a_template_is_saved_clean_with_only_known_variables(self):
+        from apps.lead.models import EmailTemplate
+
+        response = self._template(body=(
+            '<p onclick="x()">Hi <b>{{first_name}}</b> <span data-variable="course">{{course}}</span>'
+            '<a href="javascript:alert(1)">bad</a> <a href="https://skillshikshya.com">site</a></p>'
+            '<script>alert(1)</script><img src="x">'
+        ))
+        self.assertEqual(response.status_code, 201, response.data)
+        saved = EmailTemplate.objects.get(pk=response.data['id'])
+        self.assertEqual(saved.body, (
+            '<p>Hi <strong>{{first_name}}</strong> {{course}}bad '
+            '<a href="https://skillshikshya.com">site</a></p>'
+        ))
+        self.assertEqual((saved.created_by, saved.updated_by), (self.me, self.me))
+
+        same_name = self._template(name='  welcome ')
+        self.assertEqual(same_name.status_code, 400)
+        self.assertIn('name', same_name.data)
+        unknown = self._template(name='Other', subject='Hi {{nickname}}')
+        self.assertEqual(unknown.status_code, 400)
+        self.assertEqual(unknown.data['subject'], ['Unknown variable: {{nickname}}'])
+        empty = self._template(name='Empty', body='<p> </p><p></p>')
+        self.assertEqual(empty.data['body'], ['Write the email.'])
+
+    def test_templates_list_the_most_used_first(self):
+        first = self._template(name='A first').data['id']
+        second = self._template(name='B second').data['id']
+        self.client.post(f'/api/leads/{self.lead.id}/send-email/', {
+            'subject': 'x', 'body': '<p>x</p>', 'template': second,
+        }, format='json')
+        ids = [t['id'] for t in self.client.get('/api/email-templates/').data]
+        self.assertLess(ids.index(second), ids.index(first))
+        found = self.client.get('/api/email-templates/', {'search': 'second'}).data
+        self.assertEqual([t['id'] for t in found], [second])
+        keys = [v['key'] for v in self.client.get('/api/email-templates/variables/').data]
+        self.assertEqual(keys[:3], ['first_name', 'name', 'phone'])
+
+    def test_preview_fills_the_leads_details_and_says_what_is_missing(self):
+        self.lead.branch = None
+        self.lead.save(update_fields=['branch'])
+        response = self.client.post('/api/email-templates/preview/', {
+            'lead': self.lead.id,
+            'subject': 'Hi {{first_name}}, {{course}} starts {{next_batch}}',
+            'body': '<p>Fee {{course_fee}}. Me: {{my_name}}, {{my_phone}}. Branch: {{branch}}. {{oops}}</p>',
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        start = (date.today() + timedelta(days=10)).strftime('%-d %b %Y')
+        self.assertEqual(response.data['subject'], f'Hi Sita, Python starts {start}')
+        html = response.data['html']
+        for text in ('NPR 30,000', 'Gita Rai', '980-1234567', 'skillshikshya', '{{oops}}'):
+            self.assertIn(text, html)
+        self.assertEqual(response.data['missing'], [{'key': 'branch', 'label': 'Branch'}])
+        self.assertEqual(response.data['unknown'], ['oops'])
+        self.assertEqual(response.data['to'], 'sita@example.com')
+        self.assertEqual(
+            (response.data['values']['course'], response.data['values']['email'], response.data['values']['branch']),
+            ('Python', 'sita@example.com', ''),
+        )
+
+        sample = self.client.post('/api/email-templates/preview/', {
+            'subject': 'Hi {{first_name}}', 'body': '<p>{{my_email}}</p>',
+        }, format='json').data
+        self.assertEqual(sample['subject'], 'Hi Sita')
+        self.assertIn('gita@skillshikshya.com', sample['html'])
+
+    def test_a_blank_value_does_not_leave_a_space_before_punctuation(self):
+        from apps.lead.lead_mail import fill
+
+        self.assertEqual(fill('Hi {{first_name}}, ok', {'first_name': ''}, html=False), 'Hi, ok')
+        self.assertEqual(fill('<p>Dear {{name}}</p>', {'name': ''}, html=True), '<p>Dear</p>')
+        self.assertEqual(fill('Hi {{name}} there', {'name': ''}, html=False), 'Hi  there')
+        self.assertEqual(fill('{{name}}', {'name': '<b>&'}, html=True), '&lt;b&gt;&amp;')
+        self.assertEqual(fill('<p>on <strong>{{x}}</strong>. Fee</p>', {'x': ''}, html=True), '<p>on. Fee</p>')
+        self.assertEqual(fill('Hi {{oops}}', {}, html=False), 'Hi {{oops}}')
+
+    def test_sending_emails_the_lead_and_replies_go_to_the_sender(self):
+        from django.core import mail
+        from apps.global_config.tasks import send_email_task
+
+        template = self._template().data['id']
+        response = self.client.post(f'/api/leads/{self.lead.id}/send-email/', {
+            'subject': 'About {{course}}, {{first_name}}',
+            'body': '<p>Hi {{first_name}},</p><p>Call me on {{my_phone}}.</p>',
+            'template': template,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        [log] = self._logs()
+        self.assertEqual(
+            (log.to_email, log.reply_to, log.subject, log.lead, log.created_by),
+            ('sita@example.com', 'gita@skillshikshya.com', 'About Python, Sita', self.lead, self.me),
+        )
+        self.assertIn('Hi Sita,', log.body_html)
+        self.assertIn('green%20png%20copy.png', log.body_html)  # the website's design
+        send_email_task.apply(args=(log.id,))
+        [sent] = mail.outbox
+        self.assertEqual((sent.to, sent.reply_to), (['sita@example.com'], ['gita@skillshikshya.com']))
+        self.assertIn('Call me on 980-1234567.', sent.body)
+
+        from apps.lead.models import EmailTemplate
+
+        self.assertEqual(EmailTemplate.objects.get(pk=template).use_count, 1)
+        [item] = self.client.get(f'/api/leads/{self.lead.id}/timeline/', {'kind': 'email'}).data['results']
+        self.assertEqual((item['title'], item['email'], item['by']), ('Email sent', log.id, 'Gita Rai'))
+        self.assertIn('About Python, Sita', item['detail'])
+        shown = self.client.get(f'/api/leads/{self.lead.id}/emails/{log.id}/').data
+        self.assertEqual((shown['subject'], shown['status']), ('About Python, Sita', 'sent'))
+        self.assertIn('Hi Sita,', shown['body_html'])
+
+    def test_an_address_typed_in_is_saved_on_a_lead_with_none(self):
+        lead = Lead.objects.create(full_name='Hari', phone='9800000999')
+        url = f'/api/leads/{lead.id}/send-email/'
+        body = {'subject': 'Hi', 'body': '<p>Hi {{first_name}}</p>'}
+        self.assertEqual(self.client.post(url, body, format='json').data['to'], [
+            'This lead has no email address. Type one in.',
+        ])
+        response = self.client.post(url, {**body, 'to': 'hari@example.com'}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        lead.refresh_from_db()
+        self.assertEqual(lead.email, 'hari@example.com')
+
+    def test_bulk_email_fills_each_lead_and_skips_leads_with_no_email(self):
+        ram = Lead.objects.create(full_name='Ram Thapa', phone='9800000111', email='ram@example.com')
+        none = Lead.objects.create(full_name='No Mail', phone='9800000222')
+        body = {
+            'leads': [self.lead.id, ram.id, none.id],
+            'subject': 'Hi {{first_name}}', 'body': '<p>{{course}} for {{name}}</p>',
+        }
+        check = self.client.post('/api/leads/bulk-email/', {**body, 'dry_run': True}, format='json').data
+        self.assertEqual(check['sending'], 2)
+        self.assertEqual(check['no_email'], [{'id': none.id, 'name': 'No Mail'}])
+        self.assertEqual(check['missing'], [{'key': 'course', 'label': 'Course', 'leads': 1}])
+        empty_check = self.client.post('/api/leads/bulk-email/', {
+            'leads': [ram.id], 'subject': '', 'body': '', 'dry_run': True,
+        }, format='json')
+        self.assertEqual(empty_check.status_code, 200, empty_check.data)
+
+        response = self.client.post('/api/leads/bulk-email/', body, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['sent'], 2)
+        self.assertEqual(response.data['skipped'], [{'id': none.id, 'name': 'No Mail', 'reason': 'No email address'}])
+        self.assertEqual(
+            [(log.to_email, log.subject) for log in self._logs()],
+            [('sita@example.com', 'Hi Sita'), ('ram@example.com', 'Hi Ram')],
+        )
+        too_many = self.client.post('/api/leads/bulk-email/', {**body, 'leads': list(range(1, 202))}, format='json')
+        self.assertEqual(too_many.status_code, 400)
+
+    def test_users_without_the_rights_cannot_send_or_change_templates(self):
+        viewer = give_rights(User.objects.create_user(email='v@test.com', name='V', password='x'), 'lead.view_lead')
+        self.client.force_authenticate(viewer)
+        body = {'subject': 'x', 'body': '<p>x</p>'}
+        self.assertEqual(self.client.post(f'/api/leads/{self.lead.id}/send-email/', body, format='json').status_code, 403)
+        self.assertEqual(self.client.post('/api/leads/bulk-email/', {**body, 'leads': [self.lead.id]}, format='json').status_code, 403)
+        self.assertEqual(self._template().status_code, 403)
+        self.assertEqual(self.client.get('/api/email-templates/').status_code, 403)
+        self.assertEqual(self.client.post('/api/email-templates/preview/', body, format='json').status_code, 403)
+        self.assertEqual(self.client.get('/api/email-templates/variables/').status_code, 200)
+
+    def test_roles_that_work_leads_can_email(self):
+        from django.contrib.auth.models import Group
+
+        for name in ('Counselor', 'Branch Manager', 'Front Desk'):
+            group = Group.objects.filter(name=name).first()
+            if group is not None:
+                self.assertTrue(group.permissions.filter(codename='send_email').exists(), name)
+        accountant = Group.objects.filter(name='Accountant').first()
+        if accountant is not None:
+            self.assertFalse(accountant.permissions.filter(codename='send_email').exists())

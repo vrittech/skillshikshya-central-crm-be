@@ -13,7 +13,7 @@ from apps.lead.views import (
     AdjustmentViewSet, EnrollmentReminderViewSet, TeamsLicenceViewSet, TeamsAccountViewSet,
     GlobalCallViewSet,
     LeadCallViewSet, LeadActivityViewSet, FollowUpViewSet, LeadDocumentViewSet, VoiceNoteViewSet,
-    NotificationViewSet,
+    NotificationViewSet, EmailTemplateViewSet,
     GlobalFollowUpViewSet, GlobalEnrollmentViewSet, GlobalPaymentViewSet,
     GlobalCallViewSet,
 )
@@ -30,6 +30,7 @@ router.register(r'lead-priorities', LeadPriorityViewSet)
 router.register(r'lead-tags', LeadTagViewSet)
 router.register(r'payment-accounts', PaymentAccountViewSet)
 router.register(r'notifications', NotificationViewSet)
+router.register(r'email-templates', EmailTemplateViewSet)
 router.register(r'leads', LeadViewSet)
 router.register(r'followups', GlobalFollowUpViewSet)
 router.register(r'enrollments', GlobalEnrollmentViewSet)

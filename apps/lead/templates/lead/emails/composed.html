@@ -1,0 +1,11 @@
+{% extends "emails/student/frame.html" %}
+{% comment %}An email a counselor wrote to a lead: their text (cleaned and styled by apps.lead.lead_mail) in the website's design.{% endcomment %}
+{% block subject %}{{ subject }}{% endblock %}
+{% block preheader %}{{ preheader }}{% endblock %}
+{% block body %}
+        <tr>
+          <td style="padding: 0 40px 8px 40px; font-size: 14px; color: #4b5563; line-height: 1.6; font-family: 'Outfit', Arial, sans-serif;">
+            {{ body|safe }}
+          </td>
+        </tr>
+{% endblock %}

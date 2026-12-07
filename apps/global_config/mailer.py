@@ -106,6 +106,8 @@ def _from_address(org):
 
 
 def _reply_to(log, org):
+    if log.reply_to:
+        return [log.reply_to]
     return [org.email] if org.email else []
 
 

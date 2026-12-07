@@ -184,6 +184,7 @@ class EmailLog(models.Model):
         PAYMENT_RECEIVED = 'payment_received', 'Payment received'
         INVOICE = 'invoice', 'Invoice'
         TEAMS_ACCOUNT = 'teams_account', 'Teams sign-in details'
+        LEAD_EMAIL = 'lead_email', 'Email to lead'
 
     class Status(models.TextChoices):
         QUEUED = 'queued', 'Queued'
@@ -195,6 +196,8 @@ class EmailLog(models.Model):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
     to_email = models.EmailField()
     cc = models.JSONField(default=list, blank=True)
+    # Replies go here instead of the organisation's email: the counselor who wrote it.
+    reply_to = models.EmailField(blank=True, default='')
     subject = models.CharField(max_length=255)
     body_html = models.TextField()
     body_text = models.TextField()

@@ -2,15 +2,18 @@
 
 Read-only: it is built from the records the other steps already keep
 (enquiries and their stage changes, calls, notes, follow-ups, enrollment
-history, payments, invoices, reminders, documents and voice notes).
-Nothing is stored for it. Emails the system sends are left out: nobody
-did anything there.
+history, payments, invoices, reminders, documents, voice notes and emails
+a counselor wrote). Nothing is stored for it. Emails the system sends on its
+own are left out: nobody did anything there.
 
 Each item: id, kind, at, title, detail, by, course, enrollment, enquiry,
-voice_note, call_recording, amount, duration_seconds, before, after. `kind`
-is one of KINDS, so the screen can show one kind at a time. call_recording is
-the call's id when the call has a recording (played at calls/{id}/recording/).
+voice_note, call_recording, email, amount, duration_seconds, before, after.
+`kind` is one of KINDS, so the screen can show one kind at a time.
+call_recording is the call's id when the call has a recording (played at
+calls/{id}/recording/). email is the id of an email to the lead (shown at
+leads/{id}/emails/{email}/).
 """
+from apps.global_config.models import EmailLog
 from apps.invoices.models import Invoice
 from apps.lead.models import (
     EnquiryStageChange, EnrollmentHistory, FollowUp, LeadActivity, LeadCall, LeadChange,
@@ -19,7 +22,7 @@ from apps.lead.models import (
 
 KINDS = [
     'lead', 'enquiry', 'call', 'note', 'follow_up', 'voice_note', 'enrollment', 'batch',
-    'money', 'teams', 'reminder', 'document',
+    'money', 'teams', 'reminder', 'document', 'email',
 ]
 
 Action = EnrollmentHistory.Action
@@ -59,6 +62,7 @@ KIND_RIGHTS = {
     'reminder': 'lead.view_enrollment',
     'money': 'lead.view_payment',
     'document': 'lead.view_leaddocument',
+    'email': 'lead.view_lead',
 }
 assert set(KIND_RIGHTS) == set(KINDS)
 
@@ -69,6 +73,12 @@ def visible_kinds(user):
 
     return {kind for kind, right in KIND_RIGHTS.items() if can(user, right)}
 
+EMAIL_TITLE = {
+    EmailLog.Status.QUEUED: 'Email sending',
+    EmailLog.Status.SENT: 'Email sent',
+    EmailLog.Status.FAILED: 'Email not sent',
+    EmailLog.Status.SKIPPED: 'Email not sent',
+}
 INVOICE_TITLE = {Invoice.Type.ENROLLMENT: 'Fee invoice', Invoice.Type.PAYMENT: 'Receipt'}
 
 
@@ -93,6 +103,7 @@ def _item(kind, key, at, title, **extra):
         'enquiry': extra.pop('enquiry', None),
         'voice_note': extra.pop('voice_note', None),
         'call_recording': extra.pop('call_recording', None),
+        'email': extra.pop('email', None),
         'amount': extra.pop('amount', None),
         'duration_seconds': extra.pop('duration_seconds', None),
         'before': extra.pop('before', None),
@@ -256,6 +267,14 @@ def lead_timeline(lead):
     for d in LeadDocument.objects.filter(lead=lead).select_related('uploaded_by'):
         items.append(_item(
             'document', d.pk, d.uploaded_at, d.document_type, by=_name(d.uploaded_by),
+        ))
+
+    emails = EmailLog.objects.filter(lead=lead, kind=EmailLog.Kind.LEAD_EMAIL).select_related('created_by')
+    for m in emails:
+        items.append(_item(
+            'email', m.pk, m.created_at, EMAIL_TITLE.get(m.status, 'Email'),
+            detail=_join(m.subject, f'To {m.to_email}' if m.to_email else '', m.error if m.status == 'failed' else ''),
+            by=_name(m.created_by), email=m.pk,
         ))
 
     items.sort(key=lambda i: i['at'], reverse=True)

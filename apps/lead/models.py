@@ -1656,3 +1656,38 @@ class Notification(models.Model):
 
     def __str__(self):
         return f'{self.title} → {self.recipient.email}'
+
+
+class EmailTemplate(models.Model):
+    """A saved email anyone who works leads can pick, change and send.
+
+    `body` is cleaned HTML (see apps.lead.lead_mail.clean_html). Variables are
+    written {{key}} in the subject and body and filled per lead when sent.
+    """
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    name = models.CharField(max_length=120)
+    subject = models.CharField(max_length=255)
+    body = models.TextField()
+    use_count = models.PositiveIntegerField(default=0, editable=False)
+    last_used_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='+',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_email_templates'
+        ordering = ['-use_count', 'name']
+        permissions = [('send_email', 'Can email leads')]
+
+    def __str__(self):
+        return self.name
