@@ -25,7 +25,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
-    PaymentAccount, EnquiryStageChange,
+    PaymentAccount, EnquiryStageChange, EmailTemplate,
 )
 from apps.lead.serializers import (
     LeadImportSerializer,
@@ -47,6 +47,8 @@ from apps.lead.serializers import (
     LeadListSerializer, LeadMinSerializer,
     GlobalFollowUpSerializer, GlobalEnrollmentSerializer, GlobalPaymentSerializer,
     GlobalCallSerializer, check_assignee,
+    EmailTemplateSerializer, EmailPreviewSerializer, SendEmailSerializer, BulkEmailSerializer,
+    SentEmailSerializer,
 )
 from apps.lead.filters import (
     LearningModeFilter, InstitutionFilter,
@@ -59,7 +61,7 @@ from apps.lead.filters import (
     GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
 )
 from apps.global_config.pagination import CustomPagination
-from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs
+from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
 from apps.lead.followup_time import reminder_for
 
 # Left out of a lead row's last activity: calls have their own column, the rest are the system's.
@@ -335,6 +337,59 @@ class LeadTagViewSet(ConfigViewSet):
 ACTIVITY_SORTS = {'last_call_at', 'last_other_at'}
 
 
+class EmailTemplateViewSet(ReadRights, viewsets.ModelViewSet):
+    """Saved emails anyone who works leads can use and change.
+    Most used first; ?search= finds a name or subject."""
+
+    read_perm = 'lead.view_emailtemplate'
+    read_perms = {'variables': OPEN}
+    queryset = EmailTemplate.objects.select_related('created_by', 'updated_by')
+    serializer_class = EmailTemplateSerializer
+    pagination_class = None
+    filter_backends = [SearchFilter]
+    search_fields = ['name', 'subject']
+
+    def get_permissions(self):
+        if self.action == 'preview':
+            return [IsAuthenticated(), needs_any(
+                'lead.send_email', 'lead.add_emailtemplate', 'lead.change_emailtemplate',
+            )()]
+        if self.action in ['create', 'update', 'partial_update', 'destroy']:
+            return [IsAuthenticated(), IsStaffOrHasPermission()]
+        return [IsAuthenticated()]
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user, updated_by=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(updated_by=self.request.user)
+
+    @action(detail=False, methods=['get'])
+    def variables(self, request):
+        """The {{variables}} an email can use, with an example of each."""
+        from apps.lead.lead_mail import variables_list
+
+        return Response(variables_list())
+
+    @action(detail=False, methods=['post'])
+    def preview(self, request):
+        """The email as it would go out: filled for `lead`, else with example values.
+        `missing` are variables used that this lead has no value for; `unknown` are
+        not variables; `values` has every variable's value."""
+        from apps.lead import lead_mail
+
+        body = EmailPreviewSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        lead = lead_or_404(data['lead']) if data.get('lead') else None
+        composed, values = lead_mail.preview(data['subject'], data['body'], lead=lead, me=request.user)
+        return Response({
+            'subject': composed.subject, 'html': composed.html,
+            'missing': composed.missing, 'unknown': composed.unknown,
+            'values': values, 'to': (lead.email or '') if lead else '',
+        })
+
+
 class LeadOrdering(OrderingFilter):
     """The usual ?ordering=, with the activity sorts on the list only, nulls last."""
 
@@ -507,6 +562,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action == 'assign_me':
             return [IsAuthenticated(), needs('lead.add_leadcall')()]
+        if self.action in ['send_email', 'bulk_email']:
+            return [IsAuthenticated(), needs('lead.send_email')()]
         if self.action in [
             'create', 'update', 'partial_update', 'destroy', 'import_preview', 'import_leads',
         ]:
@@ -701,6 +758,58 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         if kind:
             items = [i for i in items if i['kind'] == kind]
         return Response({'count': len(items), 'results': items})
+
+    @action(detail=True, methods=['post'], url_path='send-email')
+    def send_email(self, request, pk=None):
+        """Email the lead. `to` is needed only when the lead has no email; it is saved on the lead."""
+        from apps.lead import lead_mail
+
+        lead = self.get_object()
+        body = SendEmailSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        if not (data.get('to') or lead.email):
+            raise ValidationError({'to': ['This lead has no email address. Type one in.']})
+        log = lead_mail.send_to_lead(
+            lead, request.user, subject=data['subject'], body=data['body'],
+            template=data.get('template'), to=data.get('to'),
+        )
+        return Response({'id': log.id, 'to': log.to_email, 'status': log.status}, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='bulk-email')
+    def bulk_email(self, request):
+        """One email to each picked lead (at most 200), filled with its own details.
+        dry_run=true only says who would get it and what is missing."""
+        from apps.lead import lead_mail
+
+        body = BulkEmailSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        order = {pk: i for i, pk in enumerate(data['leads'])}
+        leads = sorted(
+            self.get_queryset().filter(pk__in=data['leads']).select_related('branch'),
+            key=lambda lead: order[lead.pk],
+        )
+        if data['dry_run']:
+            return Response(lead_mail.check_bulk(
+                leads, request.user, subject=data.get('subject', ''), body=data.get('body', ''),
+            ))
+        result = lead_mail.send_to_leads(
+            leads, request.user, subject=data['subject'], body=data['body'], template=data.get('template'),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'], url_path=r'emails/(?P<email_id>\d+)')
+    def sent_email(self, request, pk=None, email_id=None):
+        """An email written to this lead, as it went out."""
+        from apps.global_config.models import EmailLog
+
+        lead = self.get_object()
+        log = get_object_or_404(
+            EmailLog.objects.select_related('created_by'),
+            pk=email_id, lead=lead, kind=EmailLog.Kind.LEAD_EMAIL,
+        )
+        return Response(SentEmailSerializer(log).data)
 
     @action(detail=True, methods=['post'])
     def purge(self, request, pk=None):

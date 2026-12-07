@@ -62,6 +62,19 @@ def needs(perm):
     return Needs
 
 
+def needs_any(*perms):
+    """Permission class for one action: staff, or a user with any of these permissions."""
+
+    class NeedsAny(BasePermission):
+        def has_permission(self, request, view):
+            user = request.user
+            return bool(user and user.is_authenticated and (
+                user.is_staff or any(user.has_perm(perm) for perm in perms)
+            ))
+
+    return NeedsAny
+
+
 # Reads -----------------------------------------------------------------
 #
 # A read (GET, HEAD, OPTIONS) needs a view right, the same way a save needs

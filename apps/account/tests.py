@@ -148,6 +148,7 @@ class DefaultRolesMigrationTests(APITestCase):
             'lead': importlib.import_module('apps.lead.migrations.0042_enrollment_agent').ROLE_RIGHTS,
             'branch': importlib.import_module('apps.account.migrations.0012_digital_marketing_role').ROLE_RIGHTS,
         }
+        lead_emails = importlib.import_module('apps.lead.migrations.0058_email_templates')
         for name, models in _role_migration().DEFAULT_ROLES.items():
             expected = {
                 (app_label, codename)
@@ -156,6 +157,9 @@ class DefaultRolesMigrationTests(APITestCase):
             for label, actions in models.items():
                 app_label, model = label.split('.')
                 expected |= {(app_label, f'{action}_{model}') for action in actions}
+            # Roles that change leads also got the email rights.
+            if ('lead', 'change_lead') in expected:
+                expected |= {('lead', codename) for codename in lead_emails.RIGHTS}
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

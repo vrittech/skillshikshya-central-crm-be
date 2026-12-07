@@ -22,7 +22,7 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'student', 'studentdocument', 'attendance',
         'coursebatch', 'batch', 'batchcost', 'batchclosing',
         'installment', 'paymentplan', 'adjustment', 'invoice',
-        'voicenote', 'teamslicence', 'teamsaccount',
+        'voicenote', 'teamslicence', 'teamsaccount', 'emailtemplate',
     ]).exclude(content_type__app_label='auth').exclude(codename='move_branch')
     serializer_class = PermissionSerializer
     permission_classes = [IsAdminUser]

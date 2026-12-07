@@ -1,32 +1,10 @@
+{% extends "emails/student/frame.html" %}
 {% comment %}
-Student emails, in the website's (skillshikshya.com) email design: logo, green
-shadow card, NEED HELP box, social links. Blocks: subject, preheader, intro,
-content (table rows), closing, signoff. `name` is the student's name.
-{% endcomment %}<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<meta name="color-scheme" content="light">
-<title>{% block subject %}{% endblock %}</title>
-<!--[if !mso]><!-->
-<style>
-  @import url("https://fonts.googleapis.com/css2?family=Fustat:wght@200..800&display=swap");
-  @import url("https://fonts.googleapis.com/css2?family=Outfit:wght@100..900&display=swap");
-</style>
-<!--<![endif]-->
-</head>
-<body style="margin: 0; padding: 0; font-family: 'Outfit', Arial, sans-serif; background-color: #f4f4f4; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%;">
-<div style="display: none; max-height: 0; overflow: hidden; opacity: 0; color: transparent;">{% block preheader %}{% endblock %}</div>
-<table role="presentation" style="width: 100%; border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
-  <tr>
-    <td style="padding: 20px 10px;">
-      <table role="presentation" style="width: 100%; max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; box-shadow: 0px 6px 0px 0px #1da077; border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
-        <tr>
-          <td style="padding: 40px 40px 20px 40px; text-align: left;">
-            <img src="https://pub-c598c3efc3aa431ea9c675a7a27196a7.r2.dev/green%20png%20copy.png" alt="Skill Shikshya" style="height: 41px; width: 160px; object-fit: cover; display: block; border: 0; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic;" />
-          </td>
-        </tr>
+Student emails, in the website's (skillshikshya.com) email design (frame.html).
+Blocks: subject, preheader, intro, content (table rows), closing, signoff.
+`name` is the student's name.
+{% endcomment %}
+{% block body %}
         <tr>
           <td style="padding: 0 40px 8px 40px;">
             <p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Dear {{ name }},</p>
@@ -66,26 +44,4 @@ content (table rows), closing, signoff. `name` is the student's name.
             <p style="font-size: 14px; color: #333; line-height: 1.6; margin: 0 0 32px 0; font-weight: 600; font-family: 'Outfit', Arial, sans-serif;">{% block signoff %}The SkillShikshya Team{% endblock %}</p>
           </td>
         </tr>
-        <tr>
-          <td style="padding: 36px 40px 24px 40px;">
-            <a href="https://www.facebook.com/skillshikshya" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/fb.png?updatedAt=1757533279199" alt="Facebook" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.instagram.com/skillshikshya/" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/insta.png?updatedAt=1757533139585" alt="Instagram" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://api.whatsapp.com/send?phone=+9779868730959" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/wattsaap.png?updatedAt=1757533601848" alt="WhatsApp" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.linkedin.com/company/skillshikshya/" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/linkedin.png?updatedAt=1757533651972" alt="LinkedIn" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://m.me/skillshikshya" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/messenger.png?updatedAt=1757533673088" alt="Messenger" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-            <a href="https://www.youtube.com/@skillshikshyaNP" style="display: inline-block; margin-right: 12px; text-decoration: none;"><img src="https://ik.imagekit.io/nxb9qwf3j456/youtube.png?updatedAt=1757533693148" alt="YouTube" style="height: auto; width: 25px; display: inline-block; border: 0;" /></a>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding: 0 40px 40px 40px;">
-            <p style="font-size: 12px; color: #6b7280; line-height: 1.5; margin: 0 0 8px 0; font-family: 'Outfit', Arial, sans-serif;">Questions or faq? Contact us at <a href="mailto:info@skillshikshya.com" style="color: #10b981; text-decoration: none;">info@skillshikshya.com</a>.</p>
-            <p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 16px 0 4px 0; font-family: 'Outfit', Arial, sans-serif;">Copyright © {% now "Y" %} SkillShikshya. All rights reserved.</p>
-            <p style="font-size: 12px; color: #5d585b; line-height: 1; margin: 0; font-family: 'Outfit', Arial, sans-serif;">Made with <span style="color: #ef4444;">❤️</span> by <a href="https://vrittechnologies.com/" style="color: #10b981; text-decoration: none; font-weight: 800;">Vrit Tech</a></p>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
-</table>
-</body>
-</html>
+{% endblock %}

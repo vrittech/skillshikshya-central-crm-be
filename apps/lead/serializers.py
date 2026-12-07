@@ -16,6 +16,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
+    EmailTemplate,
 )
 
 
@@ -1292,3 +1293,114 @@ class PhoneMatchSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+
+
+# Emails to leads -------------------------------------------------------------
+
+
+def _check_email_text(attrs):
+    """Subject and body: the body cleaned, not empty, and only known variables."""
+    from apps.lead import lead_mail
+
+    errors = {}
+    if 'subject' in attrs:
+        attrs['subject'] = ' '.join(attrs['subject'].split())
+        if not attrs['subject']:
+            errors['subject'] = ['Write a subject.']
+    if 'body' in attrs:
+        if len(attrs['body']) > lead_mail.MAX_BODY:
+            errors['body'] = ['This email is too long.']
+        else:
+            attrs['body'] = lead_mail.clean_html(attrs['body'])
+            if lead_mail.is_blank(attrs['body']):
+                errors['body'] = ['Write the email.']
+    for field in ('subject', 'body'):
+        unknown = lead_mail.unknown_keys(attrs.get(field, ''))
+        if unknown and field not in errors:
+            errors[field] = ['Unknown variable: ' + ', '.join('{{%s}}' % k for k in unknown)]
+    if errors:
+        raise ValidationError(errors)
+    return attrs
+
+
+class EmailTemplateSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source='created_by.name', read_only=True, default=None)
+    updated_by_name = serializers.CharField(source='updated_by.name', read_only=True, default=None)
+
+    class Meta:
+        model = EmailTemplate
+        fields = [
+            'id', 'name', 'subject', 'body', 'use_count', 'last_used_at',
+            'created_by_name', 'updated_by_name', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['use_count', 'last_used_at', 'created_at', 'updated_at']
+
+    def validate_name(self, value):
+        value = ' '.join(value.split())
+        taken = EmailTemplate.objects.filter(name__iexact=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise ValidationError('A template with this name already exists.')
+        return value
+
+    def validate(self, attrs):
+        return _check_email_text(attrs)
+
+
+class EmailTextSerializer(serializers.Serializer):
+    """Subject and body of an email being written."""
+
+    subject = serializers.CharField(max_length=255, allow_blank=True, trim_whitespace=False)
+    body = serializers.CharField(allow_blank=True, trim_whitespace=False)
+    template = serializers.PrimaryKeyRelatedField(
+        queryset=EmailTemplate.objects.all(), required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        return _check_email_text(attrs)
+
+
+class EmailPreviewSerializer(serializers.Serializer):
+    """A preview: needs no subject or body yet, and may name a lead."""
+
+    subject = serializers.CharField(max_length=255, allow_blank=True, required=False, default='')
+    body = serializers.CharField(allow_blank=True, required=False, default='')
+    lead = serializers.IntegerField(required=False, allow_null=True)
+
+
+class SendEmailSerializer(EmailTextSerializer):
+    to = serializers.EmailField(required=False, allow_blank=True)
+
+
+class BulkEmailSerializer(EmailTextSerializer):
+    leads = serializers.ListField(child=serializers.IntegerField(), allow_empty=False)
+    dry_run = serializers.BooleanField(required=False, default=False)
+
+    def validate_leads(self, value):
+        from apps.lead.lead_mail import BULK_LIMIT
+
+        value = list(dict.fromkeys(value))
+        if len(value) > BULK_LIMIT:
+            raise ValidationError(f'Pick at most {BULK_LIMIT} leads at a time.')
+        return value
+
+    def validate(self, attrs):
+        # A check runs while the email is still being written.
+        if attrs.get('dry_run'):
+            return attrs
+        return super().validate(attrs)
+
+
+class SentEmailSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    subject = serializers.CharField()
+    to_email = serializers.CharField()
+    reply_to = serializers.CharField()
+    status = serializers.CharField()
+    status_display = serializers.CharField(source='get_status_display')
+    error = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    sent_at = serializers.DateTimeField()
+    by = serializers.CharField(source='created_by.name', default=None)
+    body_html = serializers.CharField()
