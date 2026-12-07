@@ -14,6 +14,7 @@ from apps.lead.services import (
     SEAT_STATES, annotated_seat_state, due_rows, filter_seat, with_seat,
 )
 from apps.callminutes.models import CallMinutesTransaction
+from apps.lead import business_day
 from apps.course.models import CourseBatch
 from apps.course.money import MONEY_FIELDS, batch_figures, empty_figures, figures_json
 from apps.student.models import Student
@@ -72,10 +73,8 @@ def _apply_lead_filters(request, qs, date_field='created_at'):
     start_date, end_date, error = _resolve_date_range(request)
     if error:
         return qs, start_date, end_date, error
-    if start_date:
-        qs = qs.filter(**{f'{date_field}__date__gte': start_date})
-    if end_date:
-        qs = qs.filter(**{f'{date_field}__date__lte': end_date})
+    # Leads count by working day: one that came after 6 PM is the next day's.
+    qs = _in_working_days(qs, date_field, start_date, end_date)
     for field in LEAD_FILTER_PARAMS:
         value = _query_param(request, field)
         if value in (None, ''):
@@ -91,6 +90,14 @@ def _apply_lead_filters(request, qs, date_field='created_at'):
         else:
             qs = qs.filter(**{field: value})
     return qs, start_date, end_date, None
+
+
+def _in_working_days(qs, field, start_date, end_date):
+    if start_date:
+        qs = qs.filter(**{f'{field}__gte': business_day.start_of(start_date)})
+    if end_date:
+        qs = qs.filter(**{f'{field}__lt': business_day.end_of(end_date)})
+    return qs
 
 
 def _refunds():
@@ -166,11 +173,7 @@ def lead_overview_report(request):
 
     archived = qs.filter(is_archived=True).count()
 
-    scope_qs = qs
-    if start_date:
-        scope_qs = scope_qs.filter(created_at__date__gte=start_date)
-    if end_date:
-        scope_qs = scope_qs.filter(created_at__date__lte=end_date)
+    scope_qs = _in_working_days(qs, 'created_at', start_date, end_date)
     new_count = scope_qs.count()
     new_converted = scope_qs.filter(is_converted=True).count()
 
@@ -264,8 +267,10 @@ def lead_trend_report(request):
 
     trunc = {'day': TruncDate, 'week': TruncWeek, 'month': TruncMonth}[group_by]
 
+    # A lead that came after 6 PM counts for the next day.
+    shifted = F('created_at') + business_day.SHIFT
     rows = (
-        qs.annotate(period=trunc('created_at'))
+        qs.annotate(period=trunc(shifted, tzinfo=business_day.NEPAL))
         .values('period')
         .annotate(
             leads=Count('id'),
@@ -474,11 +479,9 @@ def counselor_performance_report(request):
 
     results = []
     for counselor in counselors:
-        leads = Lead.objects.filter(assigned_counselor=counselor, is_deleted=False)
-        if start_date:
-            leads = leads.filter(created_at__date__gte=start_date)
-        if end_date:
-            leads = leads.filter(created_at__date__lte=end_date)
+        leads = _in_working_days(
+            Lead.objects.filter(assigned_counselor=counselor, is_deleted=False), 'created_at', start_date, end_date,
+        )
 
         lead_ids = leads.values_list('id', flat=True)
         converted = leads.filter(is_converted=True).count()

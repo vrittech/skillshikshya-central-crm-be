@@ -106,8 +106,8 @@ def send_missed_followup_alerts_task():
 
     It goes to the follow-up's owner (else the lead's counselor), once for each
     due time: moving the follow-up to a new time can alert again. The web app
-    plays a sound for these. A follow-up with no time is missed once its day
-    is over (followup_time.py). Nothing is emailed.
+    plays a sound for these. A follow-up with no time gets its alert at 6 PM,
+    when it moves to the next working day (missed.py). Nothing is emailed.
     """
     from django.db.models import F
 
@@ -132,6 +132,14 @@ def send_missed_followup_alerts_task():
             sent += 1
         FollowUp.objects.filter(pk=fup.pk).update(missed_alert_for=fup.scheduled_at)
     return sent
+
+
+@shared_task
+def carry_over_missed_followups_task():
+    """Every 5 minutes (beat): follow-ups still open at 6 PM move to the next working day (missed.py)."""
+    from apps.lead.missed import carry_over
+
+    return carry_over()
 
 
 def _alert_missed(fup, user):

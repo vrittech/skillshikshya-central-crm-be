@@ -8,7 +8,7 @@ from apps.lead.views import (
     LearningModeViewSet, InstitutionViewSet,
     ProvinceViewSet, CityViewSet,
     LeadSourceViewSet, CampaignViewSet, LeadStatusViewSet,
-    LeadPriorityViewSet, LeadTagViewSet, LeadViewSet, PaymentAccountViewSet,
+    LeadPriorityViewSet, LeadTagViewSet, LeadViewSet, PaymentAccountViewSet, LeadActionViewSet,
     LeadCourseInterestViewSet, EnrollmentViewSet, PaymentViewSet, EnrollmentHistoryViewSet,
     AdjustmentViewSet, EnrollmentReminderViewSet, TeamsLicenceViewSet, TeamsAccountViewSet,
     GlobalCallViewSet,
@@ -28,6 +28,7 @@ router.register(r'campaigns', CampaignViewSet)
 router.register(r'lead-statuses', LeadStatusViewSet)
 router.register(r'lead-priorities', LeadPriorityViewSet)
 router.register(r'lead-tags', LeadTagViewSet)
+router.register(r'lead-actions', LeadActionViewSet)
 router.register(r'payment-accounts', PaymentAccountViewSet)
 router.register(r'notifications', NotificationViewSet)
 router.register(r'email-templates', EmailTemplateViewSet)

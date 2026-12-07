@@ -7,6 +7,8 @@ What comes next (`next`) is one of:
 - not_interested / next_batch: the lead moves to that tab (apps/lead/parked.py);
 - done:      nothing more.
 
+An action (`action`, apps/lead/actions.py) can be picked too, e.g. Seems
+interested; Not interested and next-batch actions move the lead the same way.
 The lead's status can change at the same time, the way a call's outcome
 sets it. Talk time (`talk_seconds`) logs a call of that length, charged to the
 caller's call minutes like Log call. Every part shows in the lead's history.
@@ -16,9 +18,9 @@ from dataclasses import dataclass
 
 from django.utils import timezone
 
-from apps.lead import dead, parked
+from apps.lead import actions, dead, parked
 from apps.lead.followup_time import reminder_for
-from apps.lead.models import FollowUp, Lead, LeadCall
+from apps.lead.models import FollowUp, Lead, LeadAction, LeadCall
 from apps.lead.services import ActionRefused
 
 FOLLOW_UP, DEAD, STUDENT, DONE = 'follow_up', 'dead', 'student', 'done'
@@ -40,7 +42,7 @@ class Completed:
 
 
 def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=None,
-             reminder_at=None, purpose=None, dead_reason='', talk_seconds=0):
+             reminder_at=None, purpose=None, dead_reason='', talk_seconds=0, action=None):
     if followup.status not in OPEN:
         raise ActionRefused('This follow-up is already closed.')
     lead = Lead.objects.get(pk=followup.lead_id)
@@ -63,6 +65,15 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
         lead._changed_by = user
         lead.save(update_fields=['status', 'lead_score'])
 
+    if action is None and next in PARK:
+        # The old way to say it: the action of that kind, if there is one.
+        action = lead.action if lead.action and lead.action.kind == next else (
+            LeadAction._base_manager.filter(workspace_id=lead.workspace_id, kind=next).order_by('position', 'id').first()
+        )
+    if action is not None:
+        actions.apply(lead, action, user=user)
+        lead.refresh_from_db()
+
     created = None
     if next == FOLLOW_UP:
         assignee = followup.assigned_to if followup.assigned_to and followup.assigned_to.is_active else None
@@ -77,7 +88,7 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
         lead.mark_responded()
     elif next == DEAD:
         dead.mark_dead(lead, reason=dead_reason.strip(), user=user)
-    elif next in PARK and lead.parked_as != next:
+    elif next in PARK and lead.parked_as != next and not lead.is_converted:
         parked.park(lead, as_=next, user=user)
 
     lead.refresh_from_db()

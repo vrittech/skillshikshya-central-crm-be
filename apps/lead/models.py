@@ -159,6 +159,40 @@ class LeadStatus(models.Model):
         return self.name
 
 
+class LeadAction(models.Model):
+    """What a call or follow-up ended with (Settings › Actions), e.g. Seems interested.
+
+    The lead keeps the last one picked (Lead.action). Actions with
+    show_on_leads are tabs on the Leads page. Some have a kind with an effect
+    (apps/lead/actions.py):
+    - not_interested: the lead leaves New and Responded, and its pending follow-ups are cancelled;
+    - next_batch: the lead leaves New and Responded;
+    - enrolled: the app opens Convert to student, and a lead that becomes a student gets it.
+    """
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    class Kind(models.TextChoices):
+        TAG = '', 'Tag only'
+        NOT_INTERESTED = 'not_interested', 'Not interested'
+        NEXT_BATCH = 'next_batch', 'Interested in next batch'
+        ENROLLED = 'enrolled', 'Enrolled'
+
+    name = models.CharField(max_length=60)
+    kind = models.CharField(max_length=20, choices=Kind.choices, blank=True, default='')
+    show_on_leads = models.BooleanField(default=True)
+    position = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'lead_actions'
+        ordering = ['position', 'id']
+
+    def __str__(self):
+        return self.name
+
+
 class LeadPriority(models.Model):
     workspace = workspace_field()
     objects = WorkspaceManager()
@@ -287,6 +321,15 @@ class Lead(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='leads_parked', editable=False,
     )
+    # The last action picked on a call or follow-up (LeadAction, apps/lead/actions.py).
+    action = models.ForeignKey(
+        LeadAction, on_delete=models.SET_NULL, null=True, blank=True, related_name='leads', editable=False,
+    )
+    action_at = models.DateTimeField(null=True, blank=True, editable=False)
+    action_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='lead_actions_set', editable=False,
+    )
     notes = models.TextField(null=True, blank=True)
     tags = models.ManyToManyField(LeadTag, blank=True, related_name='leads')
     is_converted = models.BooleanField(default=False)
@@ -312,6 +355,8 @@ class Lead(models.Model):
     class Meta:
         db_table = 'leads'
         ordering = ['-created_at']
+        # Become the lead's counselor (POST assign-me), so you can log its calls.
+        permissions = [('assign_self', 'Can assign themselves to a lead')]
         indexes = [
             models.Index(fields=['phone'], name='lead_phone_idx'),
             models.Index(fields=['email'], name='lead_email_idx'),
@@ -475,6 +520,7 @@ class LeadChange(models.Model):
         DEAD = 'dead', 'Dead'
         # Not interested or next batch: to_value is which. Brought back: from_value is it.
         PARKED = 'parked', 'Set aside'
+        ACTION = 'action', 'Action'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
@@ -1295,6 +1341,8 @@ class LeadCall(models.Model):
     class Direction(models.TextChoices):
         INBOUND = 'inbound', 'Inbound'
         OUTBOUND = 'outbound', 'Outbound'
+        # Over WhatsApp: it uses no call minutes.
+        WHATSAPP = 'whatsapp', 'WhatsApp call'
 
     lead = models.ForeignKey(
         Lead, on_delete=models.CASCADE, related_name='calls',
@@ -1315,6 +1363,10 @@ class LeadCall(models.Model):
     recording_url = models.URLField(max_length=500, null=True, blank=True)
     next_followup_at = models.DateTimeField(null=True, blank=True)
     next_action = models.TextField(null=True, blank=True)
+    # The action picked when logging it; it is the lead's action too.
+    action = models.ForeignKey(
+        LeadAction, on_delete=models.SET_NULL, null=True, blank=True, related_name='calls',
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='lead_calls_created',
@@ -1399,6 +1451,10 @@ class FollowUp(models.Model):
     # The due time the "missed follow-up" alert went out for. A new due time
     # gets its own alert. See tasks.send_missed_followup_alerts_task.
     missed_alert_for = models.DateTimeField(null=True, blank=True, editable=False)
+    # Still open at 6 PM on its day: it moved to the next working day (apps/lead/missed.py).
+    # How many times, and the day it was first due.
+    missed_count = models.PositiveSmallIntegerField(default=0)
+    missed_since = models.DateField(null=True, blank=True)
     # Set when the follow-up came from a logged call's "next follow-up".
     call = models.ForeignKey(
         'lead.LeadCall', on_delete=models.SET_NULL, null=True, blank=True, related_name='followups',

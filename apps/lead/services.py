@@ -459,13 +459,16 @@ def change_status(enrollment, status, *, reason, user):
     return enrollment
 
 
-def mark_converted(lead):
-    """Note when the lead became a student (only the first time)."""
+def mark_converted(lead, user=None):
+    """Note when the lead became a student (only the first time). It gets the Enrolled action."""
+    from apps.lead import actions
+
     if lead.is_converted:
         return
     lead.is_converted = True
     lead.converted_at = timezone.now()
     lead.save(update_fields=['is_converted', 'converted_at', 'lead_score'])
+    actions.on_converted(lead, user=user)
 
 
 def student_for_lead(lead, *, enrollment, user):
@@ -494,7 +497,7 @@ def student_for_lead(lead, *, enrollment, user):
             ),
             created_by=user,
         )
-    mark_converted(lead)
+    mark_converted(lead, user)
     return student, created
 
 
@@ -653,7 +656,7 @@ def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, 
 
     if enrollment.student_id:
         student, created = enrollment.student, False
-        mark_converted(lead)
+        mark_converted(lead, user)
     else:
         student, created = student_for_lead(lead, enrollment=enrollment, user=user)
 
