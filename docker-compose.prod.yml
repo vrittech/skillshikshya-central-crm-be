@@ -16,6 +16,8 @@ x-app: &app
     CELERY_RESULT_BACKEND: redis://redis:6379/0
     # Shared cache for all web workers and Celery; db 1 keeps it apart from Celery's.
     CACHE_URL: redis://redis:6379/1
+    # Live updates to open browsers (apps.live); db 2 keeps them apart.
+    CHANNEL_LAYER_URL: redis://redis:6379/2
     # Requests reach Django through the frontend's nginx.
     NUM_PROXIES: "1"
   volumes:
@@ -62,6 +64,17 @@ services:
       skillshikshya:
         aliases: [backend]
 
+  # The browsers' live connection (/ws/live/), which the frontend's nginx
+  # passes on to http://realtime:8189. One process: it keeps who has which
+  # lead open in memory (apps.live.consumers).
+  realtime:
+    <<: *app
+    command: daphne -b 0.0.0.0 -p 8189 --proxy-headers skillshikshyacrm.asgi:application
+    networks:
+      default:
+      skillshikshya:
+        aliases: [realtime]
+
   celery_worker:
     <<: *app
     command: celery -A skillshikshyacrm worker -l info
@@ -71,7 +84,8 @@ services:
     command: celery -A skillshikshyacrm beat -l info --schedule /tmp/celerybeat-schedule
 
 networks:
-  # Shared with the frontend stack, whose nginx proxies /api to http://backend:8188.
+  # Shared with the frontend stack, whose nginx proxies /api to http://backend:8188
+  # and /ws/ to http://realtime:8189.
   skillshikshya:
     name: skillshikshya
     external: true

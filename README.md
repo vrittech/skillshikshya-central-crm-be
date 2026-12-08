@@ -33,6 +33,7 @@ docker exec -it skillshikshyacrm_web python manage.py createsuperuser
 ```
 
 The API is now available at `http://localhost:8188`.
+Live updates (`/ws/live/`, `apps/live`) run on `http://localhost:8189` (service `realtime`); restart it after changing `apps/live`.
 
 ---
 

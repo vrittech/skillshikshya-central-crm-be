@@ -50,3 +50,12 @@ docker compose -f docker-compose.prod.yml exec web python manage.py createsuperu
 ```
 
 The API also listens on `127.0.0.1:8188` on the server, for checks from the server itself.
+
+Live updates (pages that update without a reload, and who has which lead open)
+come from the `realtime` service: one Daphne process on port 8189 that the
+frontend's nginx reaches at `http://realtime:8189` for `/ws/`. It shares Redis
+db 2 with the API and Celery. Check it with:
+
+```bash
+docker compose -f docker-compose.prod.yml logs -f realtime
+```
