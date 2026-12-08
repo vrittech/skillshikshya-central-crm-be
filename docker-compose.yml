@@ -49,6 +49,43 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS}
       CELERY_BROKER_URL: redis://redis:6379/0
       CACHE_URL: redis://redis:6379/1
+      CHANNEL_LAYER_URL: redis://redis:6379/2
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME}
+      PUBLIC_DEVELOPMENT_URL: ${PUBLIC_DEVELOPMENT_URL}
+      ORBITCHAT_API_URL: ${ORBITCHAT_API_URL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  # Live updates to the browsers (/ws/live/, apps.live). Restart it after
+  # changing apps/live: it does not reload by itself.
+  realtime:
+    build: .
+    container_name: skillshikshyacrm_realtime
+    restart: unless-stopped
+    command: daphne -b 0.0.0.0 -p 8189 skillshikshyacrm.asgi:application
+    volumes:
+      - .:/app
+    ports:
+      - "8189:8189"
+    environment:
+      DEBUG: ${DEBUG}
+      SECRET_KEY: ${SECRET_KEY}
+      DB_ENGINE: ${DB_ENGINE}
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CACHE_URL: redis://redis:6379/1
+      CHANNEL_LAYER_URL: redis://redis:6379/2
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID}
@@ -80,6 +117,7 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS}
       CELERY_BROKER_URL: redis://redis:6379/0
       CACHE_URL: redis://redis:6379/1
+      CHANNEL_LAYER_URL: redis://redis:6379/2
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID}
@@ -109,6 +147,7 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS}
       CELERY_BROKER_URL: redis://redis:6379/0
       CACHE_URL: redis://redis:6379/1
+      CHANNEL_LAYER_URL: redis://redis:6379/2
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID}

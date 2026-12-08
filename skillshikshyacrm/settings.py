@@ -130,6 +130,7 @@ INSTALLED_APPS = [
     'apps.invoices',
     'apps.lead',
     'apps.leadreport',
+    'apps.live',
     'apps.orbitchat',
     'apps.workspace',
     'apps.student',
@@ -143,6 +144,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'apps.workspace.middleware.WorkspaceMiddleware',
+    'apps.live.middleware.LiveMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -223,6 +225,23 @@ CACHES = {
         'KEY_PREFIX': 'crm',
     } if CACHE_URL else {
         'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+    },
+}
+
+# Live updates (apps.live). The API, Celery and the realtime service pass
+# messages through this Redis. Without it (tests) they stay in one process.
+CHANNEL_LAYER_URL = os.environ.get('CHANNEL_LAYER_URL', '')
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        'CONFIG': {
+            # Each connection waits up to 5 s for a message; redis-py's own
+            # default read timeout is also 5 s, which would drop it.
+            'hosts': [{'address': CHANNEL_LAYER_URL, 'socket_timeout': 15, 'socket_connect_timeout': 5}],
+            'prefix': 'crm-live',
+        },
+    } if CHANNEL_LAYER_URL else {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
     },
 }
 
