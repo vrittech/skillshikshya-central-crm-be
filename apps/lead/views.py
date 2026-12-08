@@ -48,7 +48,7 @@ from apps.lead.serializers import (
     GlobalFollowUpSerializer, GlobalEnrollmentSerializer, GlobalPaymentSerializer,
     GlobalCallSerializer, check_assignee,
     EmailTemplateSerializer, EmailPreviewSerializer, SendEmailSerializer, BulkEmailSerializer,
-    SentEmailSerializer,
+    SentEmailSerializer, TransferSerializer,
 )
 from apps.lead.filters import (
     LearningModeFilter, InstitutionFilter,
@@ -609,6 +609,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action == 'assign_me':
             return [IsAuthenticated(), needs('lead.assign_self')()]
+        if self.action == 'transfer':
+            return [IsAuthenticated(), needs('lead.transfer_lead')()]
         if self.action in ['send_email', 'bulk_email', 'send_syllabus']:
             return [IsAuthenticated(), needs('lead.send_email')()]
         if self.action in [
@@ -903,6 +905,60 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             raise ValidationError({'detail': f'{course.name} has no syllabus link. Add it on the course.'})
         log = course_syllabus(lead, user=request.user)
         return Response({'id': log.id, 'to': log.to_email, 'status': log.status}, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'])
+    def transfer(self, request):
+        """Move leads (at most 200) to another workspace, with a note (apps.lead.transfer).
+
+        dry_run=true says, for each lead, whether it can move, the counselor it
+        would keep, and a lead of the same phone already in that workspace.
+        Otherwise the leads that can move do, together, and the others are
+        listed with the reason.
+        """
+        from apps.lead import transfer as moving
+
+        body = TransferSerializer(data=request.data, context={'request': request})
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        workspace = data['workspace']
+        order = {pk: i for i, pk in enumerate(data['leads'])}
+        leads = sorted(
+            self.get_queryset().filter(pk__in=data['leads']), key=lambda lead: order[lead.pk],
+        )
+        if not leads:
+            raise ValidationError({'leads': ['None of these leads is here.']})
+        counselor = data['counselor'] if 'counselor' in data else moving.KEEP
+
+        def who(user):
+            return {'id': user.pk, 'name': user.name} if user else None
+
+        if data['dry_run']:
+            rows = []
+            for lead in leads:
+                match = moving.same_phone(lead, workspace)
+                keeps = lead.assigned_counselor if moving.can_open(lead.assigned_counselor, workspace) else None
+                rows.append({
+                    'id': lead.pk, 'name': lead.display_name, 'reference_number': lead.reference_number,
+                    'reason': moving.why_not(lead),
+                    'counselor': who(lead.assigned_counselor),
+                    'counselor_stays': lead.assigned_counselor_id is None or keeps is not None,
+                    'same_phone': {'id': match.pk, 'name': match.display_name} if match else None,
+                })
+            return Response({'workspace': {'slug': workspace.slug, 'name': workspace.name}, 'leads': rows})
+
+        moved, skipped = [], []
+        twins = moving._Twins(workspace)
+        with transaction.atomic():
+            for lead in leads:
+                reason = moving.why_not(lead)
+                if reason:
+                    skipped.append({'id': lead.pk, 'name': lead.display_name, 'reason': reason})
+                    continue
+                moving.transfer(lead, workspace, user=request.user, note=data['note'], counselor=counselor, twins=twins)
+                moved.append(lead.pk)
+        return Response({
+            'workspace': {'slug': workspace.slug, 'name': workspace.name}, 'moved': moved, 'skipped': skipped,
+        })
 
     @action(detail=False, methods=['post'], url_path='bulk-email')
     def bulk_email(self, request):

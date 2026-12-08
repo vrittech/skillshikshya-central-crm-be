@@ -360,7 +360,10 @@ class Lead(models.Model):
         db_table = 'leads'
         ordering = ['-created_at']
         # Become the lead's counselor (POST assign-me), so you can log its calls.
-        permissions = [('assign_self', 'Can assign themselves to a lead')]
+        permissions = [
+            ('assign_self', 'Can assign themselves to a lead'),
+            ('transfer_lead', 'Can move a lead to another workspace'),
+        ]
         indexes = [
             models.Index(fields=['phone'], name='lead_phone_idx'),
             models.Index(fields=['email'], name='lead_email_idx'),
@@ -511,8 +514,9 @@ class LeadChange(models.Model):
 
     Rows are only ever added. Lead.save() writes the status and counselor
     rows, so every way of editing a lead is covered; services.mark_dead and
-    bring_back write the dead rows. The names are kept as they were then, so
-    a renamed status or user doesn't rewrite the past.
+    bring_back write the dead rows; apps.lead.transfer writes the workspace
+    row, with the note given. The names are kept as they were then, so a
+    renamed status or user doesn't rewrite the past.
     """
 
     objects = ByLead()
@@ -525,11 +529,15 @@ class LeadChange(models.Model):
         # Not interested or next batch: to_value is which. Brought back: from_value is it.
         PARKED = 'parked', 'Set aside'
         ACTION = 'action', 'Action'
+        # Moved to another workspace: from and to are the workspace names.
+        WORKSPACE = 'workspace', 'Workspace'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
     from_value = models.CharField(max_length=255, blank=True, default='')
     to_value = models.CharField(max_length=255, blank=True, default='')
+    # Why, when it was asked for (moving to another workspace).
+    note = models.TextField(blank=True, default='')
     # Empty when a job or the shell made the change.
     changed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,

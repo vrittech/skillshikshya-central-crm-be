@@ -77,8 +77,12 @@ class ByStudent(WorkspaceManager):
 
 
 def workspace_field():
-    """The `workspace` column of a model that belongs to one workspace."""
+    """The `workspace` column of a model that belongs to one workspace.
+
+    Not editable: forms and the API never take it, so a row can't be moved to
+    another workspace by editing it. Moving a lead is apps.lead.transfer.
+    """
     return models.ForeignKey(
         'workspace.Workspace', on_delete=models.PROTECT, related_name='+',
-        default=workspace_for_new_row,
+        default=workspace_for_new_row, editable=False,
     )
