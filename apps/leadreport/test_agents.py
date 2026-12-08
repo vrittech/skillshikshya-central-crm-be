@@ -150,7 +150,8 @@ class AgentsReportTests(AgentBase):
         self.assertEqual((bikash['sales'], bikash['lost'], bikash['lost_value']), (1, 1, '30000.00'))
         self.assertEqual((bikash['pending'], bikash['pending_value']), (1, '20000.00'))
         self.assertEqual((bikash['refunds'], bikash['owed']), (0, '0.00'))
-        self.assertEqual((bikash['leads'], bikash['open_leads']), (3, 1))
+        # The cancelled one is no longer converted: open again, like the pending one.
+        self.assertEqual((bikash['leads'], bikash['open_leads'], bikash['converted_leads']), (3, 2, 1))
 
         totals = data['totals']
         self.assertEqual((totals['sales'], totals['sales_value']), (3, '90000.00'))

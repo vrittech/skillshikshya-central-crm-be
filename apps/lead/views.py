@@ -1024,16 +1024,15 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 {'detail': 'Only staff members can permanently delete leads.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        from apps.lead.purge import purge_refusal, purge_lead
+
         lead = Lead._base_manager.filter(pk=pk).first()
         if not lead:
             return Response({'detail': 'Lead not found.'}, status=status.HTTP_404_NOT_FOUND)
-        if lead.enrollments.exists():
-            return Response(
-                {'detail': 'This lead has enrollments with money records, so it cannot be '
-                           'deleted forever. It can stay in the recycle bin.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        lead.delete()
+        refusal = purge_refusal(lead)
+        if refusal:
+            return Response({'detail': refusal}, status=status.HTTP_400_BAD_REQUEST)
+        purge_lead(lead)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['get'])
@@ -1531,7 +1530,10 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     def cancel(self, request, *args, **kwargs):
         enrollment = self.get_object()
         reason = self._reason(request)
-        enrollment = services.cancel_enrollment(enrollment, reason=reason, user=request.user)
+        enrollment = services.cancel_enrollment(
+            enrollment, reason=reason, user=request.user,
+            void_payments=request.data.get('void_payments') in (True, 'true', '1', 1),
+        )
         return Response(self.get_serializer(enrollment).data)
 
     @action(detail=True, methods=['post'])
