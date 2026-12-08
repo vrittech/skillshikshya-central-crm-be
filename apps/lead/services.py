@@ -546,6 +546,17 @@ def _npr(amount):
     return npr(amount)
 
 
+def has_money(lead):
+    """The lead has a confirmed enrollment, or payments that count (pending or successful)."""
+    enrollments = Enrollment._base_manager.filter(lead=lead)
+    return (
+        enrollments.exclude(status__in=[Enrollment.Status.PENDING, Enrollment.Status.CANCELLED]).exists()
+        or Payment._base_manager.filter(
+            enrollment__lead=lead, status__in=[Payment.Status.PENDING, Payment.Status.SUCCESSFUL],
+        ).exists()
+    )
+
+
 def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     """Why a payment of `amount` can't be taken, or None.
 

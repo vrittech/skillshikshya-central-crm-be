@@ -237,3 +237,11 @@ def refresh_counseling_bookings(workspace_id=None):
         counseling.snapshot(cfg)
     except TidyCalError as exc:
         logger.warning('Could not read the TidyCal bookings: %s', exc.message)
+
+
+@shared_task(ignore_result=True)
+def recheck_online_payments_task():
+    """Every 10 minutes: ask Fonepay again about online payments waiting as checking."""
+    from apps.lead.online_pay import recheck_online_payments
+
+    return recheck_online_payments()

@@ -5,7 +5,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, Adjustment,
     EnrollmentHistory, LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, Placement,
     PaymentPlan, Installment, ReminderConfig, ReminderLog, TeamsAccount, TeamsLicence, PaymentAccount,
-    EnquiryStageChange, VoiceNote, LeadChange,
+    EnquiryStageChange, VoiceNote, LeadChange, OnlinePayment,
 )
 
 
@@ -55,6 +55,14 @@ class PaymentAdmin(ReadOnlyAdmin):
     list_filter = ['status', 'account']
     search_fields = ['enrollment__lead__full_name', 'transaction_reference']
     list_select_related = ['enrollment__lead', 'received_by', 'account']
+
+
+@admin.register(OnlinePayment)
+class OnlinePaymentAdmin(ReadOnlyAdmin):
+    list_display = ['id', 'prn', 'enrollment', 'amount', 'status', 'is_live', 'fonepay_uid', 'created_at']
+    list_filter = ['status', 'is_live']
+    search_fields = ['prn', 'fonepay_uid', 'enrollment__lead__full_name']
+    list_select_related = ['enrollment__lead', 'enrollment__course']
 
 
 @admin.register(Adjustment)

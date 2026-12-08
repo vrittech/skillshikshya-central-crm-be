@@ -867,6 +867,8 @@ class Payment(models.Model):
         BANK_TRANSFER = 'bank_transfer', 'Bank Transfer'
         CARD = 'card', 'Card'
         CONNECT_IPS = 'connectips', 'ConnectIPS'
+        # Paid by the student on the fee page. See OnlinePayment.
+        FONEPAY = 'fonepay', 'Fonepay'
 
     class Status(models.TextChoices):
         PENDING = 'pending', 'Pending'
@@ -924,6 +926,51 @@ class Payment(models.Model):
         if self.account_id:
             return self.account.name
         return self.get_payment_method_display() if self.payment_method else ''
+
+
+class OnlinePayment(models.Model):
+    """A fee payment a student started on the fee page, through Fonepay.
+
+    Made when the student presses Pay, with the amount the server allowed and
+    a reference (PRN) Fonepay sends back. It becomes a Payment, with its
+    receipt, only once Fonepay itself confirms the money (see
+    apps.lead.online_pay), and only once.
+    """
+
+    objects = ByEnrollment()
+
+    class Status(models.TextChoices):
+        STARTED = 'started', 'Started'
+        # Fonepay said paid but couldn't be asked yet: tried again every 10 minutes.
+        CHECKING = 'checking', 'Checking with Fonepay'
+        PAID = 'paid', 'Paid'
+        FAILED = 'failed', 'Not paid'
+
+    enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.PROTECT, related_name='online_payments',
+    )
+    prn = models.CharField(max_length=25, unique=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.STARTED)
+    # Started in live mode (real money) or test mode.
+    is_live = models.BooleanField(default=False)
+    # Fonepay's own id for the payment (UID).
+    fonepay_uid = models.CharField(max_length=100, blank=True)
+    # What Fonepay sent back with the student, without the signature.
+    reply = models.JSONField(default=dict, blank=True)
+    message = models.CharField(max_length=255, blank=True)
+    payment = models.OneToOneField(
+        Payment, on_delete=models.PROTECT, null=True, blank=True, related_name='online_payment',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'online_payments'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.prn}: {self.amount} ({self.get_status_display()})'
 
 
 class Adjustment(models.Model):

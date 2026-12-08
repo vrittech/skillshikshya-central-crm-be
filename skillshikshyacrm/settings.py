@@ -57,6 +57,11 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': crontab(hour=20, minute=45),
         'kwargs': {'days': 30},
     },
+    # Online fee payments Fonepay signed as paid but couldn't confirm yet.
+    'recheck-online-payments': {
+        'task': 'apps.lead.tasks.recheck_online_payments_task',
+        'schedule': 600,
+    },
     # Voice note recordings that no voice note points to: nightly at
     # UTC 20:15 == NPT 02:00, when nobody is recording. See apps/lead/voice_sweep.py.
     'sweep-voice-note-files-nightly': {
@@ -316,6 +321,7 @@ REST_FRAMEWORK = {
         'password_reset': '5/hour',
         'lead_intake': '120/hour',
         'fee_page': '300/hour',
+        'fee_pay': '30/hour',
     },
 }
 

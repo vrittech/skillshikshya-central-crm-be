@@ -9,6 +9,8 @@ it can't be guessed or changed, and nothing needs saving for it.
 
 GET public/fees/<code>/                       the page's numbers
 GET public/fees/<code>/documents/<number>/    one invoice or receipt as a PDF
+
+Paying online from the page is in apps.lead.online_pay.
 """
 from decimal import Decimal
 
@@ -101,6 +103,7 @@ def fee_summary(enrollment):
     """What the fee page shows: the student's fees as they are now."""
     from apps.global_config.mailer import organisation
     from apps.lead.emails import _balance, _discount, _name, _next_due, _paid
+    from apps.lead.online_pay import can_pay_online
     from apps.lead.services import due_rows
 
     org = organisation()
@@ -131,6 +134,7 @@ def fee_summary(enrollment):
             for row in due_rows(enrollment)
         ],
         'documents': _documents(enrollment),
+        'pay_online': can_pay_online(enrollment),
     }
 
 

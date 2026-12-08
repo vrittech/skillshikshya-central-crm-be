@@ -600,6 +600,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         ensure_primary_enquiry(lead, user=self.request.user)
 
     def perform_destroy(self, instance):
+        from apps.lead.services import ActionRefused, has_money
+
+        # Its fee page and money must stay reachable.
+        if has_money(instance):
+            raise ActionRefused(
+                "This lead has a confirmed enrollment or payments, so it can't go to the recycle bin."
+            )
         instance.is_deleted = True
         instance.deleted_at = timezone.now()
         instance.deleted_by = self.request.user
