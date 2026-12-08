@@ -16,6 +16,8 @@ class StudentListSerializer(serializers.ModelSerializer):
             'gender', 'status', 'enrolled_at',
             'source_name', 'assigned_counselor_name', 'created_by_name',
             'created_at',
+            # The lead they came from: payments are recorded on it.
+            'lead',
         ]
 
 

@@ -27,6 +27,7 @@ KINDS = [
 
 Action = EnrollmentHistory.Action
 HISTORY_KIND = {
+    Action.EDIT: 'enrollment',
     Action.CONFIRM: 'enrollment',
     Action.CANCEL: 'enrollment',
     Action.REINSTATE: 'enrollment',
@@ -131,20 +132,64 @@ FOLLOWUP_STATUS_TITLES = {
     'Cancelled': 'Follow-up cancelled', 'Deleted': 'Follow-up deleted',
     'Pending': 'Follow-up reopened', 'Missed': 'Follow-up marked missed',
 }
+FOLLOWUP_STATUS_VERBS = {'Cancelled': 'cancelled', 'Deleted': 'deleted', 'Pending': 'reopened'}
 
 
 def _followup_change(c):
-    """(title, detail) of a follow-up change row (apps.lead.followup_owner)."""
+    """(title, detail) of a follow-up change row (apps.lead.followup_owner).
+
+    Said as who did what: "Narayan took over the follow-up from Pujan".
+    A change made by a job (no person) keeps a plain title.
+    """
+    by = _name(c.changed_by)
     was, now = c.from_value or 'Unassigned', c.to_value or 'Unassigned'
     if c.field == LeadChange.Field.FOLLOWUP_TAKEN:
-        return 'Follow-up taken over', f'From {was}'
+        if not by:
+            return 'Follow-up taken over', f'From {was}'
+        return (f'{by} took over the follow-up from {was}' if c.from_value else f'{by} took over the follow-up'), ''
     if c.field == LeadChange.Field.FOLLOWUP_OWNER:
-        return 'Follow-up reassigned', f'{was} → {now}'
+        if not by:
+            return 'Follow-up reassigned', f'{was} → {now}'
+        if not c.from_value:
+            return f'{by} assigned the follow-up to {now}', ''
+        return f'{by} reassigned the follow-up from {was} to {now}', ''
     if c.field == LeadChange.Field.FOLLOWUP_DUE:
-        return 'Follow-up moved', f'{c.from_value} → {c.to_value}'
+        title = f'{by} moved the follow-up to {c.to_value}' if by else f'Follow-up moved to {c.to_value}'
+        return title, f'Was {c.from_value}'
     if c.field == LeadChange.Field.FOLLOWUP_PURPOSE:
-        return 'Follow-up purpose changed', f'{c.from_value or "—"} → {c.to_value or "—"}'
+        title = f'{by} changed the follow-up purpose' if by else 'Follow-up purpose changed'
+        return title, f'{c.from_value or "—"} → {c.to_value or "—"}'
+    verb = FOLLOWUP_STATUS_VERBS.get(c.to_value)
+    if by and verb:
+        return f'{by} {verb} the follow-up', ''
     return FOLLOWUP_STATUS_TITLES.get(c.to_value, f'Follow-up {c.to_value.lower()}'), ''
+
+
+EDIT_TITLES = {
+    LeadChange.Field.EDIT: 'Lead details edited',
+    LeadChange.Field.STUDENT_EDIT: 'Student details edited',
+}
+
+
+def _edit_items(changes):
+    """Edit rows of one save (same form, same person, written together) as one
+    item listing every field changed, old and new. `changes` come newest first."""
+    items, group, first = [], None, None
+    for c in changes:
+        same = (
+            group is not None and c.field == first.field and c.changed_by_id == first.changed_by_id
+            and abs((first.created_at - c.created_at).total_seconds()) < 2
+        )
+        if not same:
+            first = c
+            group = _item(
+                'lead', f'edit-{c.pk}', c.created_at, EDIT_TITLES[c.field],
+                by=_name(c.changed_by), before={}, after={}, detail='',
+            )
+            items.append(group)
+        group['before'][c.note] = c.from_value
+        group['after'][c.note] = c.to_value
+    return items
 
 
 def lead_timeline(lead):
@@ -160,7 +205,20 @@ def lead_timeline(lead):
         ),
     ]
 
+    edits = []
     for c in LeadChange.objects.filter(lead=lead).select_related('changed_by'):
+        if c.field in EDIT_TITLES:
+            edits.append(c)
+            continue
+        if c.field == LeadChange.Field.BIN:
+            by = _name(c.changed_by)
+            if c.to_value:
+                title = f'{by} moved the lead to the recycle bin' if by else 'Moved to the recycle bin'
+            else:
+                where = c.from_value.lower()
+                title = f'{by} restored the lead from the {where}' if by else f'Restored from the {where}'
+            items.append(_item('lead', f'change-{c.pk}', c.created_at, title, by=by))
+            continue
         if c.field == LeadChange.Field.DEAD:
             dead = bool(c.to_value)
             items.append(_item(
@@ -190,6 +248,8 @@ def lead_timeline(lead):
                 # A purpose change already shows the purpose.
                 detail=_join(detail, '' if c.field == LeadChange.Field.FOLLOWUP_PURPOSE else c.note),
                 by=_name(c.changed_by),
+                # Which change, for the icon (no "due": that is the "set" row's).
+                after={'change': c.field},
             ))
             continue
         if c.field == LeadChange.Field.ACTION:
@@ -205,6 +265,7 @@ def lead_timeline(lead):
             'lead', f'change-{c.pk}', c.created_at, f'{label} changed',
             by=_name(c.changed_by), before={label: c.from_value}, after={label: c.to_value},
         ))
+    items.extend(_edit_items(edits))
 
     for e in lead.course_interests.select_related('course', 'created_by', 'source'):
         items.append(_item(
@@ -292,7 +353,8 @@ def lead_timeline(lead):
     for h in history:
         items.append(_item(
             HISTORY_KIND.get(h.action, 'money'), h.pk, h.created_at, h.get_action_display(),
-            detail=h.reason, by=_name(h.performed_by), course=_course(h.enrollment.course),
+            # An edit's fields are the news; its reason is only "Edited".
+            detail='' if h.action == Action.EDIT else h.reason, by=_name(h.performed_by), course=_course(h.enrollment.course),
             enrollment=h.enrollment_id, before=h.before, after=h.after,
         ))
 

@@ -74,7 +74,17 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
-        serializer.save(updated_by=self.request.user)
+        from apps.lead.edit_history import STUDENT_FIELDS, record_edits, snapshot
+        from apps.lead.models import LeadChange
+
+        before = snapshot(serializer.instance, STUDENT_FIELDS)
+        student = serializer.save(updated_by=self.request.user)
+        # The history lives on the lead, where the student came from.
+        if student.lead_id:
+            record_edits(
+                student.lead, before, snapshot(student, STUDENT_FIELDS),
+                fields=STUDENT_FIELDS, user=self.request.user, kind=LeadChange.Field.STUDENT_EDIT,
+            )
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:

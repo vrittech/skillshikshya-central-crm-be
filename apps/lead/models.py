@@ -516,8 +516,9 @@ class LeadChange(models.Model):
     rows, so every way of editing a lead is covered; services.mark_dead and
     bring_back write the dead rows; apps.lead.transfer writes the workspace
     row, with the note given; apps.lead.followup_owner writes a row for each
-    change a person makes to a follow-up. The names are kept as they were
-    then, so a renamed status or user doesn't rewrite the past.
+    change a person makes to a follow-up; apps.lead.edit_history writes a row
+    for each field edited on the lead's or the student's form. The names are
+    kept as they were then, so a renamed status or user doesn't rewrite the past.
     """
 
     objects = ByLead()
@@ -539,6 +540,12 @@ class LeadChange(models.Model):
         FOLLOWUP_DUE = 'fu_due', 'Follow-up moved'
         FOLLOWUP_STATUS = 'fu_status', 'Follow-up status'
         FOLLOWUP_PURPOSE = 'fu_purpose', 'Follow-up purpose'
+        # A field edited on the lead's or the student's form (apps.lead.edit_history):
+        # note is the field's name, from and to its values as shown.
+        EDIT = 'edit', 'Lead details'
+        STUDENT_EDIT = 'stu_edit', 'Student details'
+        # Put in the recycle bin: to_value says so. Restored: from_value says from where.
+        BIN = 'bin', 'Recycle bin'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)
@@ -1066,6 +1073,8 @@ class EnrollmentHistory(models.Model):
         MOVE_BRANCH = 'move_branch', 'Moved branch'
         CHANGE_AGENT = 'change_agent', 'Counselor changed'
         CHANGE_ACCOUNT = 'change_account', 'Payment account changed'
+        # Fields edited on the enrollment form (apps.lead.edit_history).
+        EDIT = 'edit', 'Enrollment edited'
 
     enrollment = models.ForeignKey(
         Enrollment, on_delete=models.PROTECT, related_name='history',

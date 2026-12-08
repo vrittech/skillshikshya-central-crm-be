@@ -113,11 +113,14 @@ class FollowUpOwnerTests(APITestCase):
         self.sign_in(self.admin)
         timeline = self.client.get(f'/api/leads/{self.lead.pk}/timeline/?kind=follow_up').data['results']
         titles = [(i['title'], i['detail'], i['by']) for i in timeline]
-        self.assertIn(('Follow-up taken over', 'From Alish · Office visit', 'Ashok'), titles)
-        self.assertIn(('Follow-up moved', '6 Jan 2030, 10:00 AM → 7 Jan 2030 · Office visit', 'Ashok'), titles)
-        self.assertIn(('Follow-up cancelled', 'Office visit', 'Ashok'), titles)
-        self.assertIn(('Follow-up reopened', 'Office visit', 'Ashok'), titles)
-        self.assertIn(('Follow-up purpose changed', 'Office visit → Discuss the fee', 'Ashok'), titles)
+        self.assertIn(('Ashok took over the follow-up from Alish', 'Office visit', 'Ashok'), titles)
+        self.assertIn(('Ashok moved the follow-up to 7 Jan 2030', 'Was 6 Jan 2030, 10:00 AM · Office visit', 'Ashok'), titles)
+        self.assertIn(('Ashok cancelled the follow-up', 'Office visit', 'Ashok'), titles)
+        self.assertIn(('Ashok reopened the follow-up', 'Office visit', 'Ashok'), titles)
+        self.assertIn(('Ashok changed the follow-up purpose', 'Office visit → Discuss the fee', 'Ashok'), titles)
+        # Each change row says which change it is.
+        taken = next(i for i in timeline if i['title'].startswith('Ashok took over'))
+        self.assertEqual(taken['after'], {'change': 'fu_taken'})
         self.assertIn(('Follow-up done', 'Came in', 'Ashok'), titles)
         # Who it was set for and when changed later, so "set" no longer says either.
         set_row = next(i for i in timeline if i['title'] == 'Follow-up set')
@@ -139,6 +142,12 @@ class FollowUpOwnerTests(APITestCase):
         response = self.client.patch(self.url(), {'assigned_to': third.pk}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.changes(), [('fu_owner', 'Alish', 'Bina', 'Office visit', 'Ashok')])
+        self.sign_in(self.admin)
+        timeline = self.client.get(f'/api/leads/{self.lead.pk}/timeline/?kind=follow_up').data['results']
+        self.assertIn(
+            ('Ashok reassigned the follow-up from Alish to Bina', 'Office visit', 'Ashok'),
+            [(i['title'], i['detail'], i['by']) for i in timeline],
+        )
 
     def test_the_person_changes_it_and_it_is_recorded(self):
         self.sign_in(self.alish)
