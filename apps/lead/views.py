@@ -62,6 +62,7 @@ from apps.lead.filters import (
 )
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
+from apps.lead.followup_owner import check_owner, record, snapshot
 from apps.lead.followup_time import reminder_for
 
 # Left out of a lead row's last activity: calls have their own column, the rest are the system's.
@@ -1976,6 +1977,7 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         if sets_aside and not can(user, 'lead.change_lead'):
             raise PermissionDenied("You can't move leads to another tab.")
         followup = self.get_object()
+        check_owner(followup, user, 'complete')
         if data['talk_seconds']:
             if not can(user, 'lead.add_leadcall'):
                 raise PermissionDenied("You can't log calls.")
@@ -1992,12 +1994,34 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
             },
         })
 
+    @action(detail=True, methods=['post'], url_path='take-over')
+    @transaction.atomic
+    def take_over(self, request, lead_pk=None, pk=None):
+        """Make the follow-up the signed-in user's, so they can complete or move it."""
+        followup = self.get_object()
+        if followup.assigned_to_id != request.user.pk:
+            before = snapshot(followup)
+            followup.assigned_to = request.user
+            followup.updated_by = request.user
+            followup.save(update_fields=['assigned_to', 'updated_by', 'updated_at'])
+            record(followup, before, request.user)
+        return Response(self.get_serializer(followup).data)
+
+    @transaction.atomic
     def perform_update(self, serializer):
+        """Only the follow-up's person changes it; anyone who may edit follow-ups
+        can take it over or hand it on. Each change is a history row."""
         followup = serializer.instance
         data = serializer.validated_data
+        user = self.request.user
         assignee = data.get('assigned_to', followup.assigned_to)
         if assignee != followup.assigned_to:
             check_assignee(assignee, 'assigned_to')
+        changed = [k for k, v in data.items() if k != 'assigned_to' and getattr(followup, k) != v]
+        # The person it belongs to, or someone taking it over in the same save.
+        if changed and user.pk not in {followup.assigned_to_id, getattr(assignee, 'pk', None)}:
+            check_owner(followup, user)
+        before = snapshot(followup)
         extra = {}
         # A moved follow-up gets a new reminder (unless one was sent with it).
         when = data.get('scheduled_at')
@@ -2006,10 +2030,17 @@ class FollowUpViewSet(ReadRights, viewsets.ModelViewSet):
         reminder = extra.get('reminder_at', data.get('reminder_at', followup.reminder_at))
         if reminder != followup.reminder_at:
             extra['reminder_sent'] = False
-        serializer.save(updated_by=self.request.user, **extra)
+        record(serializer.save(updated_by=user, **extra), before, user)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        check_owner(instance, self.request.user, 'delete')
+        before = snapshot(instance)
+        record(instance, before, self.request.user, deleted=True)
+        instance.delete()
 
     def get_permissions(self):
-        if self.action == 'complete':
+        if self.action in ('complete', 'take_over'):
             return [IsAuthenticated(), needs('lead.change_followup')()]
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]

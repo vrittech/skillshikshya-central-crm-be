@@ -515,8 +515,9 @@ class LeadChange(models.Model):
     Rows are only ever added. Lead.save() writes the status and counselor
     rows, so every way of editing a lead is covered; services.mark_dead and
     bring_back write the dead rows; apps.lead.transfer writes the workspace
-    row, with the note given. The names are kept as they were then, so a
-    renamed status or user doesn't rewrite the past.
+    row, with the note given; apps.lead.followup_owner writes a row for each
+    change a person makes to a follow-up. The names are kept as they were
+    then, so a renamed status or user doesn't rewrite the past.
     """
 
     objects = ByLead()
@@ -531,6 +532,13 @@ class LeadChange(models.Model):
         ACTION = 'action', 'Action'
         # Moved to another workspace: from and to are the workspace names.
         WORKSPACE = 'workspace', 'Workspace'
+        # A follow-up changed by a person (apps.lead.followup_owner): from and to
+        # are names, times or states as shown then; note is the follow-up's purpose.
+        FOLLOWUP_TAKEN = 'fu_taken', 'Follow-up taken over'
+        FOLLOWUP_OWNER = 'fu_owner', 'Follow-up reassigned'
+        FOLLOWUP_DUE = 'fu_due', 'Follow-up moved'
+        FOLLOWUP_STATUS = 'fu_status', 'Follow-up status'
+        FOLLOWUP_PURPOSE = 'fu_purpose', 'Follow-up purpose'
 
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='changes')
     field = models.CharField(max_length=10, choices=Field.choices)

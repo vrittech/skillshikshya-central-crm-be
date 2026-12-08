@@ -55,6 +55,8 @@ class CompleteTalkTimeTests(FlowTestCase):
     def test_only_the_counselor_logs_talk_time(self):
         sita = self._as(self._user('Counselor', name='Sita'))
         set_balance(sita, 600)
+        # The follow-up is hers, the lead is still Mina's.
+        FollowUp.objects.filter(pk=self.followup.pk).update(assigned_to=sita)
         refused = self._complete(talk_seconds=120)
         self.assertEqual(refused.status_code, 400)
         self.assertEqual((refused.data['code'], refused.data['counselor']), ('counselor_needed', 'Mina'))
@@ -65,6 +67,7 @@ class CompleteTalkTimeTests(FlowTestCase):
     def test_talk_time_needs_the_right_to_log_calls(self):
         caller = give_rights(self._user(name='Caller'), 'lead.change_followup', 'lead.view_lead')
         Lead._base_manager.filter(pk=self.lead.pk).update(assigned_counselor=caller)
+        FollowUp.objects.filter(pk=self.followup.pk).update(assigned_to=caller)
         self._as(caller)
         self.assertEqual(self._complete(talk_seconds=60).status_code, 403)
         self.assertFalse(LeadCall.objects.exists())
