@@ -3986,11 +3986,12 @@ class LeadChangeTests(APITestCase):
             ('counselor', 'Sita', 'Hari', 'Admin'),
         ])
 
-    def test_no_row_when_nothing_tracked_changes(self):
+    def test_no_status_row_when_the_status_stays(self):
         self._patch(status=self.new.id, notes='Called back')
         self.lead.refresh_from_db()
         self.lead.save(update_fields=['lead_score'])
-        self.assertEqual(self._rows(), [])
+        # Only the notes changed: an edit row (apps.lead.edit_history), no status row.
+        self.assertEqual(self._rows(), [('edit', '', 'Called back', 'Admin')])
 
     def test_a_change_from_the_shell_has_no_user_and_a_reload_is_not_a_change(self):
         Lead.objects.filter(pk=self.lead.pk).update(status=self.contacted)

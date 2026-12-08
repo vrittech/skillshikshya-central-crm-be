@@ -511,7 +511,10 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             other = LeadActivity.objects.filter(lead=OuterRef('pk')).exclude(
                 activity_type=LeadActivity.ActivityType.CALL,
             ).order_by('-activity_at', '-id')
-            change = LeadChange.objects.filter(lead=OuterRef('pk')).order_by('-created_at', '-id')
+            # Fixing a typo on the form or the recycle bin is not activity with the person.
+            change = LeadChange.objects.filter(lead=OuterRef('pk')).exclude(field__in=[
+                LeadChange.Field.EDIT, LeadChange.Field.STUDENT_EDIT, LeadChange.Field.BIN,
+            ]).order_by('-created_at', '-id')
             followups = FollowUp.objects.filter(lead=OuterRef('pk'))
             added = followups.order_by('-created_at', '-id')
             done = followups.filter(
@@ -593,10 +596,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         enquiry_received(lead, user=self.request.user)
 
     def perform_update(self, serializer):
+        from apps.lead.edit_history import LEAD_FIELDS, record_edits, snapshot
         from apps.lead.enquiries import ensure_primary_enquiry
 
         serializer.instance._changed_by = self.request.user
+        before = snapshot(serializer.instance, LEAD_FIELDS)
         lead = serializer.save(updated_by=self.request.user)
+        record_edits(lead, before, snapshot(lead, LEAD_FIELDS), fields=LEAD_FIELDS, user=self.request.user)
         ensure_primary_enquiry(lead, user=self.request.user)
 
     def perform_destroy(self, instance):
@@ -611,6 +617,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         instance.deleted_at = timezone.now()
         instance.deleted_by = self.request.user
         instance.save(update_fields=['is_deleted', 'deleted_at', 'deleted_by'])
+        LeadChange.objects.create(
+            lead=instance, field=LeadChange.Field.BIN, to_value='Recycle bin', changed_by=self.request.user,
+        )
 
     def get_permissions(self):
         if self.action in ['archive', 'restore', 'mark_dead', 'bring_back']:
@@ -860,11 +869,16 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     def restore(self, request, pk=None):
         """Bring a lead back to the active list, from the recycle bin or from archive."""
         lead = self.get_object()
+        was = 'Recycle bin' if lead.is_deleted else 'Archive' if lead.is_archived else ''
         lead.is_archived = False
         lead.is_deleted = False
         lead.deleted_at = None
         lead.deleted_by = None
         lead.save(update_fields=['is_archived', 'is_deleted', 'deleted_at', 'deleted_by'])
+        if was:
+            LeadChange.objects.create(
+                lead=lead, field=LeadChange.Field.BIN, from_value=was, changed_by=request.user,
+            )
         return Response({'detail': 'Lead restored.'})
 
     @action(detail=True, methods=['get'])
@@ -1411,7 +1425,11 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
             check_assignee(data['sold_by'], 'sold_by')
         if data.get('batch') is not None and data['batch'] != serializer.instance.batch:
             self._one_place_in(data['batch'], serializer.instance.lead, exclude=serializer.instance)
-        serializer.save(updated_by=self.request.user)
+        from apps.lead.edit_history import ENROLLMENT_FIELDS, record_enrollment_edits, snapshot
+
+        before = snapshot(serializer.instance, ENROLLMENT_FIELDS)
+        enrollment = serializer.save(updated_by=self.request.user)
+        record_enrollment_edits(enrollment, before, snapshot(enrollment, ENROLLMENT_FIELDS), user=self.request.user)
 
     # Actions that change an enrollment need change_enrollment, not add_.
     STATE_ACTIONS = (
