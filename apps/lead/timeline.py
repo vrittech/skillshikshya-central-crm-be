@@ -153,6 +153,12 @@ def lead_timeline(lead):
                 by=_name(c.changed_by),
             ))
             continue
+        if c.field == LeadChange.Field.WORKSPACE:
+            items.append(_item(
+                'lead', f'change-{c.pk}', c.created_at, f'Moved from {c.from_value} to {c.to_value}',
+                detail=c.note, by=_name(c.changed_by),
+            ))
+            continue
         if c.field == LeadChange.Field.ACTION:
             items.append(_item(
                 'lead', f'change-{c.pk}', c.created_at,

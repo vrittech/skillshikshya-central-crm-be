@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 
 from apps.account.models import User
+from apps.workspace.models import Workspace
 from apps.callminutes.utils import format_duration, parse_duration_to_seconds
 from apps.course.models import Course, CourseBatch
 from apps.lead.followup_complete import NEXT_CHOICES
@@ -675,6 +676,41 @@ class MarkDeadSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
 
 
+class TransferSerializer(serializers.Serializer):
+    """Body of Transfer: move leads to another workspace (apps.lead.transfer).
+
+    Without `counselor` each lead keeps its counselor when they can open the
+    other workspace; null leaves the leads with none. dry_run=true only says
+    what would happen, and needs no note.
+    """
+
+    leads = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=200)
+    workspace = serializers.SlugRelatedField(slug_field='slug', queryset=Workspace.objects.all())
+    counselor = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.filter(is_active=True), allow_null=True, required=False,
+    )
+    note = serializers.CharField(max_length=2000, required=False, allow_blank=True, default='')
+    dry_run = serializers.BooleanField(default=False)
+
+    def validate(self, data):
+        from apps.lead.transfer import can_open
+        from apps.workspace.context import current_workspace_id
+
+        user = self.context['request'].user
+        workspace = data['workspace']
+        if not can_open(user, workspace):
+            raise ValidationError({'workspace': [f'You cannot open {workspace.name}.']})
+        if workspace.pk == current_workspace_id():
+            raise ValidationError({'workspace': ['The leads are already in this workspace.']})
+        counselor = data.get('counselor')
+        if counselor is not None and not can_open(counselor, workspace):
+            raise ValidationError({'counselor': [f'{counselor.name} cannot open {workspace.name}.']})
+        data['note'] = data['note'].strip()
+        if not data['dry_run'] and not data['note']:
+            raise ValidationError({'note': ['Write why the lead moves.']})
+        return data
+
+
 class ChangeAccountSerializer(serializers.Serializer):
     """Body of Change account on a payment: the new account and why."""
 
@@ -701,12 +737,20 @@ class LeadMinSerializer(serializers.ModelSerializer):
         fields = ['id', 'reference_number', 'full_name', 'username', 'phone', 'status', 'priority', 'lead_score']
 
 
+class LeadTagMiniSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LeadTag
+        fields = ['id', 'name', 'color']
+
+
 class LeadListSerializer(serializers.ModelSerializer):
     status_name = serializers.CharField(source='status.name', read_only=True)
     priority_name = serializers.CharField(source='priority.name', read_only=True)
     priority_color = serializers.CharField(source='priority.color', read_only=True)
     status_color = serializers.CharField(source='status.color', read_only=True)
     source_name = serializers.CharField(source='source.name', read_only=True)
+    # The tags with their names, for the pills ("Transferred from B2C").
+    tag_list = LeadTagMiniSerializer(source='tags', many=True, read_only=True)
     campaign_name = serializers.CharField(source='campaign.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
     primary_course = PrimaryCourseField(required=False, allow_null=True)
@@ -843,6 +887,8 @@ class LeadSerializer(serializers.ModelSerializer):
     priority_color = serializers.CharField(source='priority.color', read_only=True)
     status_color = serializers.CharField(source='status.color', read_only=True)
     source_name = serializers.CharField(source='source.name', read_only=True)
+    # The tags with their names, for the pills ("Transferred from B2C").
+    tag_list = LeadTagMiniSerializer(source='tags', many=True, read_only=True)
     campaign_name = serializers.CharField(source='campaign.name', read_only=True)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True)
     primary_course = PrimaryCourseField(required=False, allow_null=True)
