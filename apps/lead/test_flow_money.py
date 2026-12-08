@@ -18,7 +18,9 @@ from rest_framework.test import APITestCase
 
 from apps.branch.models import Branch
 from apps.course.models import Course, CourseBatch
+from apps.global_config.models import EmailLog
 from apps.invoices.models import Invoice
+from apps.lead.emails import day as day_text
 from apps.lead.models import Enrollment, Lead, Payment, PaymentPlan, ReminderConfig
 from apps.lead.reminders import send_payment_reminders
 from apps.student.models import Student
@@ -504,7 +506,14 @@ class ReminderFlowTests(MoneyFlowBase):
         self.assertEqual(
             [(r['due_on'], r['amount'], r['step']) for r in sent], [(self.today, Decimal('6000'), 'due_today')],
         )
-        self.assertIn('NPR 6,000 due today', mail.outbox[-1].body)
+        email = mail.outbox[-1]
+        self.assertEqual(email.subject, 'Payment due today: Python - Skill Shikshya')
+        self.assertIn(f"{day_text(self.today)} (today) NPR 6,000", email.body)
+        self.assertIn('Amount to Pay NPR 30,000', email.body)
+        self.assertIn('Due Amount NPR 26,000', email.body)
+        self.assertIn('/fees/', email.body)
+        log = EmailLog.objects.get(kind=EmailLog.Kind.PAYMENT_REMINDER)
+        self.assertEqual((log.status, log.enrollment_id), (EmailLog.Status.SENT, enrollment.pk))
 
         bounced = self.paid_id(enrollment, '6000')
         self.assertEqual(self.run_reminders(1), [])

@@ -1352,7 +1352,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     # Actions that change an enrollment need change_enrollment, not add_.
     STATE_ACTIONS = (
         'confirm', 'cancel', 'reinstate', 'change_status', 'join_batch', 'move', 'pause', 'resume',
-        'due_dates', 'fee_invoice',
+        'due_dates', 'fee_invoice', 'send_reminder',
     )
 
     def get_permissions(self):
@@ -1417,6 +1417,21 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
         invoice = services.reissue_fee_invoice(self.get_object(), user=request.user)
         return Response(InvoiceSerializer(invoice).data, status=201)
+
+    @action(detail=True, methods=['post'], url_path='send-reminder')
+    def send_reminder(self, request, *args, **kwargs):
+        """Email the student a payment reminder now: what is due, the whole fee and the fee page."""
+        from apps.global_config.models import EmailLog
+        from apps.lead.reminders import send_now
+
+        email = send_now(self.get_object(), user=request.user)
+        if email is None:
+            return Response({'detail': 'Nothing is left to pay.'}, status=400)
+        if email.status == EmailLog.Status.SKIPPED:
+            return Response({'detail': 'The student has no email address.'}, status=400)
+        if email.status == EmailLog.Status.FAILED:
+            return Response({'detail': email.error or 'The email was not sent.'}, status=502)
+        return Response({'detail': f'Reminder sent to {email.to_email}.', 'to': email.to_email})
 
     @action(detail=True, methods=['post'], url_path='due-dates')
     def due_dates(self, request, *args, **kwargs):

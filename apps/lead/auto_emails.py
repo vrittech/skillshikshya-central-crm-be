@@ -5,6 +5,9 @@ can change: the subject, the message above the details, the closing words
 under them and the sign-off, all with {{variables}}. It can also be turned
 off (when the email allows it) and copy other addresses (CC). The details
 tables, Teams sign-in and payment numbers stay as built, from the record.
+
+Payment reminder's switch and days are the workspace's ReminderConfig
+(apps.lead.reminders): the email page is where they are changed.
 """
 from dataclasses import dataclass, field
 
@@ -45,6 +48,9 @@ _VARS = [
     Var('syllabus_link', 'Syllabus link', 'https://skillshikshya.com/syllabus.pdf'),
     Var('counselor', 'Counselor', 'Ram Thapa'),
     Var('counselor_phone', 'Counselor phone', '980-1234567'),
+    Var('reminder', 'Reminder', 'Payment due today'),
+    Var('amount_due', 'Amount due', 'NPR 10,000'),
+    Var('due_on', 'Due on', '15 Jan 2027'),
 ]
 VARS = {v.key: v for v in _VARS}
 PERSON = ('first_name', 'name', 'email', 'phone', 'course')
@@ -97,6 +103,15 @@ KINDS = [
         variables=(*ENROLLED, 'amount', 'receipt_number'), has_cc=True,
     ),
     AutoKind(
+        Kind.PAYMENT_REMINDER, 'Payment reminder', 'Student', 'Before a due date, on it and when late',
+        subject='{{reminder}}: {{course}} - Skill Shikshya',
+        message='<p>This is a reminder about your payment for {{course}} at Skill Shikshya.</p>',
+        closing='<p>Already paid? Reply to this email with your payment screenshot and we will update '
+                'your account.</p>',
+        signoff='SkillShikshya Accounts Department.',
+        variables=(*ENROLLED, 'reminder', 'amount_due', 'due_on'), on_by_default=False, has_cc=True,
+    ),
+    AutoKind(
         Kind.TEAMS_ACCOUNT, 'Teams sign-in', 'Student', 'Teams licence given with sign-in details',
         subject="Welcome to Skill Shikshya - You're In! {{course}} Enrollment Confirmed",
         message="<p>Woohoo you're officially enrolled in {{course}}! 🎉</p>"
@@ -136,7 +151,19 @@ def settings_for(kind):
     return AutoEmail.objects.filter(kind=kind).select_related('updated_by').first()
 
 
+def reminder_config():
+    """The workspace's payment reminder switch and days."""
+    from apps.lead.models import ReminderConfig
+
+    return ReminderConfig.load()
+
+
+REMINDER_DAYS = ('days_before', 'late_days', 'call_days')
+
+
 def is_on(kind):
+    if kind == Kind.PAYMENT_REMINDER:
+        return reminder_config().is_active
     row = settings_for(kind)
     return row.enabled if row is not None else BY_KIND[kind].on_by_default
 
@@ -215,12 +242,19 @@ def _person(user):
 
 def payload(spec, row=None):
     words = words_in_use(spec.kind, row) if spec.words else None
+    enabled = row.enabled if row is not None else spec.on_by_default
+    reminder = None
+    if spec.kind == Kind.PAYMENT_REMINDER:
+        config = reminder_config()
+        enabled = config.is_active
+        reminder = {name: getattr(config, name) for name in REMINDER_DAYS}
     return {
         'kind': spec.kind,
         'label': spec.label,
         'to': spec.to,
         'when': spec.when,
-        'enabled': row.enabled if row is not None else spec.on_by_default,
+        'enabled': enabled,
+        'reminder': reminder,
         'can_turn_off': spec.can_turn_off,
         'words': spec.words,
         'has_cc': spec.has_cc,
@@ -257,6 +291,15 @@ def save(kind, data, *, user):
     row = settings_for(kind) or AutoEmail(kind=kind, enabled=spec.on_by_default)
     if spec.can_turn_off and 'enabled' in data:
         row.enabled = data['enabled']
+    if kind == Kind.PAYMENT_REMINDER:
+        config = reminder_config()
+        if 'enabled' in data:
+            config.is_active = data['enabled']
+        for name in REMINDER_DAYS:
+            if name in data:
+                setattr(config, name, data[name])
+        config.save()
+        row.enabled = config.is_active
     if spec.words:
         for name in ('subject', 'signoff'):
             if name in data:

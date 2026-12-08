@@ -1,4 +1,5 @@
-"""Rate limits for the doors anyone can knock on: sign in, password reset and the lead intake.
+"""Rate limits for the doors anyone can knock on: sign in, password reset, the lead intake
+and the student fee page.
 
 Rates are in REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']. Behind the frontend's
 nginx, set NUM_PROXIES=1 so the client's own address is used, not nginx's.
@@ -39,3 +40,7 @@ class LeadIntakeThrottle(_PerAddress):
         if settings.LEAD_INTAKE_TOKEN and token_ok(request):
             return True
         return super().allow_request(request, view)
+
+
+class FeePageThrottle(_PerAddress):
+    scope = 'fee_page'

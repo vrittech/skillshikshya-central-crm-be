@@ -1,0 +1,19 @@
+{% extends "emails/student/base.html" %}
+{% comment %}A payment reminder: before a due date, on it, or when it is late. Sent by the daily job or by hand.{% endcomment %}
+{% block subject %}{{ title }}{% endblock %}
+{% block preheader %}{{ amount_due }} for {{ course }}.{% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    {% include "emails/student/_table.html" with heading="Amount Due" rows=due_rows design=design only %}
+    {% include "emails/student/_table.html" with heading="Payment Information" rows=money_rows status_label="Payment Status" status=payment_status design=design only %}
+    {% include "emails/student/_schedule.html" with schedule=schedule design=design only %}
+    {% include "emails/student/_fee_button.html" with url=fee_link design=design only %}
+    {% include "emails/student/_heading.html" with text="PAYMENT OPTIONS:" only %}
+    <table role="presentation" style="width: 100%; margin: 0 0 24px 0;">
+      {% include "emails/student/_bullet.html" with text="Contact us for payment methods." only %}
+      {% include "emails/student/_bullet.html" with text="After payment, reply to this email with your payment screenshot." only %}
+    </table>
+  </td>
+</tr>
+{% endblock %}

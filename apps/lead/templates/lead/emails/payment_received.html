@@ -8,6 +8,7 @@
     {% include "emails/student/_table.html" with heading="Payment Confirmation" rows=confirmation_rows design=design only %}
     {% include "emails/student/_table.html" with heading="Payment Information" rows=info_rows status_label="Payment Status" status=payment_status design=design only %}
     {% if receipt_number %}<p style="font-size: 14px; color: #4b5563; line-height: 1.6; margin: 0 0 16px 0; font-family: 'Outfit', Arial, sans-serif;">Your receipt <strong>{{ receipt_number }}</strong> is attached to this email.</p>{% endif %}
+    {% include "emails/student/_fee_button.html" with url=fee_link design=design only %}
     {% include "emails/student/_heading.html" with text="NEXT STEPS:" only %}
     <table role="presentation" style="width: 100%; margin: 0 0 24px 0;">
       {% include "emails/student/_bullet.html" with text="If you have a remaining balance, you can make additional payments." only %}
