@@ -65,6 +65,22 @@ def _has_records(student):
     return False
 
 
+def on_the_list(students):
+    """Students shown on the Students page.
+
+    Not one whose enrollments were all cancelled, nor one whose lead is in the
+    recycle bin. The record stays: reinstating or restoring brings it back.
+    A student added by hand (no enrollments yet) is shown.
+    """
+    from django.db.models import Exists, OuterRef
+
+    from apps.lead.models import Enrollment
+
+    mine = Enrollment._base_manager.filter(student=OuterRef('pk'))
+    live = mine.exclude(status=Enrollment.Status.CANCELLED)
+    return students.exclude(lead__is_deleted=True).filter(Exists(live) | ~Exists(mine))
+
+
 class StudentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'student.view_student'
     read_perms = {
@@ -85,6 +101,12 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         'enrolled_at', 'created_at', 'updated_at',
     ]
     ordering = ['-created_at']
+
+    def get_queryset(self):
+        students = super().get_queryset()
+        if self.action in ('list', 'export_csv'):
+            students = on_the_list(students)
+        return students
 
     def get_serializer_class(self):
         if self.action == 'list':

@@ -370,7 +370,14 @@ def batch_students(batch):
 
 
 @transaction.atomic
-def cancel_enrollment(enrollment, *, reason, user):
+def cancel_enrollment(enrollment, *, reason, user, void_payments=False):
+    """Cancel an enrollment, with a reason.
+
+    With void_payments its payments are voided (with their receipts) and its
+    fee invoice cancelled in the same step: for an enrollment made by mistake.
+    Without, the money stays, to keep or refund. When no live enrollment is
+    left, the lead is no longer counted as converted.
+    """
     enrollment = _lock(enrollment)
     if enrollment.status == Enrollment.Status.CANCELLED:
         raise ActionRefused('This enrollment is already cancelled.')
@@ -388,8 +395,41 @@ def cancel_enrollment(enrollment, *, reason, user):
         before={'status': old_status},
         after={'status': enrollment.status},
     )
+    if void_payments:
+        _void_money(enrollment, reason=f'Enrollment cancelled: {reason}', user=user)
+    unconvert_if_nothing_live(enrollment.lead, user)
     # The Teams licence stays with the student and shows "Action required".
     return enrollment
+
+
+def _void_money(enrollment, *, reason, user):
+    """Void the enrollment's payments (newest first, receipts with them) and cancel its other invoices."""
+    from apps.invoices.models import Invoice
+    from apps.invoices.services import cancel_invoice
+
+    payments = Payment._base_manager.filter(
+        enrollment=enrollment, status__in=[Payment.Status.PENDING, Payment.Status.SUCCESSFUL],
+    ).order_by('-payment_date', '-id')
+    for payment in payments:
+        void_payment(payment, reason=reason, user=user)
+    for invoice in Invoice.objects.filter(enrollment=enrollment, status=Invoice.Status.ACTIVE):
+        cancel_invoice(invoice, reason=reason, user=user)
+
+
+# Enrollments that do not make the lead a student.
+NOT_LIVE = (Enrollment.Status.PENDING, Enrollment.Status.CANCELLED)
+
+
+def unconvert_if_nothing_live(lead, user=None):
+    """With every enrollment cancelled (or still pending), the lead is a lead again, not converted."""
+    lead = Lead._base_manager.get(pk=lead.pk)
+    if not lead.is_converted:
+        return
+    if Enrollment._base_manager.filter(lead=lead).exclude(status__in=NOT_LIVE).exists():
+        return
+    lead.is_converted = False
+    lead.converted_at = None
+    lead.save(update_fields=['is_converted', 'converted_at', 'lead_score'])
 
 
 @transaction.atomic
@@ -415,6 +455,9 @@ def reinstate_enrollment(enrollment, *, reason, user):
         before={'status': Enrollment.Status.CANCELLED},
         after={'status': restored},
     )
+    # Back to a live enrollment: the lead is converted again.
+    if restored not in NOT_LIVE and enrollment.student_id:
+        mark_converted(Lead._base_manager.get(pk=enrollment.lead_id), user)
     return enrollment
 
 
