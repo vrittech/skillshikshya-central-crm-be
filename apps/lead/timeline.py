@@ -123,6 +123,30 @@ def _join(*parts):
     return ' · '.join(str(p) for p in parts if p)
 
 
+FOLLOWUP_FIELDS = {
+    LeadChange.Field.FOLLOWUP_TAKEN, LeadChange.Field.FOLLOWUP_OWNER, LeadChange.Field.FOLLOWUP_DUE,
+    LeadChange.Field.FOLLOWUP_STATUS, LeadChange.Field.FOLLOWUP_PURPOSE,
+}
+FOLLOWUP_STATUS_TITLES = {
+    'Cancelled': 'Follow-up cancelled', 'Deleted': 'Follow-up deleted',
+    'Pending': 'Follow-up reopened', 'Missed': 'Follow-up marked missed',
+}
+
+
+def _followup_change(c):
+    """(title, detail) of a follow-up change row (apps.lead.followup_owner)."""
+    was, now = c.from_value or 'Unassigned', c.to_value or 'Unassigned'
+    if c.field == LeadChange.Field.FOLLOWUP_TAKEN:
+        return 'Follow-up taken over', f'From {was}'
+    if c.field == LeadChange.Field.FOLLOWUP_OWNER:
+        return 'Follow-up reassigned', f'{was} → {now}'
+    if c.field == LeadChange.Field.FOLLOWUP_DUE:
+        return 'Follow-up moved', f'{c.from_value} → {c.to_value}'
+    if c.field == LeadChange.Field.FOLLOWUP_PURPOSE:
+        return 'Follow-up purpose changed', f'{c.from_value or "—"} → {c.to_value or "—"}'
+    return FOLLOWUP_STATUS_TITLES.get(c.to_value, f'Follow-up {c.to_value.lower()}'), ''
+
+
 def lead_timeline(lead):
     items = [
         _item(
@@ -157,6 +181,15 @@ def lead_timeline(lead):
             items.append(_item(
                 'lead', f'change-{c.pk}', c.created_at, f'Moved from {c.from_value} to {c.to_value}',
                 detail=c.note, by=_name(c.changed_by),
+            ))
+            continue
+        if c.field in FOLLOWUP_FIELDS:
+            title, detail = _followup_change(c)
+            items.append(_item(
+                'follow_up', f'change-{c.pk}', c.created_at, title,
+                # A purpose change already shows the purpose.
+                detail=_join(detail, '' if c.field == LeadChange.Field.FOLLOWUP_PURPOSE else c.note),
+                by=_name(c.changed_by),
             ))
             continue
         if c.field == LeadChange.Field.ACTION:
@@ -207,12 +240,26 @@ def lead_timeline(lead):
     follow_ups = FollowUp.objects.filter(lead=lead).select_related(
         'created_by', 'updated_by', 'assigned_to', 'enrollment__course',
     )
+    # "Follow-up set" shows who it is for and when it is due only while no later
+    # row says that changed; the change rows tell the rest.
+    changed_at = {
+        kind: [c.created_at for c in LeadChange.objects.filter(lead=lead, field__in=fields)]
+        for kind, fields in (
+            ('owner', [LeadChange.Field.FOLLOWUP_TAKEN, LeadChange.Field.FOLLOWUP_OWNER]),
+            ('due', [LeadChange.Field.FOLLOWUP_DUE]),
+        )
+    }
+
+    def unchanged(kind, since):
+        return not any(at >= since for at in changed_at[kind])
+
     for f in follow_ups:
         course = _course(f.enrollment.course) if f.enrollment_id else None
         items.append(_item(
             'follow_up', f.pk, f.created_at, 'Follow-up set',
-            detail=_join(f.purpose, _name(f.assigned_to)), by=_name(f.created_by),
-            course=course, enrollment=f.enrollment_id, after={'due': f.scheduled_at.isoformat()},
+            detail=_join(f.purpose, _name(f.assigned_to) if unchanged('owner', f.created_at) else ''),
+            by=_name(f.created_by), course=course, enrollment=f.enrollment_id,
+            after={'due': f.scheduled_at.isoformat()} if unchanged('due', f.created_at) else {},
         ))
         if f.completed_at:
             items.append(_item(

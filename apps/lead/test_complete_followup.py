@@ -79,6 +79,8 @@ class CompleteFollowUpTests(FlowTestCase):
         clerk.user_permissions.add(*Permission.objects.filter(
             codename__in=['change_followup', 'view_followup', 'view_lead'],
         ))
+        # Only the follow-up's person completes it (apps.lead.followup_owner).
+        FollowUp.objects.filter(pk=self.followup.pk).update(assigned_to=clerk)
         self._as(clerk)
         self.assertEqual(self._complete(next='dead', dead_reason='x').status_code, 403)
         self.assertEqual(self._complete(next='follow_up', scheduled_at=self._now().isoformat()).status_code, 403)

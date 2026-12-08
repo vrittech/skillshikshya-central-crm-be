@@ -451,6 +451,8 @@ class NoBranchWallTests(FlowTestCase):
 
         for method, url, body in [
             ('get', f'{base}/followups/{pkr_followup.id}/', None),
+            # Someone else's follow-up is taken over before it is changed.
+            ('post', f'{base}/followups/{pkr_followup.id}/take-over/', None),
             ('patch', f'{base}/followups/{pkr_followup.id}/', {'status': 'completed'}),
             ('get', f'{base}/calls/{pkr_call.id}/', None),
             ('patch', f'{base}/course-interests/{pkr_enquiry.id}/', {'counselor': manager.id}),

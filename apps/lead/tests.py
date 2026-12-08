@@ -4025,16 +4025,14 @@ class FollowUpLeadDatesTests(APITestCase):
         self.admin = User.objects.create_user(
             email='fu-dates@test.com', name='Admin', password='pass', is_staff=True,
         )
-        self.counselor = User.objects.create_user(
-            email='fu-counselor@test.com', name='Counselor A', password='pass',
-        )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(full_name='Follow Up', phone='9800009001')
         self.url = f'/api/leads/{self.lead.id}/followups/'
         self.tomorrow = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
 
     def _schedule(self, when, **extra):
-        body = {'scheduled_at': when.isoformat(), 'assigned_to': self.counselor.id, **extra}
+        # The admin's own, so they can complete and move it (apps.lead.followup_owner).
+        body = {'scheduled_at': when.isoformat(), 'assigned_to': self.admin.id, **extra}
         response = self.client.post(self.url, body, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         return response.data['id']
