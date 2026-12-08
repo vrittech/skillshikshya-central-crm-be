@@ -198,3 +198,94 @@ class NoBranchStudentTests(APITestCase):
         response = self.client.post(f'/api/leads/{other.id}/enrollments/', body, format='json')
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIsNone(Enrollment.objects.get(pk=response.data['id']).branch)
+
+
+class OnePersonOneStudentTests(APITestCase):
+    """A person added by hand on the Students page and then enrolled from their lead stays one student."""
+
+    def setUp(self):
+        from datetime import date
+
+        self.admin = User.objects.create_user(
+            email='admin@one.test', name='Admin', password='pass', is_staff=True,
+        )
+        self.client.force_authenticate(self.admin)
+        self.course = Course.objects.create(name='Python', full_amount=30000)
+        self.lead = Lead.objects.create(
+            full_name='Rakin Shrestha', phone='+977 984-1451166', email='rakin@one.test',
+        )
+        self.enrollment = Enrollment.objects.create(
+            lead=self.lead, course=self.course, enrollment_date=date.today(),
+            listed_fee=30000, agreed_amount=30000,
+        )
+
+    def _confirm(self):
+        from apps.lead.services import student_for_lead
+
+        return student_for_lead(self.lead, enrollment=self.enrollment, user=self.admin)
+
+    def test_confirm_uses_the_student_added_by_hand(self):
+        by_hand = Student.objects.create(full_name='Rakin Shrestha', phone='9841451166')
+        student, created = self._confirm()
+        self.assertFalse(created)
+        self.assertEqual(student.pk, by_hand.pk)
+        by_hand.refresh_from_db()
+        self.assertEqual(by_hand.lead, self.lead)
+        # What the hand-added one lacked comes from the lead.
+        self.assertEqual(by_hand.email, 'rakin@one.test')
+        self.assertIn('Linked to lead', by_hand.notes)
+        self.assertEqual(Student.objects.count(), 1)
+
+    def test_a_match_by_email_counts_too(self):
+        by_hand = Student.objects.create(full_name='Rakin', phone='', email='RAKIN@one.test')
+        student, created = self._confirm()
+        self.assertEqual((student.pk, created), (by_hand.pk, False))
+
+    def test_two_possible_matches_make_a_new_student(self):
+        Student.objects.create(full_name='Rakin A', phone='9841451166')
+        Student.objects.create(full_name='Rakin B', email='rakin@one.test')
+        student, created = self._confirm()
+        self.assertTrue(created)
+        self.assertEqual(student.lead, self.lead)
+
+    def test_another_leads_student_is_never_taken(self):
+        other = Lead.objects.create(full_name='Rakin twin', phone='9841451166')
+        Student.objects.create(full_name='Rakin twin', phone='9841451166', lead=other)
+        student, created = self._confirm()
+        self.assertTrue(created)
+        self.assertEqual(Student.objects.filter(lead=self.lead).count(), 1)
+
+    def test_new_student_with_a_leads_phone_is_refused(self):
+        response = self.client.post(
+            '/api/students/', {'full_name': 'Rakin', 'phone': '984-1451166'}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('is already a lead with this phone', response.data['detail'])
+        self.assertIn('Confirm their enrollment', response.data['detail'])
+        response = self.client.post(
+            '/api/students/', {'full_name': 'Rakin', 'phone': '9800000555', 'email': 'Rakin@One.test'}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('is already a lead with this email', response.data['detail'])
+        self.assertFalse(Student.objects.exists())
+
+    def test_new_student_with_a_students_phone_is_refused(self):
+        Student.objects.create(full_name='Gita', phone='9800000666')
+        response = self.client.post(
+            '/api/students/', {'full_name': 'Gita again', 'phone': '+9779800000666'}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('is already a student with this phone', response.data['detail'])
+        self.assertEqual(Student.objects.count(), 1)
+
+    def test_only_an_empty_student_can_be_deleted(self):
+        empty = Student.objects.create(full_name='Added by mistake', phone='9800000777')
+        student, _ = self._confirm()
+        self.enrollment.student = student
+        self.enrollment.save(update_fields=['student'])
+        response = self.client.delete(f'/api/students/{student.pk}/')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("can't be deleted", response.data['detail'])
+        response = self.client.delete(f'/api/students/{empty.pk}/')
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Student.objects.filter(pk=empty.pk).exists())

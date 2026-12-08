@@ -23,6 +23,48 @@ from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, ReadRights
 
 
+def _already_known(data):
+    """Why not, when a new student's phone or email is already a lead's or a student's.
+
+    The same person would be there twice: a lead becomes a student through
+    Confirm enrollment on the lead.
+    """
+    from apps.lead.models import Lead
+    from apps.lead.phones import phone_matches, with_phone
+
+    phones = (data.get('phone'), data.get('secondary_phone'))
+    email = (data.get('email') or '').strip()
+    lead = phone_matches(*phones).first()
+    field = 'phone'
+    if lead is None and email:
+        lead = Lead.objects.filter(is_deleted=False, email__iexact=email).order_by('-created_at').first()
+        field = 'email'
+    if lead is not None:
+        return (
+            f'{lead.display_name} ({lead.reference_number}) is already a lead with this {field}. '
+            f'Confirm their enrollment on the lead.'
+        )
+    student = with_phone(Student.objects.all(), *phones).first()
+    field = 'phone'
+    if student is None and email:
+        student = Student.objects.filter(email__iexact=email).first()
+        field = 'email'
+    if student is not None:
+        return f'{student.full_name} ({student.student_id}) is already a student with this {field}.'
+    return None
+
+
+def _has_records(student):
+    """Anything at all points at this student: enrollments, payments, documents, attendance…"""
+    for rel in student._meta.related_objects:
+        if rel.many_to_many:
+            if getattr(student, rel.get_accessor_name()).exists():
+                return True
+        elif rel.related_model._base_manager.filter(**{rel.field.name: student}).exists():
+            return True
+    return False
+
+
 class StudentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'student.view_student'
     read_perms = {
@@ -71,7 +113,22 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
                 'lead': 'A lead becomes a student when one of their enrollments is '
                         'confirmed. Use Confirm enrollment on the lead.'
             })
+        already = _already_known(serializer.validated_data)
+        if already:
+            from apps.lead.services import ActionRefused
+
+            raise ActionRefused(already)
         serializer.save(created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        from apps.lead.services import ActionRefused
+
+        # Only a student added by mistake goes: nothing may hang on it.
+        if instance.lead_id or _has_records(instance):
+            raise ActionRefused(
+                "This student has a lead, enrollments, payments or documents, so it can't be deleted."
+            )
+        instance.delete()
 
     def perform_update(self, serializer):
         from apps.lead.edit_history import STUDENT_FIELDS, record_edits, snapshot

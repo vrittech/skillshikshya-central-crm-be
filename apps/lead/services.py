@@ -471,14 +471,51 @@ def mark_converted(lead, user=None):
     actions.on_converted(lead, user=user)
 
 
+def hand_added_student(lead):
+    """The one student with no lead who has this lead's phone or email, if there is exactly one."""
+    from apps.lead.phones import with_phone
+    from apps.student.models import Student
+
+    loose = Student.objects.filter(lead__isnull=True)
+    ids = set(with_phone(loose, lead.phone, lead.secondary_phone).values_list('id', flat=True))
+    if (lead.email or '').strip():
+        ids |= set(loose.filter(email__iexact=lead.email.strip()).values_list('id', flat=True))
+    return loose.get(pk=ids.pop()) if len(ids) == 1 else None
+
+
+def _link_student(student, lead, *, enrollment, user):
+    """Make a hand-added student the lead's: fill in what it lacks from the lead."""
+    student.lead = lead
+    for field in ('phone', 'secondary_phone', 'email', 'address'):
+        if not getattr(student, field) and getattr(lead, field):
+            setattr(student, field, getattr(lead, field))
+    student.source = student.source or lead.source
+    student.assigned_counselor = student.assigned_counselor or lead.assigned_counselor
+    linked = (
+        f'Linked to lead {lead.reference_number} when the {enrollment.course.name} '
+        f'enrollment was confirmed.'
+    )
+    student.notes = f'{student.notes}\n\n{linked}'.strip() if student.notes else linked
+    student.updated_by = user
+    student.save()
+
+
 def student_for_lead(lead, *, enrollment, user):
     """The lead's student, made from the lead's details the first time.
 
-    Also marks the lead converted. Returns (student, created).
+    A student added by hand with the lead's phone or email (and no lead) is
+    used instead of making a second one. Also marks the lead converted.
+    Returns (student, created).
     """
     from apps.student.models import Student
 
     student = Student.objects.filter(lead=lead).order_by('id').first()
+    if student is None:
+        # Added by hand on the Students page before the enrollment was confirmed:
+        # the same person, so it becomes the lead's student instead of a second one.
+        student = hand_added_student(lead)
+        if student is not None:
+            _link_student(student, lead, enrollment=enrollment, user=user)
     created = student is None
     if created:
         student = Student.objects.create(
