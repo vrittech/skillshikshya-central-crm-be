@@ -1,4 +1,4 @@
-"""Find leads by phone number, whatever way the number was typed.
+"""Find leads (or students) by phone number, whatever way the number was typed.
 
 "+977 980-000-0700", "9779800000700" and "9800000700" are the same number:
 only digits count, a leading 977 is dropped, and the last 10 digits are
@@ -28,18 +28,23 @@ def _digits(field):
     )
 
 
-def phone_matches(*phones, exclude=None):
-    """Leads (not deleted) whose phone or second phone matches any of the numbers."""
+def with_phone(queryset, *phones):
+    """Rows of `queryset` (leads or students) whose phone or second phone matches any of the numbers."""
     keys = {phone_key(p) for p in phones}
     keys = [k for k in keys if len(k) >= MIN_DIGITS]
     if not keys:
-        return Lead.objects.none()
+        return queryset.none()
     match = Q()
     for key in keys:
         match |= Q(phone_digits__endswith=key) | Q(secondary_digits__endswith=key)
-    leads = Lead.objects.filter(is_deleted=False).annotate(
+    return queryset.annotate(
         phone_digits=_digits('phone'), secondary_digits=_digits('secondary_phone'),
     ).filter(match)
+
+
+def phone_matches(*phones, exclude=None):
+    """Leads (not deleted) whose phone or second phone matches any of the numbers."""
+    leads = with_phone(Lead.objects.filter(is_deleted=False), *phones)
     if exclude:
         leads = leads.exclude(pk=exclude)
     return leads.order_by('-created_at')
