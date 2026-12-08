@@ -2263,9 +2263,9 @@ class PaymentReminderTests(ReminderTestBase):
         self._run(0)
         self._run(0)  # the same day again sends nothing
         self.assertEqual(len(self.mail.outbox), 1)
-        self.assertEqual(self.mail.outbox[0].subject, 'Payment reminder - Skill Shikshya')
+        self.assertEqual(self.mail.outbox[0].subject, 'Payment reminder: Python - Skill Shikshya')
         self.assertEqual(self.mail.outbox[0].to, ['student@test.com'])
-        self.assertIn('NPR 30,000 due on 4 Dec 2026', self.mail.outbox[0].body)
+        self.assertIn('4 Dec 2026 (in 3 days) NPR 30,000', self.mail.outbox[0].body)
         for day in (1, 2, 3, 4, 10, 11, 18, 19, 30):
             self._run(day)
         steps = list(
@@ -2273,8 +2273,8 @@ class PaymentReminderTests(ReminderTestBase):
         )
         self.assertEqual(steps, ['before_due', 'due_today', 'late', 'call'])
         self.assertEqual(len(self.mail.outbox), 3)
-        self.assertEqual(self.mail.outbox[1].subject, 'Payment due - Skill Shikshya')
-        self.assertEqual(self.mail.outbox[2].subject, 'Payment overdue - Skill Shikshya')
+        self.assertEqual(self.mail.outbox[1].subject, 'Payment due today: Python - Skill Shikshya')
+        self.assertEqual(self.mail.outbox[2].subject, 'Payment overdue: Python - Skill Shikshya')
 
     def test_the_call_step_makes_a_follow_up_for_the_counselor(self):
         enrollment = self._enrollment([(-20, 30000)])
@@ -2330,7 +2330,7 @@ class PaymentReminderTests(ReminderTestBase):
         enrollment = self._enrollment([(-8, 10000), (0, 10000), (40, 10000)])
         self._run()
         self.assertEqual(len(self.mail.outbox), 1)
-        self.assertEqual(self.mail.outbox[0].subject, 'Payment overdue - Skill Shikshya')
+        self.assertEqual(self.mail.outbox[0].subject, 'Payment overdue: Python - Skill Shikshya')
         self.assertEqual(
             sorted(ReminderLog.objects.filter(enrollment=enrollment).values_list('step', flat=True)),
             ['due_today', 'late'],
@@ -2356,11 +2356,16 @@ class PaymentReminderTests(ReminderTestBase):
         self.assertEqual(len(self.mail.outbox), 0)
 
     def test_a_failed_email_is_tried_again_next_run(self):
+        from apps.global_config.models import EmailLog
+
         self._enrollment([(0, 30000)])
-        with self.mock.patch('apps.lead.reminders.send_mail', side_effect=OSError('SMTP down')):
+        with self.mock.patch('apps.global_config.mailer.deliver', side_effect=OSError('SMTP down')):
             self._run()
         log = ReminderLog.objects.get()
-        self.assertEqual((log.status, log.error), ('failed', 'SMTP down'))
+        self.assertEqual(log.status, 'failed')
+        self.assertTrue(log.error)
+        email = EmailLog.objects.get(kind='payment_reminder')
+        self.assertEqual((email.status, email.error), ('failed', log.error))
         self._run(1)
         self.assertEqual(
             list(ReminderLog.objects.order_by('id').values_list('status', flat=True)),

@@ -187,6 +187,7 @@ class EmailLog(models.Model):
         LEAD_EMAIL = 'lead_email', 'Email to lead'
         ENQUIRY_RECEIVED = 'enquiry_received', 'Enquiry received'
         COURSE_SYLLABUS = 'course_syllabus', 'Course syllabus'
+        PAYMENT_REMINDER = 'payment_reminder', 'Payment reminder'
 
     class Status(models.TextChoices):
         QUEUED = 'queued', 'Queued'

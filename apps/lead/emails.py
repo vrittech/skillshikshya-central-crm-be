@@ -6,6 +6,8 @@
 - Enrollment confirmed: to the student, with the fee invoice attached.
 - Payment received: to the student, with the receipt attached.
 - Invoice: an invoice or receipt sent again.
+- Payment reminder: to the student, before a due date, on it and when it is
+  late (apps.lead.reminders), or sent by hand from the enrollment.
 - Teams account: the student's Teams sign-in, sent straight away. The
   password is in the email only; the log keeps it hidden.
 - Course syllabus: to a lead, sent by a counselor from the lead.
@@ -19,6 +21,8 @@ Email templates › Design.
 The emails to students copy the website's (skillshikshya.com) emails: the
 same design, wording and subjects (templates in emails/student/). They have
 no payment link: the website's payment page only knows website enrollments.
+The emails about money link to the student's fee page instead
+(apps.lead.fee_page): what is paid and due, and every invoice and receipt.
 
 Each one is logged in EmailLog
 (see apps.global_config.mailer) and shows on the lead's History tab.
@@ -32,6 +36,7 @@ from django.conf import settings
 from apps.global_config.mailer import queue_email, send_now
 from apps.global_config.models import EmailLog
 from apps.lead import auto_emails
+from apps.lead.fee_page import fee_link
 from apps.workspace.models import Workspace
 
 NEPAL = ZoneInfo('Asia/Kathmandu')
@@ -323,6 +328,7 @@ def _invoice_email(kind, enrollment, invoice, *, to, user):
             'payment_status': 'Paid' if balance <= 0 else ('Partial' if paid > 0 else 'Pending'),
             'schedule': _schedule(enrollment),
             'due': balance > 0,
+            'fee_link': fee_link(enrollment),
             **texts,
         },
         lead=enrollment.lead, enrollment=enrollment, invoice=invoice,
@@ -389,11 +395,13 @@ def _receipt_email(kind, enrollment, receipt, payment, *, to, amount, total_paid
                 ('Course', course),
                 ('Course Fee', npr(enrollment.listed_fee)),
                 ('Discount Applied', npr(discount) if discount else ''),
+                ('Amount to Pay', npr(enrollment.agreed_amount)),
                 ('Total Paid', npr(total_paid)),
                 ('Remaining Balance', npr(balance)),
                 ('Next Payment', next_payment),
             ],
             'payment_status': 'Paid' if balance <= 0 else 'Partial',
+            'fee_link': fee_link(enrollment),
             **texts,
         },
         lead=enrollment.lead, enrollment=enrollment, invoice=receipt,
@@ -429,6 +437,80 @@ def invoice_again(invoice, *, user=None):
         )
     return _invoice_email(EmailLog.Kind.INVOICE, enrollment, invoice, to=to, user=user)
 
+
+
+def _days(n):
+    return f'{n} {"day" if n == 1 else "days"}'
+
+
+def due_text(due_on, days_late):
+    """When a due date is, as the reminder says it: '15 Dec 2026 (7 days late)'."""
+    if due_on is None:
+        return 'Now'
+    if days_late > 0:
+        return f'{day(due_on)} ({_days(days_late)} late)'
+    if days_late == 0:
+        return f'{day(due_on)} (today)'
+    return f'{day(due_on)} (in {_days(-days_late)})'
+
+
+def reminder_title(items):
+    """'Payment overdue', 'Payment due today' or 'Payment reminder', by the latest item."""
+    latest = max(item['days_late'] for item in items)
+    if latest > 0:
+        return 'Payment overdue'
+    if latest == 0:
+        return 'Payment due today'
+    return 'Payment reminder'
+
+
+def payment_reminder(enrollment, items, *, user=None):
+    """To the student: the amounts due soon, today or late, with the whole fee and the fee page.
+
+    items: [{due_on, amount, days_late}], from apps.lead.reminders. Sent
+    straight away, so the reminder knows at once whether it went.
+    """
+    kind = EmailLog.Kind.PAYMENT_REMINDER
+    items = sorted(items, key=lambda item: (item['due_on'] is not None, item['due_on']))
+    paid, balance, discount = _paid(enrollment), _balance(enrollment), _discount(enrollment)
+    amount_due = sum((Decimal(item['amount']) for item in items), Decimal('0'))
+    first = items[0]['due_on'] if items else None
+    values = {
+        **enrollment_values(enrollment),
+        'reminder': reminder_title(items),
+        'amount_due': npr(amount_due),
+        'due_on': day(first) if first else 'now',
+    }
+    words, texts = _words(kind, values)
+    context = {
+        'name': _name(enrollment),
+        'course': enrollment.course.name,
+        'title': values['reminder'],
+        'amount_due': values['amount_due'],
+        'due_rows': [(due_text(item['due_on'], item['days_late']), npr(item['amount'])) for item in items],
+        'money_rows': [
+            ('Course', enrollment.course.name),
+            ('Course Fee', npr(enrollment.listed_fee)),
+            ('Discount Applied', npr(discount) if discount else ''),
+            ('Amount to Pay', npr(enrollment.agreed_amount)),
+            ('Paid So Far', npr(paid) if paid else ''),
+            ('Due Amount', npr(balance)),
+        ],
+        'payment_status': 'Paid' if balance <= 0 else ('Partial' if paid > 0 else 'Pending'),
+        'schedule': _schedule(enrollment),
+        'fee_link': fee_link(enrollment),
+        **texts,
+    }
+    return send_now(
+        kind,
+        to=recipient(enrollment),
+        subject=words.subject,
+        template='lead/emails/payment_reminder.html',
+        context=context,
+        hidden_context={},
+        lead=enrollment.lead, enrollment=enrollment,
+        cc=auto_emails.cc_for(kind), user=user,
+    )
 
 HIDDEN = '•' * 8
 

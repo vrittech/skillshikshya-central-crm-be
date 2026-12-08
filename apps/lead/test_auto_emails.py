@@ -46,14 +46,15 @@ class AutoEmailTests(SeatTestBase):
         by_kind = {row['kind']: row for row in res.data}
         self.assertEqual(
             list(by_kind),
-            ['enrollment_pending', 'enrollment_confirmed', 'payment_received', 'teams_account',
-             'course_syllabus', 'enquiry_received', 'lead_assigned'],
+            ['enrollment_pending', 'enrollment_confirmed', 'payment_received', 'payment_reminder',
+             'teams_account', 'course_syllabus', 'enquiry_received', 'lead_assigned'],
         )
         payment = by_kind['payment_received']
         self.assertEqual(payment['subject'], 'Payment Received - Thank You for Your Payment - Skill Shikshya')
         self.assertTrue(payment['enabled'] and payment['has_cc'] and payment['can_turn_off'])
         self.assertIn('amount', [v['key'] for v in payment['variables']])
         self.assertFalse(by_kind['enquiry_received']['enabled'])
+        self.assertFalse(by_kind['payment_reminder']['enabled'])
         self.assertFalse(by_kind['teams_account']['can_turn_off'])
         self.assertFalse(by_kind['lead_assigned']['words'])
 

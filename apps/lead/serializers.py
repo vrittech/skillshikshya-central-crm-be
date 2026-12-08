@@ -292,6 +292,8 @@ class DueRowSerializer(serializers.Serializer):
 class EnrollmentSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
     course_is_coding = serializers.BooleanField(source='course.is_coding', read_only=True)
+    # The student's fee page, for staff to copy and send.
+    fee_link = serializers.SerializerMethodField()
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     student_name = serializers.CharField(source='student.full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
@@ -337,6 +339,12 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             enrollment.status == Enrollment.Status.PENDING
             and not enrollment.payments.filter(status=Payment.Status.SUCCESSFUL).exists()
         )
+
+    def get_fee_link(self, obj):
+        """The student's fee page, once the enrollment is confirmed."""
+        from apps.lead.fee_page import fee_link
+
+        return fee_link(obj) if obj.pk and obj.status in Enrollment.SEAT_STATUSES else ''
 
     def get_due_dates(self, obj):
         """Due dates with what is paid on each. Empty while the enrollment is pending."""

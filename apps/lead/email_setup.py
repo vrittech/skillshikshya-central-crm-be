@@ -25,6 +25,7 @@ Kind = EmailLog.Kind
 # Sample emails ----------------------------------------------------------------------
 
 SAMPLE_PASSWORD = 'Welcome#2027'
+SAMPLE_FEE_LINK = 'https://leads.skillshikshya.com/fees/sample'
 
 
 def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
@@ -61,6 +62,7 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
             'payment_status': 'Partial',
             'schedule': [],
             'due': True,
+            'fee_link': SAMPLE_FEE_LINK,
         }
     elif kind == Kind.PAYMENT_RECEIVED:
         template = 'lead/emails/payment_received.html'
@@ -71,9 +73,28 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
                                   ('Date', '7 Dec 2026, 11:30 AM'), ('Amount Paid', values['amount']),
                                   ('Payment Method', 'FonePay')],
             'info_rows': [('Course', person['course']), ('Course Fee', values['course_fee']),
-                          ('Discount Applied', npr(5000)), ('Total Paid', values['amount']),
+                          ('Discount Applied', npr(5000)), ('Amount to Pay', values['total_to_pay']),
+                          ('Total Paid', values['amount']),
                           ('Remaining Balance', values['balance']), ('Next Payment', f"{values['balance']} due on 7 Jan 2027")],
             'payment_status': 'Partial',
+            'fee_link': SAMPLE_FEE_LINK,
+        }
+    elif kind == Kind.PAYMENT_REMINDER:
+        template = 'lead/emails/payment_reminder.html'
+        context = {
+            'title': values['reminder'],
+            'amount_due': values['amount_due'],
+            'due_rows': [(f"{values['due_on']} (today)", values['amount_due'])],
+            'money_rows': [('Course', person['course']), ('Course Fee', values['course_fee']),
+                           ('Discount Applied', npr(5000)), ('Amount to Pay', values['total_to_pay']),
+                           ('Paid So Far', npr(15000)), ('Due Amount', values['amount_due'])],
+            'payment_status': 'Partial',
+            'schedule': [
+                {'due_on': '15 Dec 2026', 'amount': npr(15000), 'left': npr(0), 'paid': True},
+                {'due_on': values['due_on'], 'amount': values['amount_due'], 'left': values['amount_due'],
+                 'paid': False},
+            ],
+            'fee_link': SAMPLE_FEE_LINK,
         }
     elif kind == Kind.TEAMS_ACCOUNT:
         template = 'lead/emails/teams_account.html'
@@ -166,6 +187,18 @@ class WordsSerializer(serializers.Serializer):
 class AutoEmailSerializer(WordsSerializer):
     enabled = serializers.BooleanField(required=False)
     cc = serializers.ListField(child=serializers.EmailField(), required=False, max_length=20)
+    # Payment reminder only: when each step goes out.
+    days_before = serializers.IntegerField(min_value=1, max_value=30, required=False)
+    late_days = serializers.IntegerField(min_value=1, max_value=90, required=False)
+    call_days = serializers.IntegerField(min_value=2, max_value=180, required=False)
+
+
+def _check_reminder_days(data):
+    config = auto_emails.reminder_config()
+    late = data.get('late_days', config.late_days)
+    call = data.get('call_days', config.call_days)
+    if late >= call:
+        raise serializers.ValidationError({'call_days': ['The call must come after the overdue email.']})
 
 
 class DesignDraftSerializer(DesignSerializer):
@@ -229,6 +262,8 @@ def automatic_save(request, kind):
     body = AutoEmailSerializer(data=request.data)
     body.is_valid(raise_exception=True)
     _check_variables(kind, body.validated_data)
+    if kind == Kind.PAYMENT_REMINDER:
+        _check_reminder_days(body.validated_data)
     with transaction.atomic():
         row = auto_emails.save(kind, body.validated_data, user=request.user)
     return Response(auto_emails.payload(spec, row))

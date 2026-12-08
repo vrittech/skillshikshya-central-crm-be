@@ -3,21 +3,21 @@
 Every morning each unpaid due date is checked once. It gets the step it has
 reached: an email a few days before, an email from the due day, an overdue
 email, and in the end a call follow-up for the counselor. Each step goes out
-once per due date (see ReminderLog). Reminders are off until
-ReminderConfig.is_active is turned on.
+once per due date (see ReminderLog). Reminders are off until they are turned
+on, with their days, in Email templates › Automatic › Payment reminder
+(ReminderConfig). The email is apps.lead.emails.payment_reminder, kept in
+EmailLog like the other emails; staff can also send one by hand.
 """
 import logging
 from collections import defaultdict
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from django.conf import settings
-from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Prefetch
 from django.utils import timezone
 
-from apps.global_config.mailer import render_email
+from apps.global_config.models import EmailLog
 from apps.lead.followup_time import skip_day_off
 from apps.lead.models import (
     Enrollment, FollowUp, Payment, Placement, PaymentPlan, ReminderConfig, ReminderLog,
@@ -29,13 +29,6 @@ logger = logging.getLogger(__name__)
 NEPAL_TZ = ZoneInfo('Asia/Kathmandu')
 Step = ReminderLog.Step
 
-# Most serious first: the subject of a combined email follows the worst step.
-STEP_ORDER = [Step.CALL, Step.LATE, Step.DUE_TODAY, Step.BEFORE_DUE]
-SUBJECTS = {
-    Step.BEFORE_DUE: 'Payment reminder',
-    Step.DUE_TODAY: 'Payment due',
-    Step.LATE: 'Payment overdue',
-}
 
 
 def step_for(days_late, config):
@@ -146,6 +139,8 @@ def _line(item):
 
 
 def _send_email(enrollment, items):
+    from apps.lead.emails import payment_reminder
+
     to = _recipient(enrollment)
     logs = [
         log for log in (
@@ -158,30 +153,13 @@ def _send_email(enrollment, items):
     if not to:
         _finish(logs, ReminderLog.Status.SKIPPED, error='No email address.')
         return
-
-    worst = min((item['step'] for item in items), key=STEP_ORDER.index)
-    name = enrollment.student.full_name if enrollment.student else enrollment.lead.display_name
-    lines = [_line(item) for item in items]
-    context = {
-        'name': name,
-        'course': enrollment.course.name,
-        'title': SUBJECTS[worst],
-        'lines': lines,
-    }
-    try:
-        send_mail(
-            f'{SUBJECTS[worst]} - Skill Shikshya',
-            f'Dear {name},\n\n{enrollment.course.name}:\n' + '\n'.join(lines),
-            settings.DEFAULT_FROM_EMAIL,
-            [to],
-            html_message=render_email('lead/emails/payment_reminder_email.html', context)[0],
-            fail_silently=False,
-        )
-    except Exception as exc:  # noqa: BLE001 — any mail error is logged and retried tomorrow
-        logger.warning('Payment reminder to %s failed: %s', to, exc)
-        _finish(logs, ReminderLog.Status.FAILED, error=str(exc)[:1000])
-        return
-    _finish(logs, ReminderLog.Status.SENT)
+    email = payment_reminder(enrollment, items)
+    if email.status == EmailLog.Status.SENT:
+        _finish(logs, ReminderLog.Status.SENT)
+    else:
+        # A failed step is tried again tomorrow.
+        logger.warning('Payment reminder to %s failed: %s', to, email.error)
+        _finish(logs, ReminderLog.Status.FAILED, error=(email.error or 'Not sent.')[:1000])
 
 
 def _make_call(enrollment, items):
@@ -230,3 +208,34 @@ def send_payment_reminders(*, today=None, dry_run=False, config=None):
         if calls:
             _make_call(enrollment, calls)
     return report
+
+
+def items_now(enrollment, *, today=None):
+    """What a reminder sent by hand lists: every unpaid amount due by today, else the next one.
+
+    An amount with no due date (no payment plan) is due now.
+    """
+    today = today or timezone.now().astimezone(NEPAL_TZ).date()
+    left_by_day = defaultdict(Decimal)
+    for row in due_rows(enrollment, today=today):
+        if row['left'] > 0:
+            left_by_day[row['due_on']] += row['left']
+    items = [
+        {'due_on': day, 'amount': amount, 'days_late': (today - day).days if day else 0}
+        for day, amount in left_by_day.items()
+    ]
+    due = [item for item in items if item['days_late'] >= 0]
+    if due:
+        return sorted(due, key=lambda item: (item['due_on'] is not None, item['due_on']))
+    upcoming = sorted(items, key=lambda item: item['due_on'])
+    return upcoming[:1]
+
+
+def send_now(enrollment, *, user):
+    """Send the student a reminder now, by hand. Returns the EmailLog row, or None when nothing is due."""
+    from apps.lead.emails import payment_reminder
+
+    items = items_now(enrollment)
+    if not items:
+        return None
+    return payment_reminder(enrollment, items, user=user)
