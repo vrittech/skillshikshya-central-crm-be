@@ -13,6 +13,7 @@ from apps.account.auth_views import (
 from apps.global_config.views import upload_file, serve_file
 from apps.lead.counseling_views import tidycal_webhook
 from apps.lead.fee_page import fee_document, fee_page
+from apps.lead.online_pay import fonepay_return, start_payment
 from apps.lead.intake import lead_intake
 
 urlpatterns = [
@@ -40,6 +41,8 @@ urlpatterns = [
     path('api/public/tidycal-webhook/', tidycal_webhook, name='tidycal_webhook'),
     path('api/public/fees/<str:code>/', fee_page, name='fee_page'),
     path('api/public/fees/<str:code>/documents/<str:number>/', fee_document, name='fee_document'),
+    path('api/public/fees/<str:code>/pay/', start_payment, name='fee_pay'),
+    path('api/public/fonepay/return/', fonepay_return, name='fonepay_return'),
     re_path(r'^api/files/(?P<key>.+)$', serve_file, name='serve_file'),
 
 

@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from apps.global_config.integrations import valid_from_address
 from apps.global_config.models import EmailSettings
+from apps.lead.models import PaymentAccount
 
 ACCOUNT_ID = re.compile(r'^[0-9a-fA-F]{32}$')
 BUCKET_NAME = re.compile(r'^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$')
@@ -119,4 +120,23 @@ class TidyCalSettingsSerializer(serializers.Serializer):
             value = value[7:].strip()
         if value and (len(value) < 16 or any(c.isspace() for c in value)):
             raise serializers.ValidationError("This doesn't look like a TidyCal token.")
+        return value
+
+
+class FonepaySettingsSerializer(serializers.Serializer):
+    """Fonepay merchant details. A blank secret key keeps the one saved."""
+
+    enabled = serializers.BooleanField()
+    live = serializers.BooleanField()
+    merchant_code = serializers.CharField(max_length=50)
+    secret_key = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, write_only=True, trim_whitespace=True,
+    )
+    # The account online payments are recorded in.
+    account = serializers.PrimaryKeyRelatedField(queryset=PaymentAccount.objects.filter(is_active=True))
+
+    def validate_merchant_code(self, value):
+        value = value.strip()
+        if not value or any(c.isspace() or c == ',' for c in value):
+            raise serializers.ValidationError('Enter the merchant code from Fonepay.')
         return value

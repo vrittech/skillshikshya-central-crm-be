@@ -1,4 +1,4 @@
-"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal and Organisation. Admins only.
+"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal, Fonepay and Organisation. Admins only.
 
 GET shows the values in use now (saved on this page, else from .env). Secrets
 are never sent back, only whether one is set. PUT saves the whole form; a blank
@@ -17,11 +17,12 @@ from rest_framework.response import Response
 from apps.global_config.integrations import (
     email_config, r2_config, run_r2_test, send_test_email,
 )
+from apps.global_config.fonepay import fonepay_config, return_url
 from apps.global_config.models import (
-    EmailSettings, OrganisationSettings, StorageSettings, TidyCalSettings,
+    EmailSettings, FonepaySettings, OrganisationSettings, StorageSettings, TidyCalSettings,
 )
 from apps.global_config.serializers.saved_settings import (
-    EmailSettingsSerializer, EmailTestSerializer, OrganisationSettingsSerializer,
+    EmailSettingsSerializer, EmailTestSerializer, FonepaySettingsSerializer, OrganisationSettingsSerializer,
     StorageSettingsSerializer, StorageTestSerializer, TidyCalSettingsSerializer,
 )
 from apps.global_config.tidycal import (
@@ -370,3 +371,50 @@ def test_tidycal(request):
     if not cfg.ready:
         return Response({'detail': 'Enter the API token.'}, status=status.HTTP_400_BAD_REQUEST)
     return Response(run_tidycal_test(cfg))
+
+
+def _fonepay_payload():
+    cfg = fonepay_config()
+    row = FonepaySettings.load()
+    account = row.account if row is not None and row.account_id else None
+    return {
+        'enabled': cfg.is_enabled,
+        'live': cfg.is_live,
+        'ready': cfg.ready,
+        'merchant_code': cfg.merchant_code,
+        'secret_key_set': bool(cfg.secret_key),
+        'account': account.pk if account else None,
+        'account_name': account.name if account else '',
+        'return_url': return_url(),
+        **_saved_meta(FonepaySettings),
+    }
+
+
+@api_view(['GET', 'PUT', 'DELETE'])
+@permission_classes([IsAdminUser])
+def fonepay_settings(request):
+    """Fonepay for the fee page. PUT saves the form (a blank secret key keeps
+    the saved one); DELETE removes the merchant details and turns it off."""
+    if request.method == 'GET':
+        return Response(_fonepay_payload())
+
+    row = FonepaySettings.load() or FonepaySettings()
+    if request.method == 'DELETE':
+        row.is_enabled = False
+        row.merchant_code = ''
+        row.secret_key = ''
+    else:
+        serializer = FonepaySettingsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        secret = data.get('secret_key') or row.secret_key
+        if not secret:
+            return Response({'secret_key': ['Enter the secret key.']}, status=status.HTTP_400_BAD_REQUEST)
+        row.is_enabled = data['enabled']
+        row.is_live = data['live']
+        row.merchant_code = data['merchant_code']
+        row.secret_key = secret
+        row.account = data['account']
+    row.updated_by = request.user
+    row.save()
+    return Response(_fonepay_payload())

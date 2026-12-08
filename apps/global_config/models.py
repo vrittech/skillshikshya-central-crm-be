@@ -1,4 +1,4 @@
-"""Settings saved from the CRM's Settings page (Cloud storage, Email, TidyCal).
+"""Settings saved from the CRM's Settings page (Cloud storage, Email, TidyCal, Fonepay).
 
 Shared settings are one row (pk=1). Email and TidyCal are one row per
 workspace (WorkspaceSettings). While no row exists the default workspace
@@ -145,6 +145,37 @@ class TidyCalSettings(WorkspaceSettings):
     @webhook_secret.setter
     def webhook_secret(self, value):
         self.webhook_secret_encrypted = encrypt(value)
+
+
+class FonepaySettings(WorkspaceSettings):
+    """Fonepay: students pay their fees online from the fee page.
+
+    Off until an admin saves the merchant code and secret key, picks the
+    account online payments go into and turns it on. Test mode uses Fonepay's
+    test site, for a try with Fonepay's test details before going live.
+    See apps.global_config.fonepay.
+    """
+
+    is_enabled = models.BooleanField(default=False)
+    is_live = models.BooleanField(default=False)
+    merchant_code = models.CharField(max_length=50, blank=True)
+    secret_key_encrypted = models.TextField(blank=True)
+    account = models.ForeignKey(
+        'lead.PaymentAccount', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+
+    class Meta:
+        db_table = 'global_fonepay_settings'
+        verbose_name = 'Fonepay settings'
+        verbose_name_plural = 'Fonepay settings'
+
+    @property
+    def secret_key(self):
+        return decrypt(self.secret_key_encrypted)
+
+    @secret_key.setter
+    def secret_key(self, value):
+        self.secret_key_encrypted = encrypt(value)
 
 
 class OrganisationSettings(SavedSettings):

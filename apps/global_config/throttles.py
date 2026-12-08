@@ -44,3 +44,8 @@ class LeadIntakeThrottle(_PerAddress):
 
 class FeePageThrottle(_PerAddress):
     scope = 'fee_page'
+
+
+class FeePayThrottle(_PerAddress):
+    """Starting an online payment on the fee page."""
+    scope = 'fee_pay'
