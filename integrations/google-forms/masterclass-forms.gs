@@ -16,14 +16,15 @@
 
 const CRM_URL = 'https://leads.skillshikshya.com/api/public/lead-intake/';
 const WORKSPACE = 'masterclass';
-const SOURCE = 'Google Form';
 
-// One entry per form. Questions are found by their title (case and spaces
-// at the ends don't matter). `answers` go on the enquiry as "Label: answer".
+// One entry per form. `source` is the lead source in the CRM (made there if it
+// doesn't exist yet). Questions are found by their title (case and spaces at
+// the ends don't matter). `answers` go on the enquiry as "Label: answer".
 const FORMS = [
   {
     id: '16NxM8gs97ohSZ5nLEuwn0OVzk28yz99T_4vboFHv67w', // 7-Day Content Creation Masterclass Enquiry
     course: 'Content Creation Masterclass',
+    source: 'Tiktok Form - Saunak',
     name: 'Full Name',
     phone: 'Phone Number',
     email: 'Email',
@@ -33,6 +34,7 @@ const FORMS = [
   {
     id: '1m71-uP2GB7MUuBXEUz8llYitdUU-dzdYFHzX1pcr7jc', // Powerful Public Speaking Masterclass – Registration Form
     course: 'Powerful Public Speaking Masterclass: Speak, Connect & Influence',
+    source: 'Google Form - Manoj',
     name: 'Name',
     phone: 'Phone number',
     email: null, // Google collects the email itself on this form
@@ -99,7 +101,7 @@ function send_(form, response) {
 
   const payload = {
     workspace: WORKSPACE,
-    source_name: SOURCE,
+    source_name: form.source,
     course_interests: form.course,
     name: get(form.name),
     phone_number: get(form.phone),
