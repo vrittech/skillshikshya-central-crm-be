@@ -300,3 +300,75 @@ def import_rows(rows, *, sheet, dry_run=False):
         if not dry_run:
             LeadSheetRow.objects.bulk_create(new_rows, batch_size=500)
     return counts
+
+
+# --------------------------------------------------------------- export
+
+EXPORT_HEADERS = (
+    'Date', 'Name', 'Phone', 'Email', 'Course', 'Call status', 'Remarks', 'Enrollment',
+    'Highlight', 'Address', 'Counselor', 'Reference', 'Sheet rows',
+)
+WIDTHS = (12, 24, 16, 28, 24, 16, 40, 14, 14, 28, 18, 14, 10)
+
+
+def _remarks(row):
+    for name, value in (row.columns if row else []):
+        if re.search('remarks', name or '', re.I):
+            return value
+    return ''
+
+
+def export_rows(leads):
+    """One row per lead on Ledger, as the page shows it (sheet_rows prefetched newest first)."""
+    for lead in leads:
+        rows = list(lead.sheet_rows.all())
+        row = rows[0] if rows else None
+        yield (
+            lead.ledger_at.astimezone(NEPAL).date() if lead.ledger_at else None,
+            lead.full_name or '',
+            lead.phone or '',
+            lead.email or '',
+            (row.course_name if row else '') or (lead.primary_course.name if lead.primary_course_id else ''),
+            row.call_status if row else '',
+            _remarks(row),
+            row.enrollment_status if row else '',
+            row.highlight if row else '',
+            lead.address or '',
+            lead.assigned_counselor.name if lead.assigned_counselor_id else '',
+            lead.reference_number or '',
+            len(rows),
+        )
+
+
+def export_xlsx(leads):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    from apps.lead.imports import _xlsx_response
+
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet('Ledger')
+    sheet.freeze_panes = 'A2'
+    for i, width in enumerate(WIDTHS, start=1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    header = []
+    for name in EXPORT_HEADERS:
+        cell = WriteOnlyCell(sheet, value=name)
+        cell.font = Font(bold=True)
+        header.append(cell)
+    sheet.append(header)
+    for values in export_rows(leads):
+        cells = []
+        for value in values:
+            cell = WriteOnlyCell(sheet, value=value)
+            # Text from the sheet stays text: "=..." is not run as a formula.
+            if isinstance(value, str) and value.startswith('='):
+                cell.data_type = 's'
+            elif value is not None and not isinstance(value, (str, int)):
+                cell.number_format = 'yyyy-mm-dd'
+            cells.append(cell)
+        sheet.append(cells)
+    stamp = timezone.now().astimezone(NEPAL).strftime('%Y-%m-%d')
+    return _xlsx_response(book, f'ledger-{stamp}.xlsx')

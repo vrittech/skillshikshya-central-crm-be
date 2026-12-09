@@ -269,6 +269,58 @@ class LedgerListTests(LedgerTestCase):
         self.assertEqual(self.client.get('/api/leads/ledger/').status_code, 403)
 
 
+class LedgerExportTests(LedgerListTests):
+    """Export gives the leads Ledger shows, after its filters, as Excel."""
+
+    def _export(self, **params):
+        from openpyxl import load_workbook
+
+        response = self.client.get('/api/leads/ledger/export/', params)
+        self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
+        self.assertIn('ledger-', response['Content-Disposition'])
+        book = load_workbook(io.BytesIO(response.content))
+        return [list(r) for r in book['Ledger'].iter_rows(values_only=True)]
+
+    def setUp(self):
+        super().setUp()
+        from apps.global_config.testing import give_rights
+
+        self.counselor = self._as(give_rights(self.counselor, 'lead.export_lead'))
+
+    def test_needs_the_export_right(self):
+        self._as(self._user('Counselor', name='No export'))
+        self.assertEqual(self.client.get('/api/leads/ledger/export/').status_code, 403)
+
+    def test_only_the_filtered_leads_newest_first(self):
+        rows = self._export()
+        self.assertEqual(rows[0][:8], [
+            'Date', 'Name', 'Phone', 'Email', 'Course', 'Call status', 'Remarks', 'Enrollment',
+        ])
+        self.assertEqual([r[1] for r in rows[1:]], ['New', 'Mid', 'Old'])
+        self.assertEqual([r[1] for r in self._export(sheet_call_status='direct visit')[1:]], ['Mid', 'Old'])
+        self.assertEqual([r[1] for r in self._export(sheet_enrolled='true', ledger_year=2023)[1:]], ['Old'])
+        self.assertEqual(self._export(search='nobody'), [rows[0]])
+        old = self._export(sheet_enrolled='true')[1]
+        self.assertEqual((old[4], old[5], old[7], old[12]), ('Python', 'Direct Visit', 'Enrolled', 1))
+
+    def test_each_export_is_logged(self):
+        from apps.lead.exports import filters_text
+        from apps.lead.models import LeadExport
+
+        self._export(sheet_call_status='Called', ledger_year=2026)
+        export = LeadExport.objects.get()
+        self.assertEqual((export.rows, export.file_type, export.exported_by), (1, 'xlsx', self.counselor))
+        self.assertEqual(filters_text(export), 'Tab: Ledger · Call status: Called · Year: 2026')
+
+    def test_sheet_text_is_never_a_formula(self):
+        from openpyxl import load_workbook
+
+        self.bring_in(row('07/03/2026 10:00:00', '=HYPERLINK("x")', '9800000023'))
+        response = self.client.get('/api/leads/ledger/export/', {'search': '9800000023'})
+        cell = load_workbook(io.BytesIO(response.content))['Ledger']['B2']
+        self.assertEqual((cell.value, cell.data_type), ('=HYPERLINK("x")', 's'))
+
+
 class CourseMatchTests(LedgerTestCase):
     def test_a_sheet_course_matches_a_crm_course_but_never_adds_one(self):
         from apps.course.models import Course
