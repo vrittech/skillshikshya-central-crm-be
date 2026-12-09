@@ -363,6 +363,7 @@ class Lead(models.Model):
         permissions = [
             ('assign_self', 'Can assign themselves to a lead'),
             ('transfer_lead', 'Can move a lead to another workspace'),
+            ('export_lead', 'Can export leads'),
         ]
         indexes = [
             models.Index(fields=['phone'], name='lead_phone_idx'),
@@ -1871,3 +1872,44 @@ class EmailTemplate(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class LeadExport(models.Model):
+    """One row per leads export (CSV or Excel): who, when, how many, and what.
+
+    Only ever added (apps.lead.exports). The name is kept as it was, so the row
+    still says who even after the user is removed.
+    """
+
+    workspace = workspace_field()
+    objects = WorkspaceManager()
+
+    class Scope(models.TextChoices):
+        SELECTED = 'selected', 'Selected leads'
+        LIST = 'list', 'Leads list'
+
+    exported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='lead_exports',
+    )
+    exported_by_name = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+    rows = models.PositiveIntegerField()
+    file_type = models.CharField(max_length=10)
+    scope = models.CharField(max_length=10, choices=Scope.choices)
+    # The list's tab, search and filters as sent (not the ids of selected leads).
+    filters = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = 'lead_exports'
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'{self.exported_by_name}: {self.rows} leads ({self.file_type})'
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValidationError('An export record cannot be changed.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('An export record cannot be deleted.')

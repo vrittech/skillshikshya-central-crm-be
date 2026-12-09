@@ -464,6 +464,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'lead.view_lead'
     read_perms = {
         'recycle_bin': 'lead.delete_lead',
+        'export_csv': 'lead.export_lead',
     }
     queryset = Lead.objects.select_related(
         'source', 'campaign', 'priority', 'status',
@@ -756,20 +757,22 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
         """The leads the list shows (same filters), as CSV, or Excel with
-        ?file_type=xlsx. ?ids=1,2,3 exports only those leads."""
+        ?file_type=xlsx. ?ids=1,2,3 exports only those leads. Needs the export
+        right; each export is recorded (apps.lead.exports)."""
         from apps.lead.imports import export_response
 
         queryset = self.filter_queryset(self.get_queryset())
         ids = [int(i) for i in request.query_params.get('ids', '').split(',') if i.strip().isdigit()]
         if ids:
             queryset = queryset.filter(pk__in=ids)
+        from apps.lead.exports import record
+
+        file_type = request.query_params.get('file_type', 'csv')
+        record(request, rows=queryset.count(), file_type=file_type, ids=ids)
         queryset = queryset.prefetch_related(
             'tags', 'course_interests__course', 'enrollments__course', 'followups',
         )
-        return export_response(
-            queryset.iterator(chunk_size=500),
-            file_type=request.query_params.get('file_type', 'csv'),
-        )
+        return export_response(queryset.iterator(chunk_size=500), file_type=file_type)
 
     @action(detail=False, methods=['get'], url_path='import-template')
     def import_template(self, request):

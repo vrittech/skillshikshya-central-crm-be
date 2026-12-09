@@ -1,4 +1,4 @@
-"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal, Fonepay and Organisation. Admins only.
+"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal, Fonepay, Organisation and Lead exports. Admins only.
 
 GET shows the values in use now (saved on this page, else from .env). Secrets
 are never sent back, only whether one is set. PUT saves the whole form; a blank
@@ -19,7 +19,7 @@ from apps.global_config.integrations import (
 )
 from apps.global_config.fonepay import fonepay_config, return_url
 from apps.global_config.models import (
-    EmailSettings, FonepaySettings, OrganisationSettings, StorageSettings, TidyCalSettings,
+    EmailSettings, FonepaySettings, LeadExportSettings, OrganisationSettings, StorageSettings, TidyCalSettings,
 )
 from apps.global_config.serializers.saved_settings import (
     EmailSettingsSerializer, EmailTestSerializer, FonepaySettingsSerializer, OrganisationSettingsSerializer,
@@ -190,6 +190,27 @@ def organisation_settings(request):
     row.updated_by = request.user
     row.save()
     return Response(_organisation_payload())
+
+
+def _lead_export_payload():
+    row = LeadExportSettings.load()
+    return {'notify_admins': bool(row and row.notify_admins), **_saved_meta(LeadExportSettings)}
+
+
+@api_view(['GET', 'PUT'])
+@permission_classes([IsAdminUser])
+def lead_export_settings(request):
+    """Whether admins get an email after each leads export (apps.lead.exports)."""
+    if request.method == 'GET':
+        return Response(_lead_export_payload())
+    value = request.data.get('notify_admins')
+    if not isinstance(value, bool):
+        return Response({'notify_admins': 'Must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+    row = LeadExportSettings.load() or LeadExportSettings()
+    row.notify_admins = value
+    row.updated_by = request.user
+    row.save()
+    return Response(_lead_export_payload())
 
 
 def _tidycal_payload():

@@ -198,6 +198,17 @@ class OrganisationSettings(SavedSettings):
         verbose_name_plural = 'Organisation details'
 
 
+class LeadExportSettings(SavedSettings):
+    """Leads exports: whether admins get an email after each one."""
+
+    notify_admins = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = 'global_lead_export_settings'
+        verbose_name = 'Lead export settings'
+        verbose_name_plural = 'Lead export settings'
+
+
 class EmailLog(models.Model):
     """One row per email the CRM sends to a lead, student or counselor.
 
@@ -219,6 +230,7 @@ class EmailLog(models.Model):
         ENQUIRY_RECEIVED = 'enquiry_received', 'Enquiry received'
         COURSE_SYLLABUS = 'course_syllabus', 'Course syllabus'
         PAYMENT_REMINDER = 'payment_reminder', 'Payment reminder'
+        LEADS_EXPORTED = 'leads_exported', 'Leads exported'
 
     class Status(models.TextChoices):
         QUEUED = 'queued', 'Queued'

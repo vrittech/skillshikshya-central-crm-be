@@ -69,6 +69,9 @@ class MissedFollowUpTests(FlowTestCase):
         self.assertEqual(alerts.count(), 2)
 
         # Missed again the next day: the count goes up, the first day stays.
+        # The move was saved at the real time; put it at the test's 6:01 PM, so
+        # the test doesn't depend on today's date.
+        FollowUp.objects.filter(pk__in=[timed.pk, any_time.pk]).update(updated_at=nepal(2026, 12, 7, 18, 1))
         self.assertEqual(missed.carry_over(now=nepal(2026, 12, 8, 18, 1)), 2)
         timed.refresh_from_db()
         self.assertEqual((timed.missed_count, timed.missed_since), (2, MON))

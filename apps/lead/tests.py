@@ -4751,7 +4751,7 @@ class LeadImportExportTests(APITestCase):
         self.assertEqual(names(branch_id=self.ktm.pk), ['Old Lead', 'Pokhara Lead'])
 
         give_view_rights(self.counselor)
-        self.client.force_authenticate(self.counselor)
+        self.client.force_authenticate(give_rights(self.counselor, 'lead.export_lead'))
         self.assertEqual(names(), ['Old Lead', 'Pokhara Lead'])
 
     def test_export_excel(self):

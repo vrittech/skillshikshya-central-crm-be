@@ -186,7 +186,7 @@ class RoleRouteWalkTests(FlowTestCase):
             (f'{lead}/timeline/', 'lead.view_lead'),
             ('/api/leads/summary/', 'lead.view_lead'),
             (f'/api/leads/phone-match/?phone={self.lead.phone}', 'lead.view_lead'),
-            ('/api/leads/export_csv/', 'lead.view_lead'),
+            ('/api/leads/export_csv/', 'lead.export_lead'),
             ('/api/leads/import-template/', 'lead.view_lead'),
             ('/api/leads/recycle_bin/', 'lead.delete_lead'),
             (f'{lead}/calls/', 'lead.view_leadcall'),
@@ -469,7 +469,9 @@ class NoBranchWallTests(FlowTestCase):
     def test_export_has_every_lead_asked_for_by_id(self):
         mine = self._lead(self.ktm, full_name='Mine Kathmandu')
         theirs = self._lead(self.pkr, full_name='Theirs Pokhara')
-        self._as(self._user('Counselor'))
+        from apps.global_config.testing import give_rights
+
+        self._as(give_rights(self._user('Counselor'), 'lead.export_lead'))
         response = self.client.get('/api/leads/export_csv/', {'ids': f'{mine.id},{theirs.id}'})
         self.assertEqual(response.status_code, 200)
         text = response.content.decode()
