@@ -145,7 +145,10 @@ class DefaultRolesMigrationTests(APITestCase):
 
         later = {
             'student': importlib.import_module('apps.student.migrations.0005_branch_moves').ROLE_RIGHTS,
-            'lead': importlib.import_module('apps.lead.migrations.0042_enrollment_agent').ROLE_RIGHTS,
+            'lead': {
+                name: rights + importlib.import_module('apps.lead.migrations.0067_lead_exports').ROLE_RIGHTS.get(name, [])
+                for name, rights in importlib.import_module('apps.lead.migrations.0042_enrollment_agent').ROLE_RIGHTS.items()
+            },
             'branch': importlib.import_module('apps.account.migrations.0012_digital_marketing_role').ROLE_RIGHTS,
         }
         lead_emails = importlib.import_module('apps.lead.migrations.0058_email_templates')

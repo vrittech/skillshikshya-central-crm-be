@@ -1,0 +1,11 @@
+{% extends "emails/base.html" %}
+{% block subject %}{{ exported_by }} exported {{ rows_count }} leads{% endblock %}
+{% block preheader %}{{ exported_by }} exported {{ rows_count }} leads from the CRM.{% endblock %}
+{% block title %}Leads exported{% endblock %}
+{% block content %}
+<p style="margin:0 0 12px;">Dear {{ admin_name }},</p>
+<p style="margin:0;">{{ exported_by }} exported {{ rows_count }} leads from the CRM.</p>
+{% include "emails/_details.html" with rows=rows %}
+{% if frontend_url %}{% include "emails/_button.html" with url=exports_url label="See lead exports" %}{% endif %}
+{% endblock %}
+{% block signoff %}{{ org.name }} CRM{% endblock %}

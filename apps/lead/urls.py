@@ -19,6 +19,8 @@ from apps.lead.views import (
     GlobalCallViewSet,
 )
 
+from apps.lead.export_views import LeadExportViewSet
+
 router = DefaultRouter()
 router.register(r'learning-modes', LearningModeViewSet)
 router.register(r'institutions', InstitutionViewSet)
@@ -40,6 +42,7 @@ router.register(r'payments', GlobalPaymentViewSet)
 router.register(r'calls', GlobalCallViewSet)
 router.register(r'teams-licences', TeamsLicenceViewSet, basename='teams-licence')
 router.register(r'teams-accounts', TeamsAccountViewSet, basename='teams-account')
+router.register(r'lead-exports', LeadExportViewSet, basename='lead-export')
 
 lead_router = DefaultRouter()
 lead_router.register(r'calls', LeadCallViewSet, basename='lead-call')
