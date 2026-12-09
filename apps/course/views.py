@@ -107,7 +107,9 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         """Batches with their seat counts, counted in the same query."""
         from apps.lead.models import Enrollment
 
-        return CourseBatch.objects.select_related('course', 'batch', 'created_by').annotate(
+        return CourseBatch.objects.select_related('course', 'batch', 'created_by').prefetch_related(
+            'shifts__shift', 'shifts__completed_by',
+        ).annotate(
             seats_taken=Count(
                 'seated_enrollments',
                 filter=Q(seated_enrollments__status__in=Enrollment.SEAT_STATUSES),

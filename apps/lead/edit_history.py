@@ -45,6 +45,7 @@ LEAD_FIELDS = {
 ENROLLMENT_FIELDS = {
     'course': 'Course',
     'batch': 'Batch',
+    'shift': 'Shift',
     'enrollment_date': 'Enrollment date',
     'status': 'Status',
     'standard_discount': 'Discount',
