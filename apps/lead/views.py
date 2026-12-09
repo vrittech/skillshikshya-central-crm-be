@@ -465,6 +465,7 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
     read_perms = {
         'recycle_bin': 'lead.delete_lead',
         'export_csv': 'lead.export_lead',
+        'ledger_export': 'lead.export_lead',
     }
     queryset = Lead.objects.select_related(
         'source', 'campaign', 'priority', 'status',
@@ -714,6 +715,20 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         )
         page = self.paginate_queryset(leads)
         return self.get_paginated_response(LedgerLeadSerializer(page, many=True).data)
+
+    @action(detail=False, methods=['get'], url_path='ledger/export')
+    def ledger_export(self, request):
+        """The leads Ledger shows (same filters and search), as Excel. Needs the
+        export right; each export is recorded (apps.lead.exports)."""
+        from apps.lead.exports import record
+        from apps.lead.ledger import ON_LEDGER, export_xlsx
+
+        leads = self.filter_queryset(self.get_queryset()).filter(ON_LEDGER).order_by('-ledger_at', '-id')
+        record(request, rows=leads.count(), file_type='xlsx', ids=None, extra={'ledger': 'true'})
+        leads = leads.select_related('primary_course', 'assigned_counselor').prefetch_related(
+            Prefetch('sheet_rows', queryset=LeadSheetRow.objects.order_by('-submitted_at', '-id')),
+        )
+        return export_xlsx(leads.iterator(chunk_size=500))
 
     @action(detail=False, methods=['get'], url_path='ledger-options')
     def ledger_options(self, request):

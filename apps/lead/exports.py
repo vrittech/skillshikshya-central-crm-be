@@ -2,7 +2,8 @@
 
 Exporting needs the "Can export leads" right (lead.export_lead). Every export
 adds a LeadExport row: who, when, how many leads, the file type, and what was
-exported (the selected leads, or the list with its tab, search and filters).
+exported (the selected leads, or the list or Ledger with its tab, search and
+filters).
 With Settings › Lead exports › "Email admins when leads are exported" on,
 every active admin except the one who exported gets an email.
 """
@@ -18,14 +19,17 @@ from apps.workspace.models import Workspace
 # Query params that only shape the file or the page, not which leads.
 NOT_FILTERS = {'ids', 'file_type', 'page', 'page_size', 'format', 'ordering'}
 
-TABS = {('responded', 'true'): 'Responded', ('responded', 'false'): 'New', ('dead', 'true'): 'Dead'}
+TABS = {('ledger', 'true'): 'Ledger', ('responded', 'true'): 'Responded', ('responded', 'false'): 'New', ('dead', 'true'): 'Dead'}
 
 LABELS = {
     'search': 'Search', 'assigned_counselor': 'Counselor', 'primary_course': 'Course',
     'source': 'Source', 'status': 'Status', 'priority': 'Priority', 'action': 'Tab',
     'origin': 'Origin', 'enrollment_status': 'Enrollment', 'created_date': 'Added',
     'from_date': 'From', 'to_date': 'To', 'next_followup_at__lte': 'Follow-up by',
+    'sheet_enrolled': 'Enrolled', 'sheet_call_status': 'Call status', 'sheet_course': 'Course',
+    'sheet_highlight': 'Highlight', 'ledger_year': 'Year',
 }
+YES_NO = {'true': 'Yes', 'false': 'No'}
 
 
 def _model(key):
@@ -42,7 +46,7 @@ def filters_text(export):
         return 'Selected leads'
     parts = []
     # The tab first, then the filters in the list's order (the stored order isn't kept).
-    order = ['responded', 'dead', 'action', *LABELS]
+    order = ['ledger', 'responded', 'dead', 'action', *LABELS]
     keys = sorted(export.filters, key=lambda k: order.index(k) if k in order else len(order))
     for key in keys:
         value = export.filters[key]
@@ -57,6 +61,8 @@ def filters_text(export):
             found = {o.pk: str(getattr(o, 'name', '') or getattr(o, 'email', '') or o)
                      for o in model._base_manager.filter(pk__in=ids)}
             values = [found.get(int(v), v) if str(v).isdigit() else v for v in values]
+        elif key == 'sheet_enrolled':
+            values = [YES_NO.get(str(v).lower(), v) for v in values]
         parts.append(f"{LABELS.get(key, key.replace('_', ' ').capitalize())}: {', '.join(map(str, values))}")
     return ' · '.join(parts) or 'All leads'
 
@@ -65,10 +71,11 @@ def _name(user):
     return (getattr(user, 'name', '') or getattr(user, 'email', '') or '').strip()
 
 
-def record(request, *, rows, file_type, ids):
+def record(request, *, rows, file_type, ids, extra=None):
     params = request.query_params
     filters = {k: params.getlist(k) if len(params.getlist(k)) > 1 else params.get(k)
                for k in params if k not in NOT_FILTERS and params.get(k) not in (None, '')}
+    filters = {**(extra or {}), **filters}
     export = LeadExport.objects.create(
         exported_by=request.user,
         exported_by_name=_name(request.user),
