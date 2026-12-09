@@ -55,7 +55,32 @@ def same_batch_refusal(lead_id, batch, *, exclude=None):
     return None
 
 
-def _take_seat(enrollment, batch, *, kind, reason, user, on=None, from_batch=None):
+def pick_shift(batch, shift=None):
+    """The shift of `batch` a student sits in: the one asked for, else the
+    batch's only open shift. None for a batch with no shift set.
+    """
+    if shift is not None:
+        if shift.course_batch_id != batch.pk:
+            raise ActionRefused(f'{shift.shift.name} is not a shift of {batch.name}.')
+        if shift.completed_at is not None:
+            raise ActionRefused(f'The {shift.shift.name} shift of {batch.name} is completed. Pick another shift.')
+        return shift
+    shifts = list(batch.shifts.select_related('shift'))
+    if not shifts:
+        return None
+    open_shifts = [s for s in shifts if s.completed_at is None]
+    if not open_shifts:
+        raise ActionRefused(f'Every shift of {batch.name} is completed.')
+    if len(open_shifts) > 1:
+        raise ActionRefused(f'{batch.name} has more than one shift. Pick the shift.')
+    return open_shifts[0]
+
+
+def _shift_name(shift):
+    return shift.shift.name if shift is not None else None
+
+
+def _take_seat(enrollment, batch, *, kind, reason, user, on=None, from_batch=None, shift=None):
     """Seat the (locked) enrollment in a batch and add a seat history row.
 
     The batch row is locked while its seats are counted, so two people can't
@@ -73,6 +98,7 @@ def _take_seat(enrollment, batch, *, kind, reason, user, on=None, from_batch=Non
     )
     if refusal:
         raise ActionRefused(refusal)
+    shift = pick_shift(batch, shift)
     Placement.objects.create(
         enrollment=enrollment,
         course_batch=batch,
@@ -83,7 +109,8 @@ def _take_seat(enrollment, batch, *, kind, reason, user, on=None, from_batch=Non
         created_by=user,
     )
     enrollment.current_batch = batch
-    fields = ['current_batch', 'updated_at']
+    enrollment.shift = shift
+    fields = ['current_batch', 'shift', 'updated_at']
     if enrollment.batch_id is None:
         enrollment.batch = batch
         fields.append('batch')
@@ -104,7 +131,8 @@ def _free_seat(enrollment, *, kind, reason, user, on=None):
         created_by=user,
     )
     enrollment.current_batch = None
-    enrollment.save(update_fields=['current_batch', 'updated_at'])
+    enrollment.shift = None
+    enrollment.save(update_fields=['current_batch', 'shift', 'updated_at'])
     return left
 
 
@@ -147,7 +175,7 @@ def _resume_teams_licence(enrollment, *, reason, user):
 
 
 @transaction.atomic
-def join_batch(enrollment, batch, *, user, reason='', on=None):
+def join_batch(enrollment, batch, *, user, reason='', on=None, shift=None):
     """Seat a confirmed enrollment that sits nowhere (confirmed without a batch, or reinstated)."""
     enrollment = _lock(enrollment)
     _must_be_able_to_sit(enrollment)
@@ -160,7 +188,7 @@ def join_batch(enrollment, batch, *, user, reason='', on=None):
     if state == 'paused':
         raise ActionRefused('This student is paused. Use Resume to bring them back.')
     reason = (reason or '').strip() or 'Joined the batch.'
-    batch = _take_seat(enrollment, batch, kind=Placement.Kind.JOIN, reason=reason, user=user, on=on)
+    batch = _take_seat(enrollment, batch, kind=Placement.Kind.JOIN, reason=reason, user=user, on=on, shift=shift)
     EnrollmentHistory.record(
         enrollment=enrollment,
         action=EnrollmentHistory.Action.JOIN_BATCH,
@@ -173,7 +201,7 @@ def join_batch(enrollment, batch, *, user, reason='', on=None):
 
 
 @transaction.atomic
-def move_batch(enrollment, batch, *, reason, user, on=None):
+def move_batch(enrollment, batch, *, reason, user, on=None, shift=None):
     """Move a seated student to another batch of the same course.
 
     The money stays on the money batch (enrollment.batch). Only the seat moves.
@@ -189,7 +217,7 @@ def move_batch(enrollment, batch, *, reason, user, on=None):
         raise ActionRefused(f'This student already sits in {old.name}.')
     batch = _take_seat(
         enrollment, batch, kind=Placement.Kind.MOVE, reason=reason, user=user, on=on,
-        from_batch=old,
+        from_batch=old, shift=shift,
     )
     EnrollmentHistory.record(
         enrollment=enrollment,
@@ -198,6 +226,29 @@ def move_batch(enrollment, batch, *, reason, user, on=None):
         performed_by=user,
         before={'batch': _code(old)},
         after={'batch': _code(batch)},
+    )
+    return enrollment
+
+
+@transaction.atomic
+def change_shift(enrollment, shift, *, reason, user):
+    """Move a seated student to another shift of the same batch."""
+    enrollment = _lock(enrollment)
+    _must_be_able_to_sit(enrollment)
+    if enrollment.current_batch_id is None:
+        raise ActionRefused('This student is not in a batch now.')
+    if enrollment.shift_id == shift.pk:
+        raise ActionRefused(f'This student is already in the {shift.shift.name} shift.')
+    old = enrollment.shift
+    enrollment.shift = pick_shift(enrollment.current_batch, shift)
+    enrollment.save(update_fields=['shift', 'updated_at'])
+    EnrollmentHistory.record(
+        enrollment=enrollment,
+        action=EnrollmentHistory.Action.CHANGE_SHIFT,
+        reason=reason,
+        performed_by=user,
+        before={'shift': _shift_name(old)},
+        after={'shift': _shift_name(enrollment.shift)},
     )
     return enrollment
 
@@ -224,7 +275,7 @@ def pause_enrollment(enrollment, *, reason, user, on=None):
 
 
 @transaction.atomic
-def resume_enrollment(enrollment, batch, *, reason, user, on=None):
+def resume_enrollment(enrollment, batch, *, reason, user, on=None, shift=None):
     """Bring a paused student back, into the batch they left or another of the same course."""
     enrollment = _lock(enrollment)
     _must_be_able_to_sit(enrollment)
@@ -233,7 +284,7 @@ def resume_enrollment(enrollment, batch, *, reason, user, on=None):
         raise ActionRefused('Only a paused student can resume.')
     batch = _take_seat(
         enrollment, batch, kind=Placement.Kind.RESUME, reason=reason, user=user, on=on,
-        from_batch=last.from_batch,
+        from_batch=last.from_batch, shift=shift,
     )
     EnrollmentHistory.record(
         enrollment=enrollment,
@@ -296,7 +347,7 @@ def batch_students(batch):
         Enrollment.objects.filter(status__in=Enrollment.SEAT_STATUSES)
     ).annotate(
         last_from=latest_placement('from_batch'),
-    ).select_related('lead', 'student', 'batch', 'current_batch').order_by('lead__full_name', 'id')
+    ).select_related('lead', 'student', 'batch', 'current_batch', 'shift__shift').order_by('lead__full_name', 'id')
 
     seated = list(enrollments.filter(current_batch=batch))
     paused = list(enrollments.filter(
@@ -343,6 +394,8 @@ def batch_students(batch):
             'money_batch': e.batch_id,
             'money_batch_name': e.batch.name if e.batch_id else None,
             'moved_in': e.batch_id is not None and e.batch_id != batch.pk,
+            'shift': e.shift_id if e.current_batch_id == batch.pk else None,
+            'shift_name': e.shift.shift.name if e.shift_id and e.current_batch_id == batch.pk else None,
         }
 
     def moved_out_row(e):
@@ -738,11 +791,13 @@ def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, 
     # Confirm takes a seat in the chosen batch. A full or closed batch stops
     # the confirm, and the whole step is undone.
     if enrollment.batch_id:
+        chosen = enrollment.shift if enrollment.shift_id and enrollment.shift.course_batch_id == enrollment.batch_id else None
         _take_seat(
             enrollment, enrollment.batch,
             kind=Placement.Kind.JOIN,
             reason='Joined when the enrollment was confirmed.',
             user=user,
+            shift=chosen,
         )
 
     if enrollment.student_id:

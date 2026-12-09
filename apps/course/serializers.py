@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.utils import timezone
 from rest_framework import serializers
 
-from apps.course.models import Batch, BatchClosing, BatchCost, Course, CourseBatch, CourseCategory
+from apps.course.models import Batch, BatchClosing, BatchCost, BatchShift, Course, CourseBatch, CourseCategory
 
 
 class CourseSerializer(serializers.ModelSerializer):
@@ -71,6 +71,25 @@ class BatchSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class BatchShiftSerializer(serializers.ModelSerializer):
+    """One shift of a batch, with how many students sit in it."""
+    name = serializers.CharField(source='shift.name', read_only=True)
+    start_time = serializers.TimeField(source='shift.start_time', read_only=True, default=None, format='%H:%M')
+    end_time = serializers.TimeField(source='shift.end_time', read_only=True, default=None, format='%H:%M')
+    completed_by_name = serializers.CharField(source='completed_by.name', read_only=True, default=None)
+    students = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BatchShift
+        fields = ['id', 'shift', 'name', 'start_time', 'end_time', 'completed_at', 'completed_by_name', 'students']
+        read_only_fields = fields
+
+    def get_students(self, obj):
+        from apps.lead.models import Enrollment
+
+        return obj.enrollments.filter(current_batch=obj.course_batch_id, status__in=Enrollment.SEAT_STATUSES).count()
+
+
 class CourseBatchSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
     batch_name = serializers.CharField(source='batch.name', read_only=True)
@@ -95,6 +114,11 @@ class CourseBatchSerializer(serializers.ModelSerializer):
     seats_taken = serializers.SerializerMethodField()
     seats_left = serializers.SerializerMethodField()
     waiting_count = serializers.SerializerMethodField()
+    shifts = BatchShiftSerializer(many=True, read_only=True)
+    # The batch's shifts (time slots), in order. Left out: the single `batch` shift.
+    shift_ids = serializers.PrimaryKeyRelatedField(
+        queryset=Batch.objects.all(), many=True, write_only=True, required=False,
+    )
 
     class Meta:
         model = CourseBatch
@@ -136,6 +160,55 @@ class CourseBatchSerializer(serializers.ModelSerializer):
         if was_closed and value != closed:
             raise serializers.ValidationError('Use Reopen batch, with a reason.')
         return value
+
+    def validate_shift_ids(self, value):
+        seen = []
+        for shift in value:
+            if shift not in seen:
+                seen.append(shift)
+        if not seen:
+            raise serializers.ValidationError('Pick at least one shift.')
+        return seen
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if 'shift_ids' in attrs:
+            attrs['batch'] = attrs['shift_ids'][0]
+        elif 'batch' in attrs:
+            attrs['shift_ids'] = [attrs['batch']] if attrs['batch'] is not None else []
+        if self.instance is not None and 'shift_ids' in attrs:
+            kept = {s.pk for s in attrs['shift_ids']}
+            for row in self.instance.shifts.select_related('shift'):
+                if row.shift_id in kept:
+                    continue
+                if row.completed_at is not None or row.enrollments.exists():
+                    raise serializers.ValidationError({'shift_ids': (
+                        f'Students are in the {row.shift.name} shift, so it stays. '
+                        'Move them to another shift first.'
+                    )})
+        return attrs
+
+    def _save_shifts(self, batch, shifts):
+        if shifts is None:
+            return
+        keep = {s.pk for s in shifts}
+        batch.shifts.exclude(shift_id__in=keep).delete()
+        have = set(batch.shifts.values_list('shift_id', flat=True))
+        BatchShift.objects.bulk_create(
+            [BatchShift(course_batch=batch, shift=s) for s in shifts if s.pk not in have]
+        )
+
+    def create(self, validated_data):
+        shifts = validated_data.pop('shift_ids', None)
+        batch = super().create(validated_data)
+        self._save_shifts(batch, shifts)
+        return batch
+
+    def update(self, instance, validated_data):
+        shifts = validated_data.pop('shift_ids', None)
+        batch = super().update(instance, validated_data)
+        self._save_shifts(batch, shifts)
+        return batch
 
     def validate_course(self, value):
         batch = self.instance

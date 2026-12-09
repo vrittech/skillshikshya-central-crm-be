@@ -755,6 +755,11 @@ class Enrollment(models.Model):
         'course.CourseBatch', on_delete=models.PROTECT,
         null=True, blank=True, related_name='seated_enrollments',
     )
+    # The shift of the batch the student sits in (or will, before Confirm).
+    shift = models.ForeignKey(
+        'course.BatchShift', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='enrollments',
+    )
     enrollment_date = models.DateField()
     status = models.CharField(
         max_length=15, choices=Status.choices, default=Status.PENDING,
@@ -1054,6 +1059,7 @@ class EnrollmentHistory(models.Model):
         CANCEL = 'cancel', 'Cancel'
         REINSTATE = 'reinstate', 'Reinstate'
         SWITCH_BATCH = 'switch_batch', 'Switch batch'
+        CHANGE_SHIFT = 'change_shift', 'Shift changed'
         PAUSE = 'pause', 'Pause'
         RESUME = 'resume', 'Resume'
         CHANGE_FEE = 'change_fee', 'Change fee'

@@ -1375,7 +1375,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Enrollment.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
-            'course', 'student', 'batch', 'current_batch', 'created_by', 'updated_by', 'sold_by',
+            'course', 'student', 'batch', 'current_batch', 'shift__shift', 'created_by', 'updated_by', 'sold_by',
         ).prefetch_related(
             'payments', 'adjustments', 'payment_plans__installments', 'invoices',
             'placements__course_batch', 'placements__from_batch', 'placements__created_by',
@@ -1450,7 +1450,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
     # Actions that change an enrollment need change_enrollment, not add_.
     STATE_ACTIONS = (
-        'confirm', 'cancel', 'reinstate', 'change_status', 'join_batch', 'move', 'pause', 'resume',
+        'confirm', 'cancel', 'reinstate', 'change_status', 'join_batch', 'move', 'change_shift', 'pause', 'resume',
         'due_dates', 'fee_invoice', 'send_reminder',
     )
 
@@ -1592,7 +1592,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         body = self._seat_body(request, needs_reason=False)
         enrollment = services.join_batch(
             enrollment, body['batch'], reason=body.get('reason', ''), user=request.user,
-            on=body.get('started_on'),
+            on=body.get('started_on'), shift=body.get('shift'),
         )
         return self._fresh_reply(enrollment)
 
@@ -1603,8 +1603,26 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         body = self._seat_body(request)
         enrollment = services.move_batch(
             enrollment, body['batch'], reason=body['reason'], user=request.user,
-            on=body.get('started_on'),
+            on=body.get('started_on'), shift=body.get('shift'),
         )
+        return self._fresh_reply(enrollment)
+
+    @action(detail=True, methods=['post'], url_path='change-shift')
+    def change_shift(self, request, *args, **kwargs):
+        """Move the student to another shift of the batch they sit in. Reason needed."""
+        from apps.course.models import BatchShift
+
+        enrollment = self.get_object()
+        shift = BatchShift.objects.filter(pk=request.data.get('shift')).first()
+        reason = (request.data.get('reason') or '').strip()
+        errors = {}
+        if shift is None:
+            errors['shift'] = 'Pick a shift.'
+        if not reason:
+            errors['reason'] = 'Give a reason.'
+        if errors:
+            raise ValidationError(errors)
+        enrollment = services.change_shift(enrollment, shift, reason=reason, user=request.user)
         return self._fresh_reply(enrollment)
 
     @action(detail=True, methods=['post'])
@@ -1624,7 +1642,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         body = self._seat_body(request)
         enrollment = services.resume_enrollment(
             enrollment, body['batch'], reason=body['reason'], user=request.user,
-            on=body.get('started_on'),
+            on=body.get('started_on'), shift=body.get('shift'),
         )
         return self._fresh_reply(enrollment)
 

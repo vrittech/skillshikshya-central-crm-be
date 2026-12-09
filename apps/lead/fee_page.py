@@ -52,7 +52,7 @@ def enrollment_for(code):
         raise Http404 from None
     enrollment = (
         Enrollment._base_manager.select_related(
-            'lead', 'student', 'course', 'batch__batch', 'current_batch__batch',
+            'lead', 'student', 'course', 'batch__batch', 'current_batch__batch', 'shift__shift',
         )
         .filter(pk=pk, lead__is_deleted=False)
         .first()
@@ -70,7 +70,9 @@ def _batch(enrollment):
     batch = enrollment.current_batch or enrollment.batch
     if batch is None:
         return None
-    shift = batch.batch
+    from apps.course.models import shift_of
+
+    shift = shift_of(enrollment, batch)
     times = ''
     if shift and shift.start_time and shift.end_time:
         times = f"{shift.start_time.strftime('%-I:%M %p')} – {shift.end_time.strftime('%-I:%M %p')}"

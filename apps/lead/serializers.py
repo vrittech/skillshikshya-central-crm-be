@@ -8,7 +8,7 @@ from django.utils import timezone
 from apps.account.models import User
 from apps.workspace.models import Workspace
 from apps.callminutes.utils import format_duration, parse_duration_to_seconds
-from apps.course.models import Course, CourseBatch
+from apps.course.models import BatchShift, Course, CourseBatch
 from apps.lead.followup_complete import NEXT_CHOICES
 from apps.lead.origin import lead_origin
 from apps.lead.services import STATUS_CHOICES
@@ -219,6 +219,8 @@ class SeatActionSerializer(serializers.Serializer):
     """
 
     batch = serializers.PrimaryKeyRelatedField(queryset=CourseBatch.objects.all())
+    # The batch's shift; may be left out when the batch has one open shift.
+    shift = serializers.PrimaryKeyRelatedField(queryset=BatchShift.objects.all(), required=False, allow_null=True)
     reason = serializers.CharField()
     started_on = serializers.DateField(required=False)
 
@@ -226,6 +228,7 @@ class SeatActionSerializer(serializers.Serializer):
         super().__init__(*args, **kwargs)
         if not needs_batch:
             self.fields.pop('batch')
+            self.fields.pop('shift')
         if not needs_reason:
             self.fields['reason'] = serializers.CharField(required=False, allow_blank=True)
 
@@ -301,6 +304,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     sold_by_name = serializers.CharField(source='sold_by.name', read_only=True, default=None)
     batch_name = serializers.CharField(source='batch.name', read_only=True)
     current_batch_name = serializers.CharField(source='current_batch.name', read_only=True)
+    shift_name = serializers.CharField(source='shift.shift.name', read_only=True, default=None)
     seat_state = serializers.SerializerMethodField()
     placements = PlacementSerializer(many=True, read_only=True)
     due_dates = serializers.SerializerMethodField()
@@ -476,6 +480,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
 
         self._listed_fee_from_course(attrs)
         self._check_price(attrs)
+        self._check_shift(attrs)
 
         if 'batch' in attrs or 'course' in attrs:
             course = attrs.get('course', getattr(self.instance, 'course', None))
@@ -491,6 +496,21 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             if refusal:
                 raise serializers.ValidationError({'batch': refusal})
         return attrs
+
+    def _check_shift(self, attrs):
+        """The shift is one of the batch's, picked before the student sits.
+        A seated student changes shift with Change shift."""
+        seated = self.instance is not None and self.instance.current_batch_id is not None
+        if seated and self._changed(attrs, 'shift'):
+            raise serializers.ValidationError({'shift': 'Use Change shift to move the student to another shift.'})
+        if seated:
+            return
+        batch = attrs.get('batch', getattr(self.instance, 'batch', None))
+        shift = attrs.get('shift', getattr(self.instance, 'shift', None))
+        if shift is not None and (batch is None or shift.course_batch_id != batch.pk):
+            if 'shift' in attrs:
+                raise serializers.ValidationError({'shift': 'Pick a shift of the chosen batch.'})
+            attrs['shift'] = None  # the batch changed: its old shift no longer fits
 
     def validate_status(self, value):
         # A status changes only through its action (each needs a reason and

@@ -96,7 +96,9 @@ def batch_rows(enrollment):
     batch = enrollment.current_batch or enrollment.batch
     if batch is None:
         return [('Batch', 'To be assigned')]
-    shift = batch.batch
+    from apps.course.models import shift_of
+
+    shift = shift_of(enrollment, batch)
     times = ''
     if shift and shift.start_time and shift.end_time:
         times = f'{_time(shift.start_time)} – {_time(shift.end_time)}'

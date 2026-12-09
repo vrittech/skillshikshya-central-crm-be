@@ -178,7 +178,6 @@ class CourseBatch(models.Model):
     class Meta:
         db_table = 'course_batches'
         ordering = ['-created_at']
-        unique_together = ['course', 'batch', 'start_date']
 
     def save(self, *args, **kwargs):
         if not self.coursebatch_id:
@@ -292,6 +291,47 @@ class BatchCost(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Costs cannot be deleted. Void it with a reason.')
+
+
+class BatchShift(models.Model):
+    """A shift (time slot) a batch runs in. A batch has one or more; each
+    student of the batch sits in one of them (Enrollment.shift).
+
+    CourseBatch.batch is the batch's first shift, kept for the places that
+    show one class time. Completing a shift completes its students and gives
+    them a certificate (apps.course.completion).
+    """
+
+    objects = ByCourseBatch()
+
+    course_batch = models.ForeignKey(CourseBatch, on_delete=models.CASCADE, related_name='shifts')
+    shift = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name='batch_shifts')
+    completed_at = models.DateTimeField(null=True, blank=True)
+    completed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'course_batch_shifts'
+        ordering = ['shift__start_time', 'id']
+        unique_together = [('course_batch', 'shift')]
+
+    def __str__(self):
+        return f'{self.course_batch.name} · {self.shift.name}'
+
+    @property
+    def is_completed(self):
+        return self.completed_at is not None
+
+
+def shift_of(enrollment, batch):
+    """The shift (time slot) the student has class in, in `batch`: their own
+    shift there, else the batch's first shift."""
+    row = getattr(enrollment, 'shift', None)
+    if row is not None and row.course_batch_id == batch.pk:
+        return row.shift
+    return batch.batch
 
 
 class BatchClosing(models.Model):
