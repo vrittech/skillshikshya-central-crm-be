@@ -30,14 +30,14 @@ class PasswordResetThrottle(_PerAddressAndEmail):
 
 
 class LeadIntakeThrottle(_PerAddress):
-    """Per address, except for callers with the right token: the website's
-    server sends every enrollment from one address."""
+    """Per address, except for callers with a right token: the website's
+    server and Google's form scripts send many leads from one address."""
     scope = 'lead_intake'
 
     def allow_request(self, request, view):
         from apps.lead.intake import token_ok
 
-        if settings.LEAD_INTAKE_TOKEN and token_ok(request):
+        if (settings.LEAD_INTAKE_TOKEN or settings.FORM_INTAKE_TOKEN) and token_ok(request):
             return True
         return super().allow_request(request, view)
 
