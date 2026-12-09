@@ -115,6 +115,13 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
         template = 'lead/emails/enquiry_received.html'
         context = {'rows': [('Full Name', person['name']), ('Email Address', values['email']),
                             ('Phone Number', values['phone']), ('Course', person['course'])]}
+    elif kind == Kind.CERTIFICATE:
+        template = 'course/emails/certificate.html'
+        context = {
+            'rows': [('Name', person['name']), ('Course', person['course']), ('Batch', values['batch']),
+                     ('Completed On', '9 December 2026'), ('Certificate No', values['certificate_number'])],
+            'verify_link': values['verify_link'],
+        }
     elif kind == Kind.LEAD_ASSIGNED:
         template = 'lead/emails/lead_assigned.html'
         context = {

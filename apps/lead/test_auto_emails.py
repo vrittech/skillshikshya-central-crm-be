@@ -47,7 +47,7 @@ class AutoEmailTests(SeatTestBase):
         self.assertEqual(
             list(by_kind),
             ['enrollment_pending', 'enrollment_confirmed', 'payment_received', 'payment_reminder',
-             'teams_account', 'course_syllabus', 'enquiry_received', 'lead_assigned'],
+             'teams_account', 'course_syllabus', 'enquiry_received', 'certificate', 'lead_assigned'],
         )
         payment = by_kind['payment_received']
         self.assertEqual(payment['subject'], 'Payment Received - Thank You for Your Payment - Skill Shikshya')

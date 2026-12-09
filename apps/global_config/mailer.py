@@ -131,6 +131,11 @@ def _message(log, html, text):
         from apps.invoices.pdf import invoice_pdf
 
         message.attach(f'{log.invoice.invoice_number}.pdf', invoice_pdf(log.invoice), 'application/pdf')
+    if log.certificate_id:
+        from apps.course.certificates import certificate_pdf
+
+        cert = log.certificate
+        message.attach(f'Certificate-{cert.number}.pdf', certificate_pdf(cert), 'application/pdf')
     return message
 
 
@@ -167,7 +172,7 @@ def _skipped(kind, subject, *, reason, **links):
 
 
 def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=None,
-                invoice=None, cc=(), user=None, countdown=None, reply_to=''):
+                invoice=None, certificate=None, cc=(), user=None, countdown=None, reply_to=''):
     """Render and log an email, and send it from the worker after commit.
 
     With no address, a "not sent" row is kept so staff can see why.
@@ -177,6 +182,8 @@ def queue_email(kind, *, to, subject, template, context, lead=None, enrollment=N
     links = {
         'lead': lead, 'enrollment': enrollment, 'invoice': invoice, 'created_by': user,
     }
+    if certificate is not None:
+        links['certificate'] = certificate
     if not to:
         return _skipped(kind, subject, reason='No email address.', **links)
     html, text = render_email(template, context)

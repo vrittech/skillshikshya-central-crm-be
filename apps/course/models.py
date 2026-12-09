@@ -310,6 +310,9 @@ class BatchShift(models.Model):
     completed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )
+    # Who completing the shift marked completed, with their status before:
+    # [{"enrollment": 1, "before": "active"}]. Reopening puts them back.
+    completed = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -395,3 +398,54 @@ class BatchClosing(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Close and reopen rows cannot be deleted.')
+
+
+class Certificate(models.Model):
+    """A completion certificate, given when the student's shift or batch is completed.
+
+    The names and dates are kept as they were on the day it was given, so the
+    PDF and the public verify page read the same later. Reopening the shift or
+    batch cancels it; it is never deleted. See apps.course.certificates.
+    """
+
+    objects = ByCourseBatch()
+
+    number = models.CharField(max_length=20, unique=True)
+    enrollment = models.ForeignKey(
+        'lead.Enrollment', on_delete=models.PROTECT, related_name='certificates',
+    )
+    course_batch = models.ForeignKey(CourseBatch, on_delete=models.PROTECT, related_name='certificates')
+    batch_shift = models.ForeignKey(
+        BatchShift, on_delete=models.SET_NULL, null=True, blank=True, related_name='certificates',
+    )
+    student_name = models.CharField(max_length=255)
+    course_name = models.CharField(max_length=255)
+    batch_name = models.CharField(max_length=255)
+    start_date = models.DateField(null=True, blank=True)
+    completed_on = models.DateField()
+    issued_at = models.DateTimeField(auto_now_add=True)
+    issued_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    cancel_reason = models.TextField(blank=True)
+
+    class Meta:
+        db_table = 'course_certificates'
+        ordering = ['-issued_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['enrollment', 'course_batch'], condition=models.Q(cancelled_at__isnull=True),
+                name='one_live_certificate_per_enrollment_batch',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.number} · {self.student_name}'
+
+    @property
+    def is_cancelled(self):
+        return self.cancelled_at is not None

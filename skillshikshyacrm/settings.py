@@ -322,6 +322,7 @@ REST_FRAMEWORK = {
         'lead_intake': '120/hour',
         'fee_page': '300/hour',
         'fee_pay': '30/hour',
+        'certificate_check': '120/hour',
     },
 }
 

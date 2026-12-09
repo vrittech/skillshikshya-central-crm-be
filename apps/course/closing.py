@@ -233,17 +233,20 @@ class CloseBlocked(ActionRefused):
 # ---------------------------------------------------------------- students
 
 
-def complete_seated(batch, *, reason, user):
-    """Mark students sitting in the batch completed, each with a history row.
+def complete_seated(batch, *, reason, user, shift=None):
+    """Mark students sitting in the batch (or in one shift of it) completed,
+    each with a history row.
 
-    Called by close_batch inside its transaction. Returns who was completed
-    and their status before, to keep on the close row.
+    Called inside the caller's transaction. Returns who was completed and
+    their status before, to keep on the close row or the shift.
     """
     from apps.lead.models import Enrollment, EnrollmentHistory
 
     studying = Enrollment.objects.select_for_update().filter(
         current_batch=batch, status__in=STUDYING,
     ).order_by('id')
+    if shift is not None:
+        studying = studying.filter(shift=shift)
     done = []
     for e in studying:
         before = e.status
@@ -265,7 +268,7 @@ def complete_seated(batch, *, reason, user):
 def undo_completed(batch, completed, *, reason, user):
     """Put the students a close completed back to their status before it.
 
-    Only those still completed and still sitting in the batch. Returns how many.
+    Only those still completed and still sitting in the batch. Returns their ids.
     """
     from apps.lead.models import Enrollment, EnrollmentHistory
 
@@ -273,7 +276,7 @@ def undo_completed(batch, completed, *, reason, user):
     back = Enrollment.objects.select_for_update().filter(
         pk__in=list(before), current_batch=batch, status=Enrollment.Status.COMPLETED,
     ).order_by('id')
-    count = 0
+    done = []
     for e in back:
         e.status = before[e.id]
         e.updated_by = user
@@ -286,8 +289,8 @@ def undo_completed(batch, completed, *, reason, user):
             before={'status': Enrollment.Status.COMPLETED},
             after={'status': e.status},
         )
-        count += 1
-    return count
+        done.append(e.id)
+    return done
 
 
 # ---------------------------------------------------------------- register

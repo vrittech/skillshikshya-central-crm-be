@@ -1,0 +1,18 @@
+{% extends "emails/student/base.html" %}
+{% comment %}The completion certificate, attached as a PDF.{% endcomment %}
+{% block subject %}Mission Accomplished! Your {{ course }} Certificate is Ready{% endblock %}
+{% block preheader %}Your certificate for {{ course }} is attached.{% endblock %}
+{% block content %}
+<tr>
+  <td style="padding: 0 40px;">
+    {% include "emails/student/_table.html" with heading="Certificate" rows=rows design=design only %}
+    {% if verify_link %}<table role="presentation" style="border-collapse: collapse; margin: 0 0 24px 0;">
+      <tr>
+        <td style="border-radius: 10px; background: {{ design.brand_color|default:'#1da077' }}; padding: 0;">
+          <a href="{{ verify_link }}" style="display: inline-block; text-decoration: none; padding: 12px 20px; border-radius: 10px; font-size: 14px; font-weight: 600; color: #ffffff; text-align: center; font-family: 'Fustat', Arial, sans-serif; line-height: 1.2;">Verify certificate</a>
+        </td>
+      </tr>
+    </table>{% endif %}
+  </td>
+</tr>
+{% endblock %}

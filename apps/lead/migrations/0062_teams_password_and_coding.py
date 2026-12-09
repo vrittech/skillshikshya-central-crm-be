@@ -13,6 +13,8 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('lead', '0061_sheet_ledger'),
+        # It reads Course.is_coding.
+        ('course', '0014_course_is_coding'),
     ]
 
     operations = [

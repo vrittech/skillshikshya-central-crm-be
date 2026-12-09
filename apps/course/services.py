@@ -2,8 +2,8 @@
 from django.db import transaction
 from django.utils import timezone
 
-from apps.course import closing
-from apps.course.models import BatchClosing, BatchCost, CourseBatch
+from apps.course import certificates, closing
+from apps.course.models import BatchClosing, BatchCost, BatchShift, CourseBatch
 from apps.course.money import MONEY_FIELDS, batch_figures
 from apps.lead.services import ActionRefused
 
@@ -57,12 +57,16 @@ def close_batch(batch, *, reason, user, close_anyway=False):
     if not check['ready'] and not close_anyway:
         raise closing.CloseBlocked(check)
     completed = closing.complete_seated(batch, reason=f'Batch closed: {reason}', user=user)
+    shifts = _complete_open_shifts(batch, completed, user=user)
     figures = batch_figures([batch.pk])[batch.pk]
     BatchClosing.objects.create(
         course_batch=batch, kind=BatchClosing.Kind.CLOSE, reason=reason, created_by=user,
-        checklist={**closing.check_record(check, close_anyway=close_anyway), 'completed': completed},
+        checklist={
+            **closing.check_record(check, close_anyway=close_anyway), 'completed': completed, 'shifts': shifts,
+        },
         **figures,
     )
+    certificates.issue([row['enrollment'] for row in completed], batch, user=user)
     batch.status = CourseBatch.Status.CLOSED
     batch.save(update_fields=['status', 'updated_at'])
     return batch
@@ -79,8 +83,12 @@ def reopen_batch(batch, *, reason, user):
         raise ActionRefused('Only a closed batch can be reopened.')
     closed = last_close(batch)
     if closed is not None and closed.checklist:
-        closing.undo_completed(
+        back = closing.undo_completed(
             batch, closed.checklist.get('completed', []), reason=f'Batch reopened: {reason}', user=user,
+        )
+        certificates.cancel(back, batch, reason=f'Batch reopened: {reason}', user=user)
+        BatchShift.objects.filter(course_batch=batch, pk__in=closed.checklist.get('shifts', [])).update(
+            completed_at=None, completed_by=None, completed=[],
         )
     not_started = batch.start_date is not None and batch.start_date > timezone.localdate()
     batch.status = CourseBatch.Status.UPCOMING if not_started else CourseBatch.Status.RUNNING
@@ -112,3 +120,69 @@ def after_close(now, at_close):
         'students': now['students'] - at_close['students'],
         **{name: now[name] - at_close[name] for name in MONEY_FIELDS},
     }
+
+
+def _complete_open_shifts(batch, completed, *, user):
+    """Closing the batch completes its open shifts too. Returns their ids."""
+    from apps.lead.models import Enrollment
+
+    by_id = {row['enrollment']: row for row in completed}
+    shift_of = dict(
+        Enrollment.objects.filter(pk__in=list(by_id)).values_list('pk', 'shift_id')
+    )
+    now = timezone.now()
+    done = []
+    for shift in BatchShift.objects.select_for_update().filter(course_batch=batch, completed_at__isnull=True):
+        shift.completed_at = now
+        shift.completed_by = user
+        shift.completed = [row for pk, row in by_id.items() if shift_of.get(pk) == shift.pk]
+        shift.save(update_fields=['completed_at', 'completed_by', 'completed'])
+        done.append(shift.pk)
+    return done
+
+
+def _lock_shift(batch_shift):
+    shift = BatchShift.objects.select_for_update().select_related('shift').get(pk=batch_shift.pk)
+    shift.course_batch = _lock(shift.course_batch)
+    return shift
+
+
+@transaction.atomic
+def complete_shift(batch_shift, *, reason, user):
+    """Mark a shift complete: its students still studying are completed, each
+    gets a certificate, and the shift takes no one new."""
+    shift = _lock_shift(batch_shift)
+    batch = shift.course_batch
+    if batch.status == CourseBatch.Status.CLOSED:
+        raise ActionRefused('This batch is closed.')
+    if shift.completed_at is not None:
+        raise ActionRefused(f'The {shift.shift.name} shift is already completed.')
+    completed = closing.complete_seated(
+        batch, reason=f'{shift.shift.name} shift completed: {reason}', user=user, shift=shift,
+    )
+    shift.completed_at = timezone.now()
+    shift.completed_by = user
+    shift.completed = completed
+    shift.save(update_fields=['completed_at', 'completed_by', 'completed'])
+    certificates.issue([row['enrollment'] for row in completed], batch, user=user)
+    return shift
+
+
+@transaction.atomic
+def reopen_shift(batch_shift, *, reason, user):
+    """Open a completed shift again: the students it completed go back to their
+    status before, and their certificates are cancelled."""
+    shift = _lock_shift(batch_shift)
+    batch = shift.course_batch
+    if batch.status == CourseBatch.Status.CLOSED:
+        raise ActionRefused('This batch is closed. Reopen the batch first.')
+    if shift.completed_at is None:
+        raise ActionRefused(f'The {shift.shift.name} shift is not completed.')
+    why = f'{shift.shift.name} shift reopened: {reason}'
+    back = closing.undo_completed(batch, shift.completed, reason=why, user=user)
+    certificates.cancel(back, batch, reason=why, user=user)
+    shift.completed_at = None
+    shift.completed_by = None
+    shift.completed = []
+    shift.save(update_fields=['completed_at', 'completed_by', 'completed'])
+    return shift
