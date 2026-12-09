@@ -7,6 +7,11 @@ makes new courses. A source name the CRM doesn't have yet is added. visited_offi
 form was filled at the office; a yes also marks a lead found by phone.
 workspace (a slug, in the body or the query string) picks the workspace the
 lead lands in; without it, the default workspace (B2C).
+
+The Google Forms script uses its own token (FORM_INTAKE_TOKEN) and sends two
+more fields. submitted_at (ISO date and time) dates a new lead from when the
+form was sent, so old answers sent later keep their date. answers (text) goes
+on each enquiry the intake adds, so it is kept for a known number too.
 """
 import hmac
 
@@ -16,9 +21,13 @@ from rest_framework.decorators import api_view, permission_classes, throttle_cla
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
 from apps.global_config.throttles import LeadIntakeThrottle
 
 from apps.lead.enquiries import add_enquiry, open_enquiry_for
+from apps.lead.followup_time import NEPAL
 from apps.lead.ledger import back_to_new
 from apps.lead.models import LeadCourseInterest, LeadSource, Lead
 from apps.lead.phones import phone_matches
@@ -37,11 +46,25 @@ def _course_names(data):
 
 
 def token_ok(request):
-    expected = settings.LEAD_INTAKE_TOKEN
+    """The website's token or the forms' one. With neither set, only while DEBUG is on."""
+    expected = [t for t in (settings.LEAD_INTAKE_TOKEN, settings.FORM_INTAKE_TOKEN) if t]
     if not expected:
         return settings.DEBUG
-    given = request.headers.get('X-Intake-Token', '')
-    return hmac.compare_digest(given.encode(), expected.encode())
+    given = request.headers.get('X-Intake-Token', '').encode()
+    # Check every one, so the time taken doesn't say which matched.
+    return any([hmac.compare_digest(given, t.encode()) for t in expected])
+
+
+def _submitted_at(value):
+    """The form's send time, or None. A time in the future counts as now."""
+    if not value:
+        return None
+    when = parse_datetime(str(value).strip())
+    if when is None:
+        raise ValueError
+    if timezone.is_naive(when):
+        when = timezone.make_aware(when, NEPAL)
+    return min(when, timezone.now())
 
 
 def _source(name):
@@ -119,6 +142,14 @@ def _take_lead(data):
     )
     if errors:
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        submitted_at = _submitted_at(data.get('submitted_at'))
+    except ValueError:
+        return Response(
+            {'submitted_at': ['Use an ISO date and time, e.g. 2026-12-01T10:30:00Z.']},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    answers = str(data.get('answers') or '').strip()
 
     source = _source(data.get('source_name') or data.get('source', ''))
 
@@ -149,7 +180,10 @@ def _take_lead(data):
             course, _ = _course(name)
             if open_enquiry_for(existing, course, name):
                 continue
-            add_enquiry(existing, course=course, course_name=name, source=source, interest_level='high')
+            add_enquiry(
+                existing, course=course, course_name=name, source=source, interest_level='high',
+                description=answers,
+            )
         return Response(
             {'reference_number': existing.reference_number, 'id': existing.id, 'existing': True},
             status=status.HTTP_200_OK,
@@ -171,10 +205,18 @@ def _take_lead(data):
         course, _ = _course(name)
         if open_enquiry_for(lead, course, name):
             continue
-        add_enquiry(lead, course=course, course_name=name, is_primary=(i == 0), interest_level='high')
+        add_enquiry(
+            lead, course=course, course_name=name, is_primary=(i == 0), interest_level='high',
+            description=answers,
+        )
         if i == 0 and course and lead.primary_course_id is None:
             lead.primary_course = course
             lead.save(update_fields=['primary_course', 'lead_score'])
+
+    if submitted_at is not None:
+        # Dated from the form, with its enquiries.
+        Lead._base_manager.filter(pk=lead.pk).update(created_at=submitted_at)
+        LeadCourseInterest._base_manager.filter(lead=lead).update(created_at=submitted_at)
 
     return Response(
         {'reference_number': lead.reference_number, 'id': lead.id},

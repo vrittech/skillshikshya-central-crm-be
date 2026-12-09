@@ -328,6 +328,9 @@ REST_FRAMEWORK = {
 # The public lead intake (POST /api/public/lead-intake/) needs this value in an
 # X-Intake-Token header. Unset: the intake only works while DEBUG is on.
 LEAD_INTAKE_TOKEN = os.environ.get('LEAD_INTAKE_TOKEN', '')
+# A second intake token, for the Google Forms script. Its own value, so it can
+# be changed without touching the website's.
+FORM_INTAKE_TOKEN = os.environ.get('FORM_INTAKE_TOKEN', '')
 
 # TidyCal personal access token for the Online counseling page. The token saved
 # on Settings › TidyCal wins over this one.
