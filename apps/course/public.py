@@ -16,7 +16,11 @@ def verify_certificate(request, number):
     cert = Certificate._base_manager.filter(number=str(number).strip().upper()[:20]).first()
     if cert is None:
         raise Http404
+    from apps.global_config.mailer import organisation
+
+    org = organisation()
     return Response({
+        'organisation': {'name': org.name, 'logo_url': org.logo_url},
         'number': cert.number,
         'student_name': cert.student_name,
         'course_name': cert.course_name,
