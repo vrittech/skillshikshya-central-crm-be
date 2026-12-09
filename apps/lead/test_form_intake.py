@@ -117,7 +117,7 @@ class ScriptPayloadTests(APITestCase):
             )
         response = self.client.post(URL, {
             'workspace': 'masterclass',
-            'source_name': 'Google Form',
+            'source_name': 'Google Form - Manoj',
             'course_interests': 'Powerful Public Speaking Masterclass: Speak, Connect & Influence',
             'name': 'Form Person',
             'phone_number': '9800000766',
@@ -130,7 +130,7 @@ class ScriptPayloadTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         lead = Lead._base_manager.get(pk=response.data['id'])
         self.assertEqual(lead.workspace_id, mc.id)
-        self.assertEqual((lead.source.name, lead.heard_from, lead.address), ('Google Form', 'Instagram', 'Kathmandu'))
+        self.assertEqual((lead.source.name, lead.heard_from, lead.address), ('Google Form - Manoj', 'Instagram', 'Kathmandu'))
         self.assertEqual(lead.source.workspace_id, mc.id)
         enquiry = lead.course_interests.get()
         self.assertEqual(enquiry.course, course)
