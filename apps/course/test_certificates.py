@@ -34,6 +34,31 @@ class CertificateTests(FlowBase):
             self._batch_url(self.batch, f'shifts/{shift.id}/{action}/'), {'reason': reason}, format='json',
         )
 
+    def test_certificate_text_is_escaped_with_bold(self):
+        self.assertEqual(
+            certificates.about_html('With **120 hours** of <b>training</b>.'),
+            'With <strong>120 hours</strong> of &lt;b&gt;training&lt;/b&gt;.',
+        )
+        self.assertEqual(certificates.about_html(''), '')
+
+    def test_certificate_shows_the_course_text(self):
+        course = self.batch.course
+        course.certificate_text = 'With **150 hours** of training over **2.5 months**, the recipient is equipped.'
+        course.save()
+        student = self._student_in(self.e)
+        self._ok(self._shift_action(self.e, 'complete'))
+        html = certificates.certificate_html(Certificate.objects.get(enrollment=student))
+        self.assertIn('the <strong>', html)
+        self.assertIn('With <strong>150 hours</strong> of training over <strong>2.5 months</strong>', html)
+        self.assertIn('certificate_assets/leaf.jpg', html)
+        self.assertIn('certificate_assets/Outfit-400.ttf', html)
+
+        course.certificate_text = ''
+        course.save()
+        html = certificates.certificate_html(Certificate.objects.get(enrollment=student))
+        self.assertNotIn('150 hours', html)
+        self.assertTrue(certificates.certificate_pdf(Certificate.objects.get(enrollment=student)).startswith(b'%PDF'))
+
     def test_initials_and_numbers(self):
         self.assertEqual(certificates.initials('Full Stack MERN'), 'FSM')
         self.assertEqual(certificates.initials('UI/UX design for 2026 beginners'), 'UUDF')

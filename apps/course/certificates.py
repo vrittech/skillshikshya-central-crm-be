@@ -9,11 +9,14 @@ The number is the course's initials, the year's last two digits and a 4-digit
 count for that prefix and year: Full Stack MERN in 2026 gives FSM260001.
 """
 import re
+from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
 
 from apps.course.models import Certificate
 
@@ -99,10 +102,23 @@ def cancel(enrollment_ids, course_batch, *, reason, user):
 
 
 # ---------------------------------------------------------------- PDF
+#
+# The layout is the website admin's certificate template, so a student gets
+# the same certificate from either. Its leaf image and the Outfit font are kept
+# in certificate_assets, so the PDF needs nothing from the web but the logo,
+# signature and stamp.
+
+ASSETS = Path(__file__).resolve().parent / 'certificate_assets'
 
 
 def _date(value):
     return value.strftime('%-d %B %Y') if value else ''
+
+
+def about_html(text):
+    """The course's certificate text, escaped, with **text** made bold."""
+    parts = escape(text or '').split('**')
+    return mark_safe(''.join(f'<strong>{p}</strong>' if i % 2 else p for i, p in enumerate(parts)))
 
 
 def document_context(cert):
@@ -112,10 +128,15 @@ def document_context(cert):
 
     sign = CertificateSettings.load()
     org = organisation()
+    course = cert.course_batch.course if cert.course_batch_id else None
     return {
         'cert': cert,
         'completed_on': _date(cert.completed_on),
         'start_date': _date(cert.start_date),
+        'about': about_html(course.certificate_text if course else ''),
+        # long names get a smaller size so they stay on the page
+        'name_size': 28 if len(cert.student_name) <= 30 else 22,
+        'assets': ASSETS.as_uri(),
         'logo_url': org.logo_url or design().logo_url,
         'org_name': org.name or 'Skill Shikshya',
         'signer_name': sign.signer_name if sign else '',
