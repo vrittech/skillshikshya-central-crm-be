@@ -634,6 +634,42 @@ def student_for_lead(lead, *, enrollment, user):
     return student, created
 
 
+def lead_for_student(student, *, user):
+    """The student's lead. A student added by hand gets one made from their details.
+
+    An enrollment hangs off a lead, so a hand-added student needs one to join
+    a batch. The lead is linked to the student straight away; the caller's
+    transaction undoes both when the enrollment is refused. No assignment
+    email: the counselor already has the student.
+    """
+    from apps.student.models import Student
+
+    student = Student.objects.select_for_update().get(pk=student.pk)
+    if student.lead_id:
+        return Lead._base_manager.get(pk=student.lead_id)
+    lead = Lead(
+        full_name=student.full_name,
+        phone=student.phone or None,
+        secondary_phone=student.secondary_phone,
+        email=student.email,
+        address=student.address,
+        source=student.source,
+        branch=student.branch,
+        assigned_counselor=student.assigned_counselor,
+        created_by=user,
+    )
+    lead._skip_assign_notice = True
+    lead.save()
+    if not lead.assignment_seen:
+        Lead._base_manager.filter(pk=lead.pk).update(assignment_seen=True)
+    made = f'Lead {lead.reference_number} made when the student was put in a batch.'
+    student.lead = lead
+    student.notes = f'{student.notes}\n\n{made}'.strip() if student.notes else made
+    student.updated_by = user
+    student.save(update_fields=['lead', 'notes', 'updated_by', 'updated_at'])
+    return lead
+
+
 def issue_fee_invoice(enrollment, *, user, email=True):
     """Make the course-fee invoice for an enrollment, unless it has an active one.
 

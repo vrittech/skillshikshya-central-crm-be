@@ -1410,6 +1410,10 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         a full batch leaves no pending enrollment behind. No "received" email:
         the confirm sends the invoice.
         """
+        return self.enroll_now(request)
+
+    def enroll_now(self, request):
+        """Enroll's work, also run by POST /students/{id}/enroll/ on the student's lead."""
         body = DueDatesSerializer(data=request.data, for_confirm=True)
         body.is_valid(raise_exception=True)
         if body.validated_data.get('first_payment') and not can(request.user, 'lead.add_payment'):
