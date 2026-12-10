@@ -1,5 +1,7 @@
+import csv
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
@@ -1187,22 +1189,106 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Return filtered call totals, daily counts and top callers."""
+        from django.db.models.functions import TruncDate
+
+        kathmandu_tz = ZoneInfo('Asia/Kathmandu')
         calls = self.filter_queryset(self.get_queryset()).order_by()
+
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
         )
+
         totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+            round(totals['talk_seconds'] / totals['calls'])
+            if totals['calls'] else 0
         )
+        totals['connect_rate'] = (
+            round(totals['connected'] / totals['calls'] * 100, 2)
+            if totals['calls'] else 0
+        )
+
+        totals['daily_calls'] = list(
+            calls.annotate(day=TruncDate('call_timestamp', tzinfo=kathmandu_tz))
+            .values('day')
+            .annotate(count=Count('id'))
+            .order_by('day')
+        )
+
+        totals['top_callers'] = list(
+            calls.values('caller')
+            .annotate(call_count=Count('id'))
+            .order_by('-call_count', 'caller')[:10]
+        )
+
         return Response(totals)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Export every filtered call, across all pages, as an Excel-friendly CSV."""
+        calls = self.filter_queryset(self.get_queryset()).order_by('-call_timestamp')
+
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response.write('\ufeff')  # UTF-8 BOM for Excel and Devanagari text.
+
+        stamp = timezone.localtime(
+            timezone.now(), ZoneInfo('Asia/Kathmandu')
+        ).strftime('%Y-%m-%d')
+        response['Content-Disposition'] = (
+            f'attachment; filename="calls-{stamp}.csv"'
+        )
+
+        writer = csv.writer(response)
+        writer.writerow([
+            'Date & time (NPT)',
+            'Direction',
+            'Lead',
+            'Reference',
+            'Phone',
+            'Caller',
+            'Logged by',
+            'Duration (MM:SS)',
+            'Seconds',
+            'Outcome',
+            'Notes',
+            'Recording',
+        ])
+
+        def safe_text(value):
+            value = '' if value is None else str(value)
+            if value.startswith(('=', '+', '-', '@')):
+                return "'" + value
+            return value
+
+        for call in calls.iterator(chunk_size=2000):
+            local_time = timezone.localtime(
+                call.call_timestamp, ZoneInfo('Asia/Kathmandu')
+            )
+
+            writer.writerow([
+                safe_text(local_time.strftime('%Y-%m-%d %H:%M:%S')),
+                safe_text(call.get_direction_display()),
+                safe_text(call.lead.display_name),
+                safe_text(call.lead.reference_number),
+                safe_text(call.phone_number),
+                safe_text(call.caller),
+                safe_text(call.created_by.name if call.created_by else ''),
+                format_duration(call.duration_seconds),
+                call.duration_seconds,
+                safe_text(call.outcome),
+                safe_text(call.notes),
+                safe_text(call.recording_url),
+            ])
+
+        return response
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
@@ -1729,7 +1815,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         return Response(InvoiceSerializer(receipt).data, status=201)
 
 
-class AdjustmentViewSet(ReadRights, 
+class AdjustmentViewSet(ReadRights,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
     mixins.CreateModelMixin,
@@ -2161,7 +2247,7 @@ def check_counselor(lead, user):
     })
 
 
-class VoiceNoteViewSet(ReadRights, 
+class VoiceNoteViewSet(ReadRights,
     mixins.ListModelMixin, mixins.CreateModelMixin, mixins.RetrieveModelMixin,
     mixins.DestroyModelMixin, viewsets.GenericViewSet,
 ):
@@ -2229,7 +2315,7 @@ class VoiceNoteViewSet(ReadRights,
         return response
 
 
-class TeamsLicenceViewSet(ReadRights, 
+class TeamsLicenceViewSet(ReadRights,
     mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet,
 ):
     """Teams licences given to students.

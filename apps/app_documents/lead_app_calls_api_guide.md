@@ -210,3 +210,26 @@ GET /api/leads/1/calls/?ordering=-call_timestamp
 ## DELETE `/api/leads/{lead_id}/calls/{id}/` — Delete Call
 
 **Response:** `204 No Content`
+
+
+## Global Calls Summary — `GET /api/calls/summary/`
+
+Returns statistics for calls matching the selected filters.
+
+Response fields:
+- `calls`: Total number of calls.
+- `talk_seconds`: Total call duration in seconds.
+- `inbound`: Number of incoming calls.
+- `outbound`: Number of outgoing calls.
+- `leads`: Number of distinct leads.
+- `average_seconds`: Average call duration in seconds.
+
+## Global Calls CSV Export — `GET /api/calls/export/`
+
+Downloads all matching calls as a CSV file, including all pages.
+
+- Filename: `calls-YYYY-MM-DD.csv`
+- Uses Nepal time for the filename and call timestamps.
+- Includes UTF-8 encoding for spreadsheet compatibility.
+- Includes these columns: Date & time, Direction, Lead, Reference, Phone, Caller, Logged by, Duration, Seconds, Outcome, Notes and Recording.
+- Applies the same filters and branch restrictions as the Calls list.
