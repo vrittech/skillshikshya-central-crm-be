@@ -38,6 +38,9 @@ class Course(models.Model):
     # Coding courses' Teams email adds the VS Code install guide.
     is_coding = models.BooleanField(default=False)
     remarks = models.TextField(null=True, blank=True)
+    # The sentence after "This certificate recognizes the successful completion
+    # of the <course>." on its completion certificates. **text** is bold.
+    certificate_text = models.TextField(blank=True, default='', verbose_name='Certificate text')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     branch = models.ForeignKey(
