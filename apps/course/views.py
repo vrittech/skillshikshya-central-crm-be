@@ -278,8 +278,14 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         return Response(batch_students(self.get_object()))
 
 
+class GiveCertificatesSerializer(serializers.Serializer):
+    course_batch = serializers.IntegerField()
+    enrollments = serializers.ListField(child=serializers.IntegerField(), min_length=1, max_length=500)
+
+
 class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
-    """Completion certificates: ?course_batch= or ?enrollment=. The PDF, and sending it again."""
+    """Completion certificates: ?course_batch=, ?enrollment=, ?status=valid|cancelled, ?search=.
+    The PDF, sending it again, giving them by hand and cancelling one."""
 
     read_perm = 'lead.view_enrollment'
     queryset = Certificate.objects.select_related(
@@ -289,12 +295,52 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['course_batch', 'enrollment', 'batch_shift']
-    search_fields = ['number', 'student_name']
+    search_fields = ['number', 'student_name', 'course_name', 'batch_name']
 
     def get_permissions(self):
-        if self.action == 'send':
+        if self.action in ('send', 'give', 'cancel'):
             return [IsAuthenticated(), needs('lead.change_enrollment')()]
         return [IsAuthenticated()]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        status = self.request.query_params.get('status')
+        if status == 'valid':
+            qs = qs.filter(cancelled_at__isnull=True)
+        elif status == 'cancelled':
+            qs = qs.filter(cancelled_at__isnull=False)
+        return qs
+
+    @action(detail=False, methods=['post'])
+    def give(self, request, *args, **kwargs):
+        """Give certificates to students sitting in a batch, and email them."""
+        from django.db import transaction
+
+        from apps.course import certificates
+
+        body = GiveCertificatesSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        batch = get_object_or_404(CourseBatch.objects.all(), pk=body.validated_data['course_batch'])
+        try:
+            with transaction.atomic():
+                made, had = certificates.give(body.validated_data['enrollments'], batch, user=request.user)
+        except certificates.Refused as e:
+            return Response({'detail': str(e)}, status=400)
+        return Response({'given': self.get_serializer(made, many=True).data, 'had': had}, status=201)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, *args, **kwargs):
+        """Cancel the certificate, with a reason."""
+        from apps.course import certificates
+        from apps.lead.serializers import ReasonSerializer
+
+        body = ReasonSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            cert = certificates.cancel_one(self.get_object(), reason=body.validated_data['reason'], user=request.user)
+        except certificates.Refused as e:
+            return Response({'detail': str(e)}, status=400)
+        return Response(self.get_serializer(cert).data)
 
     @action(detail=True, methods=['get'])
     def pdf(self, request, *args, **kwargs):

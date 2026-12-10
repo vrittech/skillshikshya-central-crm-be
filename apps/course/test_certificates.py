@@ -59,6 +59,55 @@ class CertificateTests(FlowBase):
         self.assertNotIn('150 hours', html)
         self.assertTrue(certificates.certificate_pdf(Certificate.objects.get(enrollment=student)).startswith(b'%PDF'))
 
+    def test_give_by_hand_emails_and_keeps_the_enrollment(self):
+        student = self._student_in(self.m)
+        status = student.status
+        given = self.client.post('/api/certificates/give/', {'course_batch': self.batch.id, 'enrollments': [student.id]}, format='json')
+        self.assertEqual(given.status_code, 201, given.data)
+        self.assertEqual((len(given.data['given']), given.data['had']), (1, 0))
+        cert = Certificate.objects.get(enrollment=student)
+        self.assertEqual(cert.batch_shift_id, self.m.id)
+        self.assertEqual(EmailLog.objects.filter(kind=EmailLog.Kind.CERTIFICATE).count(), 1)
+        student.refresh_from_db()
+        self.assertEqual(student.status, status)
+
+        again = self.client.post('/api/certificates/give/', {'course_batch': self.batch.id, 'enrollments': [student.id]}, format='json')
+        self.assertEqual((again.status_code, len(again.data['given']), again.data['had']), (201, 0, 1))
+        self.assertEqual(Certificate.objects.count(), 1)
+
+        # Completing the shift later doesn't give a second one.
+        self._ok(self._shift_action(self.m, 'complete'))
+        self.assertEqual(Certificate.objects.filter(enrollment=student).count(), 1)
+
+    def test_give_only_to_students_sitting_in_the_batch(self):
+        other = self._batch('Python 15', seats=5)
+        elsewhere = self._enroll(other)
+        self._ok(self._confirm(elsewhere))
+        refused = self.client.post('/api/certificates/give/', {'course_batch': self.batch.id, 'enrollments': [elsewhere.id]}, format='json')
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('sitting in this batch', refused.data['detail'])
+        self.assertFalse(Certificate.objects.exists())
+        empty = self.client.post('/api/certificates/give/', {'course_batch': self.batch.id, 'enrollments': []}, format='json')
+        self.assertEqual(empty.status_code, 400)
+
+    def test_cancel_one_and_filter_by_status(self):
+        a, b = self._student_in(self.m), self._student_in(self.e)
+        self.client.post('/api/certificates/give/', {'course_batch': self.batch.id, 'enrollments': [a.id, b.id]}, format='json')
+        cert = Certificate.objects.get(enrollment=a)
+        blank = self.client.post(f'/api/certificates/{cert.id}/cancel/', {'reason': ' '}, format='json')
+        self.assertEqual(blank.status_code, 400)
+        done = self.client.post(f'/api/certificates/{cert.id}/cancel/', {'reason': 'Given by mistake'}, format='json')
+        self.assertEqual(done.status_code, 200, done.data)
+        self.assertEqual(done.data['cancel_reason'], 'Given by mistake')
+        twice = self.client.post(f'/api/certificates/{cert.id}/cancel/', {'reason': 'Again'}, format='json')
+        self.assertEqual(twice.status_code, 400)
+        valid = self._ok(self.client.get('/api/certificates/?status=valid'))['results']
+        cancelled = self._ok(self.client.get('/api/certificates/?status=cancelled'))['results']
+        self.assertEqual([r['enrollment'] for r in valid], [b.id])
+        self.assertEqual([r['enrollment'] for r in cancelled], [a.id])
+        sent = self.client.post(f'/api/certificates/{cert.id}/send/')
+        self.assertEqual(sent.status_code, 400)
+
     def test_initials_and_numbers(self):
         self.assertEqual(certificates.initials('Full Stack MERN'), 'FSM')
         self.assertEqual(certificates.initials('UI/UX design for 2026 beginners'), 'UUDF')

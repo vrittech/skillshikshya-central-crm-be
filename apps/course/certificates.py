@@ -94,6 +94,42 @@ def issue(enrollment_ids, course_batch, *, user):
     return made
 
 
+class Refused(Exception):
+    """A certificate can't be given or cancelled; the message says why."""
+
+
+def give(enrollment_ids, course_batch, *, user):
+    """Give certificates by hand to students sitting in the batch, and email them.
+
+    Their enrollment is left as it is: completing the shift or the batch still
+    completes them. A student who has a live certificate for the batch keeps it.
+    Returns the new certificates and how many already had one.
+    """
+    from apps.lead.models import Enrollment
+
+    ids = set(enrollment_ids)
+    seated = set(
+        Enrollment.objects.filter(
+            pk__in=ids, current_batch=course_batch, status__in=Enrollment.SEAT_STATUSES,
+        ).values_list('pk', flat=True)
+    )
+    if ids - seated:
+        raise Refused('Only students sitting in this batch can get its certificate.')
+    made = issue(sorted(ids), course_batch, user=user)
+    return made, len(ids) - len(made)
+
+
+def cancel_one(cert, *, reason, user):
+    """Cancel one certificate, with a reason. The check page then says Cancelled."""
+    if cert.is_cancelled:
+        raise Refused('This certificate is already cancelled.')
+    cert.cancelled_at = timezone.now()
+    cert.cancelled_by = user
+    cert.cancel_reason = reason
+    cert.save(update_fields=['cancelled_at', 'cancelled_by', 'cancel_reason'])
+    return cert
+
+
 def cancel(enrollment_ids, course_batch, *, reason, user):
     """Cancel the live certificates these enrollments got for the batch. Returns how many."""
     return Certificate.objects.filter(
