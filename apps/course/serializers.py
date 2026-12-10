@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.utils import timezone
 from rest_framework import serializers
 
-from apps.course.models import Batch, BatchClosing, BatchCost, BatchShift, Course, CourseBatch, CourseCategory
+from apps.course.models import Certificate, Batch, BatchClosing, BatchCost, BatchShift, Course, CourseBatch, CourseCategory
 
 
 class CourseSerializer(serializers.ModelSerializer):
@@ -78,16 +78,49 @@ class BatchShiftSerializer(serializers.ModelSerializer):
     end_time = serializers.TimeField(source='shift.end_time', read_only=True, default=None, format='%H:%M')
     completed_by_name = serializers.CharField(source='completed_by.name', read_only=True, default=None)
     students = serializers.SerializerMethodField()
+    studying = serializers.SerializerMethodField()
 
     class Meta:
         model = BatchShift
-        fields = ['id', 'shift', 'name', 'start_time', 'end_time', 'completed_at', 'completed_by_name', 'students']
+        fields = [
+            'id', 'shift', 'name', 'start_time', 'end_time', 'completed_at', 'completed_by_name',
+            'students', 'studying',
+        ]
         read_only_fields = fields
 
     def get_students(self, obj):
         from apps.lead.models import Enrollment
 
         return obj.enrollments.filter(current_batch=obj.course_batch_id, status__in=Enrollment.SEAT_STATUSES).count()
+
+    def get_studying(self, obj):
+        """Students that completing the shift marks completed."""
+        from apps.course.closing import STUDYING
+
+        return obj.enrollments.filter(current_batch=obj.course_batch_id, status__in=STUDYING).count()
+
+
+class CertificateSerializer(serializers.ModelSerializer):
+    shift_name = serializers.CharField(source='batch_shift.shift.name', read_only=True, default=None)
+    issued_by_name = serializers.CharField(source='issued_by.name', read_only=True, default=None)
+    cancelled_by_name = serializers.CharField(source='cancelled_by.name', read_only=True, default=None)
+    lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
+    student_id = serializers.CharField(source='enrollment.student.student_id', read_only=True, default=None)
+    verify_link = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Certificate
+        fields = [
+            'id', 'number', 'enrollment', 'lead', 'student_id', 'course_batch', 'batch_shift', 'shift_name',
+            'student_name', 'course_name', 'batch_name', 'start_date', 'completed_on',
+            'issued_at', 'issued_by_name', 'cancelled_at', 'cancelled_by_name', 'cancel_reason', 'verify_link',
+        ]
+        read_only_fields = fields
+
+    def get_verify_link(self, obj):
+        from apps.course.certificates import verify_link
+
+        return verify_link(obj.number)
 
 
 class CourseBatchSerializer(serializers.ModelSerializer):

@@ -49,3 +49,7 @@ class FeePageThrottle(_PerAddress):
 class FeePayThrottle(_PerAddress):
     """Starting an online payment on the fee page."""
     scope = 'fee_pay'
+
+
+class CertificateCheckThrottle(_PerAddress):
+    scope = 'certificate_check'

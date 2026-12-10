@@ -51,6 +51,8 @@ _VARS = [
     Var('reminder', 'Reminder', 'Payment due today'),
     Var('amount_due', 'Amount due', 'NPR 10,000'),
     Var('due_on', 'Due on', '15 Jan 2027'),
+    Var('certificate_number', 'Certificate number', 'CJRP270001'),
+    Var('verify_link', 'Verify link', 'https://leads.skillshikshya.com/certificates/CJRP270001'),
 ]
 VARS = {v.key: v for v in _VARS}
 PERSON = ('first_name', 'name', 'email', 'phone', 'course')
@@ -139,6 +141,14 @@ KINDS = [
                 'back to you shortly with the support or information you need.</p>',
         closing="<p>We'll review your query carefully and get back to you at the earliest.</p>",
         variables=LEAD, on_by_default=False,
+    ),
+    AutoKind(
+        Kind.CERTIFICATE, 'Certificate', 'Student', 'Shift or batch marked complete, with the certificate',
+        subject='Mission Accomplished! Your {{course}} Certificate is Ready - Skill Shikshya',
+        message='<p>Congratulations on completing {{course}} at Skill Shikshya! 🎉</p>'
+                '<p>Your certificate of completion is attached to this email.</p>',
+        closing='<p>We are proud of what you have achieved and wish you the very best on the road ahead.</p>',
+        variables=(*PERSON, 'batch', 'certificate_number', 'verify_link'), has_cc=True,
     ),
     AutoKind(
         Kind.LEAD_ASSIGNED, 'Lead assigned', 'Counselor', 'Lead given to a counselor', words=False,

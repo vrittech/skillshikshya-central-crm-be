@@ -9,12 +9,12 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.course import closing, services
-from apps.course.models import Course, Batch, BatchCost, CourseBatch, CourseCategory
+from apps.course.models import Course, Batch, BatchCost, BatchShift, Certificate, CourseBatch, CourseCategory
 from apps.course.filters import CourseFilter, BatchFilter, CourseBatchFilter, CourseCategoryFilter
 from apps.course.money import batch_figures, figures_json
 from apps.course.serializers import (
     AddCostSerializer, BatchClosingSerializer, BatchCostSerializer, BatchSerializer,
-    CloseSerializer, CourseBatchSerializer, CourseCategorySerializer, CourseSerializer,
+    CertificateSerializer, CloseSerializer, CourseBatchSerializer, CourseCategorySerializer, CourseSerializer,
     RegisterSerializer,
 )
 from apps.global_config.pagination import CustomPagination
@@ -131,6 +131,8 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         'void_cost': 'course.change_batchcost',
         'close': 'course.change_coursebatch',
         'reopen': 'course.change_coursebatch',
+        'complete_shift': 'course.change_coursebatch',
+        'reopen_shift': 'course.change_coursebatch',
         'mark_attendance': 'student.add_attendance',
     }
 
@@ -229,6 +231,25 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         batch = services.reopen_batch(self.get_object(), reason=self._reason(request), user=request.user)
         return self._money_reply(batch)
 
+    def _shift(self, shift_pk):
+        return get_object_or_404(BatchShift.objects.all(), pk=shift_pk, course_batch=self.get_object())
+
+    def _batch_reply(self, batch_pk):
+        return Response(self.get_serializer(self.get_queryset().get(pk=batch_pk)).data)
+
+    @action(detail=True, methods=['post'], url_path=r'shifts/(?P<shift_pk>\d+)/complete')
+    def complete_shift(self, request, shift_pk=None, *args, **kwargs):
+        """Mark a shift complete, with a reason: its students still studying are
+        completed and each gets a certificate by email."""
+        shift = services.complete_shift(self._shift(shift_pk), reason=self._reason(request), user=request.user)
+        return self._batch_reply(shift.course_batch_id)
+
+    @action(detail=True, methods=['post'], url_path=r'shifts/(?P<shift_pk>\d+)/reopen')
+    def reopen_shift(self, request, shift_pk=None, *args, **kwargs):
+        """Open a completed shift again: its students go back and their certificates are cancelled."""
+        shift = services.reopen_shift(self._shift(shift_pk), reason=self._reason(request), user=request.user)
+        return self._batch_reply(shift.course_batch_id)
+
     @action(detail=True, methods=['get'])
     def money(self, request, *args, **kwargs):
         """Fees, collected, owed, costs and profit of the batch, with its costs."""
@@ -255,3 +276,47 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.lead.services import batch_students
 
         return Response(batch_students(self.get_object()))
+
+
+class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
+    """Completion certificates: ?course_batch= or ?enrollment=. The PDF, and sending it again."""
+
+    read_perm = 'lead.view_enrollment'
+    queryset = Certificate.objects.select_related(
+        'batch_shift__shift', 'issued_by', 'cancelled_by', 'enrollment__student',
+    )
+    serializer_class = CertificateSerializer
+    pagination_class = CustomPagination
+    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filterset_fields = ['course_batch', 'enrollment', 'batch_shift']
+    search_fields = ['number', 'student_name']
+
+    def get_permissions(self):
+        if self.action == 'send':
+            return [IsAuthenticated(), needs('lead.change_enrollment')()]
+        return [IsAuthenticated()]
+
+    @action(detail=True, methods=['get'])
+    def pdf(self, request, *args, **kwargs):
+        from django.http import HttpResponse
+
+        from apps.course.certificates import certificate_pdf
+
+        cert = self.get_object()
+        response = HttpResponse(certificate_pdf(cert), content_type='application/pdf')
+        response['Content-Disposition'] = f'inline; filename="Certificate-{cert.number}.pdf"'
+        return response
+
+    @action(detail=True, methods=['post'])
+    def send(self, request, *args, **kwargs):
+        """Email the certificate to the student again."""
+        from apps.course.certificates import send
+        from apps.lead.emails import recipient
+
+        cert = self.get_object()
+        if cert.is_cancelled:
+            return Response({'detail': 'This certificate is cancelled.'}, status=400)
+        if not recipient(cert.enrollment):
+            return Response({'detail': 'The student has no email address.'}, status=400)
+        log = send(cert, user=request.user, again=True)
+        return Response({'detail': 'Certificate sent.', 'to': log.to_email})

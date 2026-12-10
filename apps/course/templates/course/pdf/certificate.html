@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Certificate {{ cert.number }}</title>
+<style>
+  @page { size: A4 landscape; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: "Liberation Sans", Arial, "DejaVu Sans", sans-serif; color: #12302a; }
+  .page { position: relative; width: 297mm; height: 210mm; background: #e6f4ef; padding: 12mm; }
+  .frame { position: relative; height: 100%; border: 1.2mm solid #1da077; border-radius: 4mm; background: #f6fbf9; padding: 14mm 18mm 12mm; }
+  .frame:after { content: ""; position: absolute; top: 3mm; right: 3mm; bottom: 3mm; left: 3mm; border: 0.3mm solid #9bd3bf; border-radius: 2.5mm; }
+  .top { display: table; width: 100%; }
+  .top > div { display: table-cell; vertical-align: top; }
+  .logo { max-height: 18mm; max-width: 70mm; }
+  .number { text-align: right; font-size: 9pt; letter-spacing: 1.5px; color: #4f6b63; }
+  .number strong { display: block; font-size: 13pt; letter-spacing: 1px; color: #00694c; margin-top: 1mm; }
+  .title { text-align: center; margin-top: 10mm; }
+  .title h1 { margin: 0; font-size: 34pt; letter-spacing: 6px; text-transform: uppercase; color: #00694c; }
+  .title p { margin: 2mm 0 0; font-size: 12pt; letter-spacing: 8px; text-transform: uppercase; color: #4f6b63; }
+  .presented { text-align: center; margin-top: 10mm; font-size: 10pt; letter-spacing: 4px; text-transform: uppercase; color: #4f6b63; }
+  .name { text-align: center; margin: 4mm auto 0; font-size: 30pt; font-weight: bold; color: #12302a; border-bottom: 0.5mm solid #1da077; padding-bottom: 3mm; width: 70%; }
+  .about { text-align: center; margin: 6mm auto 0; width: 78%; font-size: 12pt; line-height: 1.6; color: #2b4a42; }
+  .about strong { color: #00694c; }
+  .bottom { position: absolute; left: 18mm; right: 18mm; bottom: 12mm; display: table; width: calc(100% - 36mm); }
+  .bottom > div { display: table-cell; vertical-align: bottom; width: 33%; }
+  .sign { text-align: left; }
+  .sign img.signature { max-height: 16mm; max-width: 60mm; display: block; margin-bottom: 1mm; }
+  .sign .line { border-top: 0.4mm solid #12302a; width: 60mm; padding-top: 1.5mm; }
+  .sign .who { font-size: 10pt; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; }
+  .sign .role { font-size: 8.5pt; text-transform: uppercase; letter-spacing: 1px; color: #4f6b63; margin-top: 0.5mm; }
+  .stamp { text-align: center; }
+  .stamp img { max-height: 30mm; max-width: 30mm; }
+  .verify { text-align: right; font-size: 8pt; color: #4f6b63; line-height: 1.5; }
+  .verify a { color: #00694c; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="frame">
+    <div class="top">
+      <div>{% if logo_url %}<img class="logo" src="{{ logo_url }}" alt="{{ org_name }}">{% else %}<strong>{{ org_name }}</strong>{% endif %}</div>
+      <div class="number">CERTIFICATE NO<strong>{{ cert.number }}</strong></div>
+    </div>
+    <div class="title">
+      <h1>Certificate</h1>
+      <p>of Completion</p>
+    </div>
+    <div class="presented">Proudly presented to</div>
+    <div class="name">{{ cert.student_name }}</div>
+    <div class="about">
+      for successfully completing <strong>{{ cert.course_name }}</strong> at {{ org_name }}{% if start_date %},
+      from {{ start_date }} to {{ completed_on }}{% else %}, on {{ completed_on }}{% endif %}.
+    </div>
+    <div class="bottom">
+      <div class="sign">
+        {% if signature_url %}<img class="signature" src="{{ signature_url }}" alt="">{% endif %}
+        <div class="line">
+          {% if signer_name %}<div class="who">{{ signer_name }}</div>{% endif %}
+          {% if signer_title %}<div class="role">{{ signer_title }}</div>{% endif %}
+        </div>
+      </div>
+      <div class="stamp">{% if stamp_url %}<img src="{{ stamp_url }}" alt="">{% endif %}</div>
+      <div class="verify">
+        Issued {{ completed_on }}<br>
+        Verify at <a href="{{ verify_link }}">{{ verify_link }}</a>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

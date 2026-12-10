@@ -198,6 +198,20 @@ class OrganisationSettings(SavedSettings):
         verbose_name_plural = 'Organisation details'
 
 
+class CertificateSettings(SavedSettings):
+    """Who signs the completion certificates, with the signature and stamp images."""
+
+    signer_name = models.CharField(max_length=120, blank=True)
+    signer_title = models.CharField(max_length=120, blank=True)
+    signature_url = models.URLField(max_length=500, blank=True)
+    stamp_url = models.URLField(max_length=500, blank=True)
+
+    class Meta:
+        db_table = 'global_certificate_settings'
+        verbose_name = 'Certificate settings'
+        verbose_name_plural = 'Certificate settings'
+
+
 class LeadExportSettings(SavedSettings):
     """Leads exports: whether admins get an email after each one."""
 
@@ -231,6 +245,7 @@ class EmailLog(models.Model):
         COURSE_SYLLABUS = 'course_syllabus', 'Course syllabus'
         PAYMENT_REMINDER = 'payment_reminder', 'Payment reminder'
         LEADS_EXPORTED = 'leads_exported', 'Leads exported'
+        CERTIFICATE = 'certificate', 'Certificate'
 
     class Status(models.TextChoices):
         QUEUED = 'queued', 'Queued'
@@ -257,6 +272,9 @@ class EmailLog(models.Model):
     # Sent as a PDF attachment.
     invoice = models.ForeignKey(
         'invoices.Invoice', on_delete=models.SET_NULL, null=True, blank=True, related_name='emails',
+    )
+    certificate = models.ForeignKey(
+        'course.Certificate', on_delete=models.SET_NULL, null=True, blank=True, related_name='emails',
     )
     branch = models.ForeignKey(
         'branch.Branch', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',

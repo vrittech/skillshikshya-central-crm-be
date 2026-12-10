@@ -1,4 +1,5 @@
-"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal, Fonepay, Organisation and Lead exports. Admins only.
+"""Settings page: Cloud storage (R2), Email (SMTP), TidyCal, Fonepay, Organisation, Lead exports and
+Certificate. Admins only.
 
 GET shows the values in use now (saved on this page, else from .env). Secrets
 are never sent back, only whether one is set. PUT saves the whole form; a blank
@@ -19,7 +20,7 @@ from apps.global_config.integrations import (
 )
 from apps.global_config.fonepay import fonepay_config, return_url
 from apps.global_config.models import (
-    EmailSettings, FonepaySettings, LeadExportSettings, OrganisationSettings, StorageSettings, TidyCalSettings,
+    CertificateSettings, EmailSettings, FonepaySettings, LeadExportSettings, OrganisationSettings, StorageSettings, TidyCalSettings,
 )
 from apps.global_config.serializers.saved_settings import (
     EmailSettingsSerializer, EmailTestSerializer, FonepaySettingsSerializer, OrganisationSettingsSerializer,
@@ -190,6 +191,52 @@ def organisation_settings(request):
     row.updated_by = request.user
     row.save()
     return Response(_organisation_payload())
+
+
+CERTIFICATE_FIELDS = ('signer_name', 'signer_title', 'signature_url', 'stamp_url')
+
+
+def _certificate_payload():
+    row = CertificateSettings.load()
+    return {
+        **{name: getattr(row, name) if row else '' for name in CERTIFICATE_FIELDS},
+        **_saved_meta(CertificateSettings),
+    }
+
+
+@api_view(['GET', 'PUT'])
+@permission_classes([IsAdminUser])
+def certificate_settings(request):
+    """Who signs the completion certificates, and the signature and stamp images."""
+    from django.core.exceptions import ValidationError
+    from django.core.validators import URLValidator
+
+    if request.method == 'GET':
+        return Response(_certificate_payload())
+    values, errors = {}, {}
+    for name in CERTIFICATE_FIELDS:
+        value = request.data.get(name, '')
+        if not isinstance(value, str):
+            errors[name] = 'Must be text.'
+            continue
+        value = value.strip()
+        limit = 500 if name.endswith('_url') else 120
+        if len(value) > limit:
+            errors[name] = f'At most {limit} characters.'
+        elif value and name.endswith('_url'):
+            try:
+                URLValidator(schemes=['https', 'http'])(value)
+            except ValidationError:
+                errors[name] = 'Enter a valid link.'
+        values[name] = value
+    if errors:
+        return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+    row = CertificateSettings.load() or CertificateSettings()
+    for name, value in values.items():
+        setattr(row, name, value)
+    row.updated_by = request.user
+    row.save()
+    return Response(_certificate_payload())
 
 
 def _lead_export_payload():
