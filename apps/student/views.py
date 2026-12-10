@@ -166,11 +166,47 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
             )
 
     def get_permissions(self):
+        if self.action == 'enroll':
+            from apps.global_config.permissions import needs
+
+            perms = [IsAuthenticated(), needs('lead.add_enrollment')()]
+            if not self.request.data.get('pending'):
+                perms.append(needs('lead.change_enrollment')())
+            return perms
         if self.action in ['create', 'update', 'partial_update', 'destroy']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
         else:
             permission_classes = [IsAuthenticated]
         return [p() for p in permission_classes]
+
+    @action(detail=True, methods=['post'])
+    def enroll(self, request, pk=None):
+        """Put the student in a course and batch: the lead's Enroll, on the student's lead.
+
+        A student added by hand has no lead, and an enrollment hangs off one,
+        so a lead is made from the student's details first. The body is the
+        lead Enroll's (course, batch, shift, price, first_payment, due_dates).
+        With "pending": true the enrollment is only saved, to be confirmed on
+        the lead later. Refused, nothing is kept, the new lead included.
+        """
+        from apps.lead import services
+        from apps.lead.views import EnrollmentViewSet
+
+        student = self.get_object()
+        with transaction.atomic():
+            lead = services.lead_for_student(student, user=request.user)
+            view = EnrollmentViewSet(
+                request=request, args=(), kwargs={'lead_pk': lead.pk},
+                format_kwarg=None, action='enroll',
+            )
+            if not request.data.get('pending'):
+                return view.enroll_now(request)
+            serializer = view.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            view.perform_create(serializer)
+            return Response(
+                view.get_serializer(view.get_queryset().get(pk=serializer.instance.pk)).data, status=201,
+            )
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
