@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models import Avg, Case, Count, F, FloatField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1165,6 +1166,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         return Response({'count': totals['count'], 'successful_total': str(totals['successful'])})
 
 
+
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
@@ -1187,24 +1189,96 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Analytics for calls matching the current list filters."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
+
         totals = calls.aggregate(
-            calls=Count('id'),
-            talk_seconds=Coalesce(Sum('duration_seconds'), 0),
-            inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
-            outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            total_calls=Count('id'),
+            total_seconds=Coalesce(Sum('duration_seconds'), Value(0)),
+            inbound=Count(
+                'id',
+                filter=Q(direction=LeadCall.Direction.INBOUND),
+            ),
+            outbound=Count(
+                'id',
+                filter=Q(direction=LeadCall.Direction.OUTBOUND),
+            ),
+            connected_calls=Count(
+                'id',
+                filter=Q(duration_seconds__gt=0),
+            ),
+            avg_seconds=Coalesce(Avg('duration_seconds'), Value(0.0)),
+            connect_rate=Coalesce(
+                Avg(
+                    Case(
+                        When(duration_seconds__gt=0, then=Value(1.0)),
+                        default=Value(0.0),
+                        output_field=FloatField(),
+                    )
+                ),
+                Value(0.0),
+            ),
             leads=Count('lead', distinct=True),
         )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+
+        total_seconds = totals['total_seconds']
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+
+        by_day = list(
+            calls.annotate(
+                date=TruncDate(
+                    'call_timestamp',
+                    tzinfo=ZoneInfo('Asia/Kathmandu'),
+                )
+            )
+            .values('date')
+            .annotate(
+                calls=Count('id'),
+                seconds=Coalesce(Sum('duration_seconds'), Value(0)),
+            )
+            .order_by('date')
         )
-        return Response(totals)
+
+        by_user = list(
+            calls.values(
+                user_id=F('created_by_id'),
+                name=Coalesce('created_by__name', Value('Unknown')),
+            )
+            .annotate(
+                calls=Count('id'),
+                seconds=Coalesce(Sum('duration_seconds'), Value(0)),
+            )
+            .order_by('-calls', 'name')[:10]
+        )
+
+        avg_seconds = round(totals['avg_seconds'])
+
+
+        return Response({
+            'total_calls': totals['total_calls'],
+            'inbound': totals['inbound'],
+            'outbound': totals['outbound'],
+            'total_seconds': total_seconds,
+            'total_formatted': f'{hours:02d}:{minutes:02d}:{seconds:02d}',
+            'avg_seconds': avg_seconds,
+            'connected_calls': totals['connected_calls'],
+            'connect_rate': round(totals['connect_rate'] * 100, 2),
+            'by_day': by_day,
+            'by_user': by_user,
+
+            # Keep existing fields for frontend compatibility.
+            'calls': totals['total_calls'],
+            'talk_seconds': total_seconds,
+            'average_seconds': avg_seconds,
+            'leads': totals['leads'],
+        })
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
+
 
 
 class NotificationViewSet(ReadRights, viewsets.ModelViewSet):
