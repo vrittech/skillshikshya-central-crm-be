@@ -107,6 +107,8 @@ class CertificateSerializer(serializers.ModelSerializer):
     lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
     student_id = serializers.CharField(source='enrollment.student.student_id', read_only=True, default=None)
     verify_link = serializers.SerializerMethodField()
+    # Dated after the day it was given (early_reason says why).
+    issued_early = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Certificate
@@ -114,7 +116,7 @@ class CertificateSerializer(serializers.ModelSerializer):
             'id', 'number', 'enrollment', 'lead', 'student_id', 'course_batch', 'batch_shift', 'shift_name',
             'student_name', 'course_name', 'batch_name', 'start_date', 'completed_on',
             'issued_at', 'issued_by_name', 'cancelled_at', 'cancelled_by_name', 'cancel_reason', 'verify_link',
-            'email_sent_at', 'email_attempts',
+            'email_sent_at', 'email_attempts', 'issued_early', 'early_reason', 'left_early_noticed_at',
         ]
         read_only_fields = fields
 

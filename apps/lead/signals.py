@@ -2,7 +2,7 @@ from django.db.models.signals import post_save, pre_delete
 from django.dispatch import receiver
 from django.db.models import ProtectedError
 
-from apps.lead.models import Lead, LeadSource, Notification
+from apps.lead.models import EnrollmentHistory, Lead, LeadSource, Notification
 
 
 @receiver(pre_delete, sender=LeadSource)
@@ -47,3 +47,17 @@ def notify_counselor_assignment(sender, instance, created, **kwargs):
         link=f'/leads/{instance.pk}',
     )
     lead_assigned(instance, user=user)
+
+
+@receiver(post_save, sender=EnrollmentHistory)
+def certificate_issued_early_left(sender, instance, created, **kwargs):
+    """A student who leaves the batch before the date on an early certificate:
+    warn once the change is saved (apps.course.certificates.notice_left_early)."""
+    if not created:
+        return
+    from django.db import transaction
+
+    from apps.course.certificates import notice_left_early
+
+    enrollment_id = instance.enrollment_id
+    transaction.on_commit(lambda: notice_left_early(enrollment_id))

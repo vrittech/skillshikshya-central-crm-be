@@ -1,4 +1,5 @@
 from django.contrib.auth.models import Permission
+from django.db.models import Q
 from rest_framework import viewsets
 from rest_framework.permissions import IsAdminUser
 from rest_framework import mixins
@@ -11,7 +12,8 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
     read_perm = STAFF
     # The rights the role screen offers. Roles themselves are admin-only, so
     # rights on roles and permissions would do nothing and are left out.
-    queryset = Permission.objects.select_related('content_type').filter(content_type__model__in=[
+    # Of certificates only Issue early: giving and cancelling them use the enrollment rights.
+    queryset = Permission.objects.select_related('content_type').filter(Q(content_type__model__in=[
         'user',
         'course',
         'leadsource', 'campaign', 'leadstatus', 'leadpriority',
@@ -23,7 +25,9 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'coursebatch', 'batch', 'batchcost', 'batchclosing',
         'installment', 'paymentplan', 'adjustment', 'invoice',
         'voicenote', 'teamslicence', 'teamsaccount', 'emailtemplate', 'leadaction',
-    ]).exclude(content_type__app_label='auth').exclude(codename='move_branch')
+    ]) | Q(content_type__app_label='course', codename='issue_early')).exclude(
+        content_type__app_label='auth',
+    ).exclude(codename='move_branch')
     serializer_class = PermissionSerializer
     permission_classes = [IsAdminUser]
     pagination_class = CustomPagination

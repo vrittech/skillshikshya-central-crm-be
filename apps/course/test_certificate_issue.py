@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest import mock
 
 from django.test import override_settings
+from django.utils import timezone
 
 from apps.course import certificates
 from apps.course.closing import nepal_today
@@ -60,10 +61,125 @@ class CertificateIssueTests(FlowBase):
     def test_a_future_date_is_kept_and_warns_the_chat_space(self):
         self.save_webhook()
         later = nepal_today() + timedelta(days=3)
-        response, titles = self.cards(lambda: self.give(completed_on=str(later), send=False))
-        self._ok(response, 201)
-        self.assertEqual(Certificate.objects.get().completed_on, later)
-        self.assertEqual(titles, ['⚠️ Future completion date', 'Certificate saved'])
+        with mock.patch('apps.course.tasks.post_certificate_card.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.give(completed_on=str(later), send=False, early_reason='Job application')
+        given = self._ok(response, 201)['given'][0]
+        cert = Certificate.objects.get()
+        self.assertEqual((cert.completed_on, cert.early_reason), (later, 'Job application'))
+        self.assertTrue(given['issued_early'])
+        cards = [call.args[0] for call in delay.call_args_list]
+        self.assertEqual([c['text'] for c in cards], ['⚠️ Future completion date', 'Certificate saved'])
+        self.assertIn('Job application', str(cards[0]))
+
+    # ------------------------------------------------------------ issuing early
+
+    def early_giver(self, *, may_issue_early):
+        from django.contrib.auth.models import Group, Permission
+
+        from apps.account.models import User
+
+        group = Group.objects.create(name=f'Gives certificates {may_issue_early}')
+        names = ['view_enrollment', 'change_enrollment'] + (['issue_early'] if may_issue_early else [])
+        group.permissions.add(*Permission.objects.filter(codename__in=names))
+        user = User.objects.create_user(email=f'giver{may_issue_early}@test.com', name='Giver', password='x')
+        user.groups.add(group)
+        return User.objects.get(pk=user.pk)
+
+    def test_issuing_early_needs_the_right_and_a_reason(self):
+        later = str(nepal_today() + timedelta(days=30))
+        self._as(self.early_giver(may_issue_early=False))
+        self._refused(self.give(completed_on=later, send=False, early_reason='Job'), "can't issue certificates early")
+        self._ok(self.give(send=False), 201)  # today is fine
+        Certificate.objects.all().delete()
+        self._as(self.early_giver(may_issue_early=True))
+        self._refused(self.give(completed_on=later, send=False), 'Say why')
+        self._refused(self.give(completed_on=later, send=False, early_reason='   '), 'Say why')
+        given = self._ok(self.give(completed_on=later, send=False, early_reason=' Visa '), 201)['given'][0]
+        self.assertEqual((given['early_reason'], given['issued_early']), ('Visa', True))
+
+    def test_a_reason_is_dropped_when_the_date_is_not_early(self):
+        given = self._ok(self.give(send=False, early_reason='Job'), 201)['given'][0]
+        self.assertEqual((given['early_reason'], given['issued_early']), ('', False))
+
+    def test_no_date_before_the_batch_started(self):
+        before = str(self.batch.start_date - timedelta(days=1))
+        self._refused(self.give(completed_on=before, send=False), "can't be before the batch started")
+
+    def test_issued_early_filter(self):
+        later = str(nepal_today() + timedelta(days=5))
+        self._ok(self.give(completed_on=later, send=False, early_reason='Job'), 201)
+        other = self._enroll(self.batch)
+        self._ok(self._confirm(other))
+        self._ok(self.client.post('/api/certificates/give/', {
+            'course_batch': self.batch.id, 'enrollments': [other.id], 'send': False,
+        }, format='json'), 201)
+        rows = self._ok(self.client.get('/api/certificates/', {'early': 'true'}))['results']
+        self.assertEqual([r['enrollment'] for r in rows], [self.student.id])
+
+    def test_a_student_who_leaves_before_the_date_warns_once(self):
+        from apps.lead.models import Notification
+
+        self.save_webhook()
+        later = nepal_today() + timedelta(days=20)
+        self._ok(self.give(completed_on=str(later), send=False, early_reason='Job'), 201)
+        cancel = lambda: self.client.post(self._url(self.student, 'cancel/'), {'reason': 'Moved abroad'}, format='json')
+        with mock.patch('apps.course.tasks.post_certificate_card.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                self._ok(cancel())
+        cards = [call.args[0] for call in delay.call_args_list]
+        self.assertEqual([c['text'] for c in cards], ['⚠️ Student left before the completion date'])
+        self.assertIn('is now cancelled', str(cards[0]))
+        cert = Certificate.objects.get()
+        self.assertIsNotNone(cert.left_early_noticed_at)
+        notice = Notification.objects.get(recipient=self.admin, title='Certificate issued early: student left')
+        self.assertIn(cert.number, notice.message)
+        self.assertEqual(notice.link, f'/certificates?search={cert.number}')
+        # once: another change to the enrollment says nothing more
+        from apps.course.certificates import notice_left_early
+
+        with mock.patch('apps.course.tasks.post_certificate_card.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                notice_left_early(self.student.id)
+        self.assertEqual(delay.call_count, 0)
+
+    def test_a_paused_student_left_the_batch(self):
+        self.save_webhook()
+        self._ok(self.give(completed_on=str(nepal_today() + timedelta(days=20)), send=False, early_reason='Job'), 201)
+        with mock.patch('apps.course.tasks.post_certificate_card.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                self._ok(self.client.post(self._url(self.student, 'pause/'), {'reason': 'Exams'}, format='json'))
+        self.assertIn('left the batch', str(delay.call_args_list[0].args[0]))
+
+    def test_a_student_still_in_the_batch_says_nothing(self):
+        from apps.course.certificates import notice_left_early
+
+        self.save_webhook()
+        self._ok(self.give(completed_on=str(nepal_today() + timedelta(days=20)), send=False, early_reason='Job'), 201)
+        with mock.patch('apps.course.tasks.post_certificate_card.delay') as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                notice_left_early(self.student.id)
+        self.assertEqual(delay.call_count, 0)
+        self.assertIsNone(Certificate.objects.get().left_early_noticed_at)
+
+    # ------------------------------------------------------------ the website's copy
+
+    def test_the_public_check_gives_the_website_the_certificate_page(self):
+        given = self._ok(self.give(send=False), 201)['given'][0]
+        self.client.force_authenticate(None)
+        url = f"/api/public/certificates/{given['number']}/"
+        plain = self._ok(self.client.get(url))
+        self.assertNotIn('html', plain)
+        page = self._ok(self.client.get(url, {'html': 1}))['html']
+        self.assertIn('class="ssc-page"', page)
+        self.assertIn(given['number'], page)
+        self.assertIn('fonts.googleapis.com/css2?family=Outfit', page)
+        self.assertIn('data:image/jpeg;base64,', page)
+        self.assertNotIn('file://', page)
+        Certificate.objects.filter(pk=given['id']).update(cancelled_at=timezone.now())
+        gone = self._ok(self.client.get(url, {'html': 1}))
+        self.assertEqual(gone['status'], 'cancelled')
+        self.assertNotIn('html', gone)
 
     def test_chat_cards_for_send_resend_and_cancel(self):
         self.save_webhook()

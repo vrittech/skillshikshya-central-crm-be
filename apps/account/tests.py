@@ -165,6 +165,9 @@ class DefaultRolesMigrationTests(APITestCase):
                 expected |= {('lead', codename) for codename in lead_emails.RIGHTS}
             # Every role can assign itself to a lead and see the actions (lead 0060).
             expected |= {('lead', 'assign_self'), ('lead', 'view_leadaction')}
+            # Roles that give certificates (change enrollments) can issue them early (course 0023).
+            if ('lead', 'change_enrollment') in expected and 'intern' not in name.lower():
+                expected.add(('course', 'issue_early'))
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

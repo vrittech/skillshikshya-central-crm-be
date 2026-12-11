@@ -15,6 +15,7 @@ import logging
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+from django.utils.html import escape
 
 logger = logging.getLogger(__name__)
 
@@ -264,9 +265,34 @@ def future_date_card(cert):
                     ),
                     _text('Days ahead of today', f'<b><font color="#B3261E">+{ahead} day{s.lower()}</font></b>', 'STAR'),
                     _text('Course · Batch', d['course_batch'], 'BOOKMARK'),
+                    *([_text('Why early', escape(cert.early_reason), 'DESCRIPTION', wrap=True)]
+                      if cert.early_reason else []),
                 ],
             },
             _student(d), _audit(d), _links(d),
+        ],
+    )
+
+
+def left_early_card(cert, enrollment):
+    """An early certificate whose student left the batch before its completion date."""
+    d = _data(cert)
+    if enrollment.status not in enrollment.SEAT_STATUSES:
+        what = f'is now {enrollment.get_status_display().lower()}'
+    elif enrollment.current_batch_id is None:
+        what = 'left the batch'
+    else:
+        what = 'moved to another batch'
+    return _card(
+        f"cert-left-early-{d['id']}", '⚠️ Student left before the completion date',
+        f"{d['number']} · issued early",
+        [
+            {'widgets': [{'textParagraph': {'text': (
+                f"<b><font color=\"#B3261E\">{escape(d['student_name'])} {what}</font></b>, but certificate "
+                f"<b>{d['number']}</b> says they complete on <b>{_date(d['completed_on'])}</b>. "
+                'Cancel it if they will not finish.'
+            )}}]},
+            _student(d), _certificate(d), _audit(d), _links(d),
         ],
     )
 
