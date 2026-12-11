@@ -108,3 +108,20 @@ class CertificateIssueTests(FlowBase):
             self.assertEqual(certificates.next_number('Python', 2026), 'P260002')
         with mock.patch('requests.get', side_effect=OSError('down')):
             self.assertEqual(certificates.next_number('Python', 2026), 'P260001')
+
+    def test_certificates_given_before_are_not_shown_as_not_sent(self):
+        import importlib
+
+        from django.apps import apps as django_apps
+
+        cert = Certificate.objects.get(pk=self._ok(self.give(send=False), 201)['given'][0]['id'])
+        for status in (EmailLog.Status.SENT, EmailLog.Status.FAILED, EmailLog.Status.SKIPPED):
+            EmailLog.objects.create(
+                kind=EmailLog.Kind.CERTIFICATE, status=status, to_email='a@b.c', subject='s',
+                body_html='', body_text='', certificate=cert,
+            )
+        migration = importlib.import_module('apps.course.migrations.0022_certificate_email_sent_backfill')
+        migration.backfill(django_apps, None)
+        cert.refresh_from_db()
+        self.assertIsNotNone(cert.email_sent_at)
+        self.assertEqual(cert.email_attempts, 2)
