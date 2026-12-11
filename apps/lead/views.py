@@ -378,8 +378,8 @@ class LeadTagViewSet(ConfigViewSet):
 
 
 # Sort keys the lead list annotates (LeadViewSet.get_queryset): the last call,
-# and the last change other than a call. Leads with none go last.
-ACTIVITY_SORTS = {'last_call_at', 'last_other_at'}
+# the last change other than a call, and the newer of the two. Leads with none go last.
+ACTIVITY_SORTS = {'last_call_at', 'last_other_at', 'last_any_at'}
 
 
 class EmailTemplateViewSet(ReadRights, viewsets.ModelViewSet):
@@ -513,10 +513,10 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             other = LeadActivity.objects.filter(lead=OuterRef('pk')).exclude(
                 activity_type=LeadActivity.ActivityType.CALL,
             ).order_by('-activity_at', '-id')
-            # Fixing a typo on the form or the recycle bin is not activity with the person.
-            change = LeadChange.objects.filter(lead=OuterRef('pk')).exclude(field__in=[
-                LeadChange.Field.EDIT, LeadChange.Field.STUDENT_EDIT, LeadChange.Field.BIN,
-            ]).order_by('-created_at', '-id')
+            # Editing the lead's or the student's details counts; the recycle bin doesn't.
+            change = LeadChange.objects.filter(lead=OuterRef('pk')).exclude(
+                field=LeadChange.Field.BIN,
+            ).order_by('-created_at', '-id')
             followups = FollowUp.objects.filter(lead=OuterRef('pk'))
             added = followups.order_by('-created_at', '-id')
             done = followups.filter(
@@ -546,6 +546,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                     F('other_activity_at'), F('last_change_at'), F('followup_added_at'),
                     F('followup_done_at'), F('enquiry_added_at'), F('enquiry_stage_at'),
                 ),
+            ).annotate(
+                # The newest of anything, a call included (the "Last activity" sort).
+                last_any_at=Greatest(F('last_call_at'), F('last_other_at')),
             )
         return qs
 

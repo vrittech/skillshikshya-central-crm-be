@@ -80,11 +80,36 @@ class EditHistoryTests(APITestCase):
         titles = [i['title'] for i in self.timeline()]
         self.assertIn('Student details edited', titles)
 
-    def test_editing_does_not_count_as_activity_on_the_list(self):
-        before = self.client.get('/api/leads/', {'search': '9801114444'}).data['results'][0]['last_activity_at']
+    def row(self):
+        return self.client.get('/api/leads/', {'search': '9801114444'}).data['results'][0]
+
+    def test_editing_the_details_counts_as_activity_on_the_list(self):
+        with use_workspace(self.b2c.id):
+            LeadChange.objects.filter(lead=self.lead).delete()
+        self.assertIsNone(self.row()['last_activity_at'])
         self.client.patch(f'/api/leads/{self.lead.pk}/', {'notes': 'Typo fixed'}, format='json')
-        after = self.client.get('/api/leads/', {'search': '9801114444'}).data['results'][0]['last_activity_at']
-        self.assertEqual(before, after)
+        row = self.row()
+        self.assertIsNotNone(row['last_activity_at'])
+        self.assertEqual((row['last_activity_type'], row['last_activity_detail']), ('edit', None))
+
+    def test_editing_the_student_counts_as_activity_on_the_list(self):
+        with use_workspace(self.b2c.id):
+            student = Student.objects.create(
+                full_name='Sita Rai', phone='9801114444', lead=self.lead, branch=self.branch,
+            )
+            LeadChange.objects.filter(lead=self.lead).delete()
+        self.client.patch(f'/api/students/{student.pk}/', {'guardian_name': 'Hari Rai'}, format='json')
+        self.assertEqual(self.row()['last_activity_type'], 'stu_edit')
+
+    def test_visited_office_alone_is_saved_and_makes_a_walk_in(self):
+        response = self.client.patch(f'/api/leads/{self.lead.pk}/', {'visited_office': True}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data['visited_office'])
+        self.assertEqual(self.edits(LeadChange.Field.EDIT), [('Visited office', 'No', 'Yes', 'Admin')])
+        row = self.row()
+        self.assertEqual((row['origin'], row['last_activity_type']), ('walk_in', 'edit'))
+        response = self.client.patch(f'/api/leads/{self.lead.pk}/', {'visited_office': False}, format='json')
+        self.assertFalse(response.data['visited_office'])
 
     def test_recycle_bin_and_back_are_in_the_history(self):
         self.assertEqual(self.client.delete(f'/api/leads/{self.lead.pk}/').status_code, 204)
