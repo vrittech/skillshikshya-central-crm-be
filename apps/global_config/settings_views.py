@@ -200,14 +200,32 @@ def _certificate_payload():
     row = CertificateSettings.load()
     return {
         **{name: getattr(row, name) if row else '' for name in CERTIFICATE_FIELDS},
+        # The Chat link holds the space's key: only whether one is saved goes back.
+        'chat_webhook_set': bool(row and row.chat_webhook),
         **_saved_meta(CertificateSettings),
     }
+
+
+def _chat_webhook_error(value):
+    from urllib.parse import urlparse
+
+    url = urlparse(value)
+    if url.scheme != 'https' or url.hostname != 'chat.googleapis.com' or 'key=' not in (url.query or ''):
+        return 'Paste the Google Chat webhook link (https://chat.googleapis.com/…?key=…).'
+    if len(value) > 1000:
+        return 'At most 1000 characters.'
+    return None
 
 
 @api_view(['GET', 'PUT'])
 @permission_classes([IsAdminUser])
 def certificate_settings(request):
-    """Who signs the completion certificates, and the signature and stamp images."""
+    """Who signs the completion certificates, the signature and stamp images, and
+    the Google Chat space told about each one.
+
+    chat_webhook: a new link (left out or blank keeps the saved one);
+    chat_webhook_clear: true removes it.
+    """
     from django.core.exceptions import ValidationError
     from django.core.validators import URLValidator
 
@@ -229,11 +247,22 @@ def certificate_settings(request):
             except ValidationError:
                 errors[name] = 'Enter a valid link.'
         values[name] = value
+    webhook = request.data.get('chat_webhook') or ''
+    if not isinstance(webhook, str):
+        errors['chat_webhook'] = 'Must be text.'
+    else:
+        webhook = webhook.strip()
+        if webhook and _chat_webhook_error(webhook):
+            errors['chat_webhook'] = _chat_webhook_error(webhook)
     if errors:
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
     row = CertificateSettings.load() or CertificateSettings()
     for name, value in values.items():
         setattr(row, name, value)
+    if webhook:
+        row.chat_webhook = webhook
+    elif request.data.get('chat_webhook_clear') is True:
+        row.chat_webhook = ''
     row.updated_by = request.user
     row.save()
     return Response(_certificate_payload())

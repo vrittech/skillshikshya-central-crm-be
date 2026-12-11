@@ -281,6 +281,11 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 class GiveCertificatesSerializer(serializers.Serializer):
     course_batch = serializers.IntegerField()
     enrollments = serializers.ListField(child=serializers.IntegerField(), min_length=1, max_length=500)
+    # The date on the certificate; today when left out. A later day is allowed,
+    # and the Chat space is warned.
+    completed_on = serializers.DateField(required=False)
+    # "Save and send" (true) or "Save only" (false).
+    send = serializers.BooleanField(default=True)
 
 
 class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
@@ -313,7 +318,7 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['post'])
     def give(self, request, *args, **kwargs):
-        """Give certificates to students sitting in a batch, and email them."""
+        """Give certificates to students sitting in a batch: saved only, or saved and emailed."""
         from django.db import transaction
 
         from apps.course import certificates
@@ -323,7 +328,10 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         batch = get_object_or_404(CourseBatch.objects.all(), pk=body.validated_data['course_batch'])
         try:
             with transaction.atomic():
-                made, had = certificates.give(body.validated_data['enrollments'], batch, user=request.user)
+                made, had = certificates.give(
+                    body.validated_data['enrollments'], batch, user=request.user,
+                    completed_on=body.validated_data.get('completed_on'), email=body.validated_data['send'],
+                )
         except certificates.Refused as e:
             return Response({'detail': str(e)}, status=400)
         return Response({'given': self.get_serializer(made, many=True).data, 'had': had}, status=201)
@@ -355,8 +363,8 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True, methods=['post'])
     def send(self, request, *args, **kwargs):
-        """Email the certificate to the student again."""
-        from apps.course.certificates import send
+        """Email the certificate to the student (a saved-only one), or again."""
+        from apps.course.certificates import send_by_hand
         from apps.lead.emails import recipient
 
         cert = self.get_object()
@@ -364,5 +372,8 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             return Response({'detail': 'This certificate is cancelled.'}, status=400)
         if not recipient(cert.enrollment):
             return Response({'detail': 'The student has no email address.'}, status=400)
-        log = send(cert, user=request.user, again=True)
-        return Response({'detail': 'Certificate sent.', 'to': log.to_email})
+        log = send_by_hand(cert, user=request.user)
+        return Response({
+            'detail': 'Certificate sent.', 'to': log.to_email,
+            'certificate': self.get_serializer(cert).data,
+        })

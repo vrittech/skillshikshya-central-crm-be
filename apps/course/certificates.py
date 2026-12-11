@@ -35,15 +35,43 @@ def initials(name):
     return ''.join(w[0] for w in words).upper()[:4] or 'SS'
 
 
+def on_website(number):
+    """Whether the website (the admin's certificates) has this number already.
+
+    The website's verify page looks there first, so a CRM certificate with the
+    same number could never be checked. Not asked when CERTIFICATE_WEBSITE_API
+    is empty, and taken as free when the website doesn't answer.
+    """
+    import requests
+
+    api = (getattr(settings, 'CERTIFICATE_WEBSITE_API', '') or '').rstrip('/')
+    if not api:
+        return False
+    try:
+        response = requests.get(f'{api}/certificate/', params={'certificate_number': number}, timeout=5)
+        response.raise_for_status()
+        return any(
+            (row.get('certificate_number') or '').upper() == number for row in response.json().get('results', [])
+        )
+    except Exception:
+        return False
+
+
 def next_number(course_name, year):
     prefix = f'{initials(course_name)}{year % 100:02d}'
     taken = Certificate._base_manager.filter(number__regex=rf'^{prefix}[0-9]{{4}}$').values_list('number', flat=True)
-    last = max((int(n[-4:]) for n in taken), default=0)
-    return f'{prefix}{last + 1:04d}'
+    count = max((int(n[-4:]) for n in taken), default=0) + 1
+    for _ in range(20):
+        number = f'{prefix}{count:04d}'
+        if not on_website(number):
+            break
+        count += 1
+    return number
 
 
 def verify_link(number):
-    return f"{(getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')}/certificates/{number}"
+    """Where anyone checks the certificate: the website's verify page, like the admin's."""
+    return f"{(getattr(settings, 'CERTIFICATE_VERIFY_URL', '') or '').rstrip('/')}/{number}"
 
 
 def _student_name(enrollment):
@@ -71,9 +99,17 @@ def _create(enrollment, course_batch, *, batch_shift, completed_on, user):
     raise IntegrityError('Could not give the certificate a number.')
 
 
-def issue(enrollment_ids, course_batch, *, user):
-    """Give a certificate to each enrollment that has no live one for the batch,
-    and email it to them after commit. Returns the new certificates."""
+def issue(enrollment_ids, course_batch, *, user, completed_on=None, email=None):
+    """Give a certificate to each enrollment that has no live one for the batch.
+
+    completed_on is the date on the certificate (today when not given; a later
+    day warns the Chat space). email: True emails it after commit ("Save and
+    send"), False only saves it ("Save only"), None follows the automatic
+    certificate email switch. Each one is posted to the Chat space.
+    Returns the new certificates.
+    """
+    from apps.course import certificate_chat
+
     from apps.lead.models import Enrollment
 
     have = set(
@@ -81,16 +117,18 @@ def issue(enrollment_ids, course_batch, *, user):
             course_batch=course_batch, enrollment_id__in=enrollment_ids, cancelled_at__isnull=True,
         ).values_list('enrollment_id', flat=True)
     )
-    today = nepal_today()
+    day = completed_on or nepal_today()
     made = []
     rows = Enrollment.objects.filter(pk__in=[i for i in enrollment_ids if i not in have]).select_related(
         'lead', 'student', 'shift',
     ).order_by('id')
     for e in rows:
         shift = e.shift if e.shift_id and e.shift.course_batch_id == course_batch.pk else None
-        cert = _create(e, course_batch, batch_shift=shift, completed_on=today, user=user)
+        cert = _create(e, course_batch, batch_shift=shift, completed_on=day, user=user)
         made.append(cert)
-        send(cert, user=user)
+        if email is not False:
+            send(cert, user=user, again=bool(email))
+        certificate_chat.notify_given(cert)
     return made
 
 
@@ -98,8 +136,9 @@ class Refused(Exception):
     """A certificate can't be given or cancelled; the message says why."""
 
 
-def give(enrollment_ids, course_batch, *, user):
-    """Give certificates by hand to students sitting in the batch, and email them.
+def give(enrollment_ids, course_batch, *, user, completed_on=None, email=True):
+    """Give certificates by hand to students sitting in the batch: saved only,
+    or saved and emailed (email=True).
 
     Their enrollment is left as it is: completing the shift or the batch still
     completes them. A student who has a live certificate for the batch keeps it.
@@ -115,7 +154,7 @@ def give(enrollment_ids, course_batch, *, user):
     )
     if ids - seated:
         raise Refused('Only students sitting in this batch can get its certificate.')
-    made = issue(sorted(ids), course_batch, user=user)
+    made = issue(sorted(ids), course_batch, user=user, completed_on=completed_on, email=email)
     return made, len(ids) - len(made)
 
 
@@ -127,6 +166,9 @@ def cancel_one(cert, *, reason, user):
     cert.cancelled_by = user
     cert.cancel_reason = reason
     cert.save(update_fields=['cancelled_at', 'cancelled_by', 'cancel_reason'])
+    from apps.course import certificate_chat
+
+    certificate_chat.queue(certificate_chat.cancelled_card(cert))
     return cert
 
 
@@ -196,45 +238,56 @@ def certificate_pdf(cert):
 # ---------------------------------------------------------------- email
 
 
-def send(cert, *, user=None, again=False):
-    """Email the certificate to the student, the PDF attached.
+def email_subject(course_name):
+    """The website admin's subject line."""
+    return f'Mission Accomplished! Your {course_name} Certificate is Ready - Skill Shikshya'
 
-    The automatic email can be turned off; sending again goes out anyway.
+
+def send(cert, *, user=None, again=False):
+    """Email the certificate to the student: the website admin's email, the PDF attached.
+
+    The automatic email can be turned off; sending by hand (again=True) goes
+    out anyway. When it is queued, the certificate notes when and how often.
     """
     from apps.global_config.mailer import queue_email
     from apps.global_config.models import EmailLog
     from apps.lead import auto_emails
-    from apps.lead.emails import _words, enrollment_values, recipient
+    from apps.lead.emails import recipient
 
     kind = EmailLog.Kind.CERTIFICATE
     if not again and not auto_emails.is_on(kind):
         return None
     enrollment = cert.enrollment
-    values = {
-        **enrollment_values(enrollment),
-        'batch': cert.batch_name,
-        'certificate_number': cert.number,
-        'verify_link': verify_link(cert.number),
-    }
-    words, texts = _words(kind, values)
-    return queue_email(
+    log = queue_email(
         kind,
         to=recipient(enrollment),
         cc=auto_emails.cc_for(kind),
-        subject=words.subject,
+        subject=email_subject(cert.course_name),
         template='course/emails/certificate.html',
         context={
-            'name': cert.student_name,
-            'course': cert.course_name,
-            'rows': [
-                ('Name', cert.student_name),
-                ('Course', cert.course_name),
-                ('Batch', cert.batch_name),
-                ('Completed On', _date(cert.completed_on)),
-                ('Certificate No', cert.number),
-            ],
+            'student_name': cert.student_name,
+            'course_name': cert.course_name,
+            'certificate_number': cert.number,
             'verify_link': verify_link(cert.number),
-            **texts,
+            'verify_page': (getattr(settings, 'CERTIFICATE_VERIFY_URL', '') or '').rstrip('/'),
         },
         lead=enrollment.lead, enrollment=enrollment, certificate=cert, user=user,
     )
+    if log is not None and log.status == EmailLog.Status.QUEUED:
+        cert.email_sent_at = timezone.now()
+        cert.email_attempts += 1
+        cert.save(update_fields=['email_sent_at', 'email_attempts'])
+    return log
+
+
+def send_by_hand(cert, *, user):
+    """Send (or send again) from the list or the lead, and tell the Chat space."""
+    from apps.course import certificate_chat
+
+    before = cert.email_sent_at
+    log = send(cert, user=user, again=True)
+    if cert.email_sent_at != before:
+        certificate_chat.queue(
+            certificate_chat.resend_card(cert, before) if before else certificate_chat.first_send_card(cert)
+        )
+    return log

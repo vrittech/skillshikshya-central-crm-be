@@ -20,6 +20,8 @@ x-app: &app
     CHANNEL_LAYER_URL: redis://redis:6379/2
     # Requests reach Django through the frontend's nginx.
     NUM_PROXIES: "1"
+    # A new certificate number is checked against the website's (apps.course.certificates).
+    CERTIFICATE_WEBSITE_API: https://base.skillshikshya.com/api/
   volumes:
     - media:/app/mediafiles
   depends_on:
