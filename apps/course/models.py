@@ -438,10 +438,15 @@ class Certificate(models.Model):
     # Saved only, or emailed too: when it was last emailed and how many times.
     email_sent_at = models.DateTimeField(null=True, blank=True)
     email_attempts = models.PositiveIntegerField(default=0)
+    # Issued early (completed_on after the day it was given): why, and when the
+    # student was found to have left the batch before that date (warned once).
+    early_reason = models.CharField(max_length=255, blank=True, default='')
+    left_early_noticed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'course_certificates'
         ordering = ['-issued_at', '-id']
+        permissions = [('issue_early', 'Can issue certificates early')]
         constraints = [
             models.UniqueConstraint(
                 fields=['enrollment', 'course_batch'], condition=models.Q(cancelled_at__isnull=True),
@@ -455,3 +460,9 @@ class Certificate(models.Model):
     @property
     def is_cancelled(self):
         return self.cancelled_at is not None
+
+    @property
+    def issued_early(self):
+        """Dated after the day it was given."""
+        given = timezone.localtime(self.issued_at).date() if self.issued_at else None
+        return bool(given and self.completed_on and self.completed_on > given)

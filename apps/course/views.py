@@ -281,15 +281,17 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 class GiveCertificatesSerializer(serializers.Serializer):
     course_batch = serializers.IntegerField()
     enrollments = serializers.ListField(child=serializers.IntegerField(), min_length=1, max_length=500)
-    # The date on the certificate; today when left out. A later day is allowed,
-    # and the Chat space is warned.
+    # The date on the certificate; today when left out. A later day is issuing
+    # early: it needs course.issue_early and early_reason, and warns the Chat space.
     completed_on = serializers.DateField(required=False)
+    early_reason = serializers.CharField(required=False, allow_blank=True, max_length=255)
     # "Save and send" (true) or "Save only" (false).
     send = serializers.BooleanField(default=True)
 
 
 class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
-    """Completion certificates: ?course_batch=, ?enrollment=, ?status=valid|cancelled, ?search=.
+    """Completion certificates: ?course_batch=, ?enrollment=, ?status=valid|cancelled,
+    ?early=true (live ones dated after today), ?search=.
     The PDF, sending it again, giving them by hand and cancelling one."""
 
     read_perm = 'lead.view_enrollment'
@@ -314,6 +316,10 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(cancelled_at__isnull=True)
         elif status == 'cancelled':
             qs = qs.filter(cancelled_at__isnull=False)
+        if self.request.query_params.get('early', '').lower() in ('true', '1'):
+            from apps.course.closing import nepal_today
+
+            qs = qs.filter(cancelled_at__isnull=True, completed_on__gt=nepal_today())
         return qs
 
     @action(detail=False, methods=['post'])
@@ -331,6 +337,7 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
                 made, had = certificates.give(
                     body.validated_data['enrollments'], batch, user=request.user,
                     completed_on=body.validated_data.get('completed_on'), email=body.validated_data['send'],
+                    early_reason=body.validated_data.get('early_reason', ''),
                 )
         except certificates.Refused as e:
             return Response({'detail': str(e)}, status=400)

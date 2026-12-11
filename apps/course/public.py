@@ -19,6 +19,12 @@ def verify_certificate(request, number):
     from apps.global_config.mailer import organisation
 
     org = organisation()
+    extra = {}
+    # ?html=1: the certificate itself, for skillshikshya.com/verify-certificates to show.
+    if request.query_params.get('html') in ('1', 'true') and not cert.is_cancelled:
+        from apps.course.certificates import web_html
+
+        extra['html'] = web_html(cert)
     return Response({
         'organisation': {'name': org.name, 'logo_url': org.logo_url},
         'number': cert.number,
@@ -28,4 +34,5 @@ def verify_certificate(request, number):
         'start_date': cert.start_date,
         'completed_on': cert.completed_on,
         'status': 'cancelled' if cert.is_cancelled else 'valid',
+        **extra,
     })

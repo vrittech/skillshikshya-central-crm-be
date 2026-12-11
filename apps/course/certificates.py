@@ -8,7 +8,9 @@ public verify page then says "Cancelled".
 The number is the course's initials, the year's last two digits and a 4-digit
 count for that prefix and year: Full Stack MERN in 2026 gives FSM260001.
 """
+import base64
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from django.conf import settings
@@ -78,7 +80,7 @@ def _student_name(enrollment):
     return enrollment.student.full_name if enrollment.student_id else enrollment.lead.full_name
 
 
-def _create(enrollment, course_batch, *, batch_shift, completed_on, user):
+def _create(enrollment, course_batch, *, batch_shift, completed_on, user, early_reason=''):
     for _ in range(NUMBER_TRIES):
         try:
             with transaction.atomic():
@@ -93,20 +95,21 @@ def _create(enrollment, course_batch, *, batch_shift, completed_on, user):
                     start_date=course_batch.start_date,
                     completed_on=completed_on,
                     issued_by=user,
+                    early_reason=early_reason,
                 )
         except IntegrityError:
             continue  # someone took the number at the same moment: count again
     raise IntegrityError('Could not give the certificate a number.')
 
 
-def issue(enrollment_ids, course_batch, *, user, completed_on=None, email=None):
+def issue(enrollment_ids, course_batch, *, user, completed_on=None, email=None, early_reason=''):
     """Give a certificate to each enrollment that has no live one for the batch.
 
     completed_on is the date on the certificate (today when not given; a later
-    day warns the Chat space). email: True emails it after commit ("Save and
-    send"), False only saves it ("Save only"), None follows the automatic
-    certificate email switch. Each one is posted to the Chat space.
-    Returns the new certificates.
+    day is issuing early, with early_reason, and warns the Chat space). email:
+    True emails it after commit ("Save and send"), False only saves it ("Save
+    only"), None follows the automatic certificate email switch. Each one is
+    posted to the Chat space. Returns the new certificates.
     """
     from apps.course import certificate_chat
 
@@ -124,7 +127,7 @@ def issue(enrollment_ids, course_batch, *, user, completed_on=None, email=None):
     ).order_by('id')
     for e in rows:
         shift = e.shift if e.shift_id and e.shift.course_batch_id == course_batch.pk else None
-        cert = _create(e, course_batch, batch_shift=shift, completed_on=day, user=user)
+        cert = _create(e, course_batch, batch_shift=shift, completed_on=day, user=user, early_reason=early_reason)
         made.append(cert)
         if email is not False:
             send(cert, user=user, again=bool(email))
@@ -136,16 +139,29 @@ class Refused(Exception):
     """A certificate can't be given or cancelled; the message says why."""
 
 
-def give(enrollment_ids, course_batch, *, user, completed_on=None, email=True):
+def give(enrollment_ids, course_batch, *, user, completed_on=None, email=True, early_reason=''):
     """Give certificates by hand to students sitting in the batch: saved only,
     or saved and emailed (email=True).
 
+    A completion date after today is issuing early: it needs the right to
+    (course.issue_early) and a reason. No date before the batch started.
     Their enrollment is left as it is: completing the shift or the batch still
     completes them. A student who has a live certificate for the batch keeps it.
     Returns the new certificates and how many already had one.
     """
     from apps.lead.models import Enrollment
 
+    early_reason = (early_reason or '').strip()
+    start = course_batch.start_date
+    if completed_on and start and completed_on < start:
+        raise Refused(f"The completion date can't be before the batch started ({start:%-d %b %Y}).")
+    if completed_on and completed_on > nepal_today():
+        if not (user.is_staff or user.has_perm('course.issue_early')):
+            raise Refused("You can't issue certificates early.")
+        if not early_reason:
+            raise Refused('Say why the certificate is issued early.')
+    else:
+        early_reason = ''
     ids = set(enrollment_ids)
     seated = set(
         Enrollment.objects.filter(
@@ -154,8 +170,43 @@ def give(enrollment_ids, course_batch, *, user, completed_on=None, email=True):
     )
     if ids - seated:
         raise Refused('Only students sitting in this batch can get its certificate.')
-    made = issue(sorted(ids), course_batch, user=user, completed_on=completed_on, email=email)
+    made = issue(
+        sorted(ids), course_batch, user=user, completed_on=completed_on, email=email, early_reason=early_reason,
+    )
     return made, len(ids) - len(made)
+
+
+def notice_left_early(enrollment_id):
+    """After a change to an enrollment: each live certificate dated after today
+    whose student no longer sits in that batch (cancelled, paused, dropped out,
+    moved to another batch...) warns the Chat space and its issuer, once."""
+    from apps.course import certificate_chat
+    from apps.lead.models import Enrollment, Notification
+
+    enrollment = Enrollment._base_manager.filter(pk=enrollment_id).first()
+    if enrollment is None:
+        return
+    certs = Certificate._base_manager.filter(
+        enrollment_id=enrollment_id, cancelled_at__isnull=True, left_early_noticed_at__isnull=True,
+        completed_on__gt=nepal_today(),
+    ).select_related('issued_by', 'course_batch')
+    for cert in certs:
+        if enrollment.current_batch_id == cert.course_batch_id and enrollment.status in Enrollment.SEAT_STATUSES:
+            continue
+        cert.left_early_noticed_at = timezone.now()
+        cert.save(update_fields=['left_early_noticed_at'])
+        certificate_chat.queue(certificate_chat.left_early_card(cert, enrollment))
+        if cert.issued_by_id and cert.issued_by.is_active:
+            Notification.objects.create(
+                workspace_id=enrollment.lead.workspace_id,
+                recipient=cert.issued_by,
+                title='Certificate issued early: student left',
+                message=(
+                    f'{cert.student_name} left {cert.batch_name} before {cert.completed_on:%-d %b %Y}, the '
+                    f'completion date on certificate {cert.number}. Cancel it if they will not finish.'
+                ),
+                link=f'/certificates?search={cert.number}',
+            )
 
 
 def cancel_one(cert, *, reason, user):
@@ -187,6 +238,23 @@ def cancel(enrollment_ids, course_batch, *, reason, user):
 # signature and stamp.
 
 ASSETS = Path(__file__).resolve().parent / 'certificate_assets'
+WEIGHTS = (400, 500, 600, 700, 900)
+WEB_FONTS = (
+    '@import url("https://fonts.googleapis.com/css2?family=Outfit:wght@'
+    + ';'.join(map(str, WEIGHTS)) + '&display=swap");'
+)
+
+
+def _pdf_fonts():
+    return mark_safe(''.join(
+        f'@font-face {{ font-family: "Outfit"; font-weight: {w}; src: url("{ASSETS.as_uri()}/Outfit-{w}.ttf"); }}\n'
+        for w in WEIGHTS
+    ))
+
+
+@lru_cache(maxsize=1)
+def _leaf_inline():
+    return 'data:image/jpeg;base64,' + base64.b64encode((ASSETS / 'leaf.jpg').read_bytes()).decode()
 
 
 def _date(value):
@@ -199,7 +267,7 @@ def about_html(text):
     return mark_safe(''.join(f'<strong>{p}</strong>' if i % 2 else p for i, p in enumerate(parts)))
 
 
-def document_context(cert):
+def document_context(cert, *, web=False):
     from apps.global_config.models import CertificateSettings
     from apps.global_config.mailer import organisation
     from apps.global_config.email_design import design
@@ -214,7 +282,10 @@ def document_context(cert):
         'about': about_html(course.certificate_text if course else ''),
         # long names get a smaller size so they stay on the page
         'name_size': 28 if len(cert.student_name) <= 30 else 22,
-        'assets': ASSETS.as_uri(),
+        # The PDF reads the fonts and leaf from certificate_assets; the website
+        # (web=True) gets the fonts from Google Fonts and the leaf inline.
+        'fonts_css': mark_safe(WEB_FONTS) if web else _pdf_fonts(),
+        'leaf_url': _leaf_inline() if web else f'{ASSETS.as_uri()}/leaf.jpg',
         'logo_url': org.logo_url or design().logo_url,
         'org_name': org.name or 'Skill Shikshya',
         'signer_name': sign.signer_name if sign else '',
@@ -227,6 +298,12 @@ def document_context(cert):
 
 def certificate_html(cert):
     return render_to_string('course/pdf/certificate.html', document_context(cert))
+
+
+def web_html(cert):
+    """The certificate as skillshikshya.com/verify-certificates shows it (the
+    public check's ?html=1): the same page as the PDF, needing nothing from here."""
+    return render_to_string('course/pdf/certificate.html', document_context(cert, web=True))
 
 
 def certificate_pdf(cert):
