@@ -52,6 +52,14 @@ class ActivitySortTests(FlowTestCase):
         self._activity(self.recent, self._now() - timedelta(days=1))
         self.assertEqual(self._names('-last_other_at')[:2], ['Old', 'Recent'])
 
+    def test_last_activity_takes_the_newest_call_or_other_change(self):
+        self._call(self.old, self._now() - timedelta(days=2))
+        self._activity(self.recent, self._now() - timedelta(days=3))
+        response = self.client.patch(f'/api/leads/{self.recent.id}/', {'notes': 'Moved to evening'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self._names('-last_any_at'), ['Recent', 'Old', 'Quiet'])
+        self.assertEqual(self._names('last_any_at'), ['Old', 'Recent', 'Quiet'])
+
     def test_a_lead_opened_with_an_activity_sort_still_loads(self):
         response = self.client.get(f'/api/leads/{self.old.id}/', {'ordering': '-last_call_at'})
         self.assertEqual(response.status_code, 200, response.data)

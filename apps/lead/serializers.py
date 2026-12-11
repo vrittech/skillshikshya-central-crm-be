@@ -789,8 +789,8 @@ class LeadListSerializer(serializers.ModelSerializer):
     last_call_outcome = serializers.SerializerMethodField()
     calls_count = serializers.SerializerMethodField()
     # The newest change other than a call: when, what (an activity type,
-    # status, counselor, dead, follow_up, follow_up_done, enquiry or
-    # enquiry_stage) and, for a status, counselor or dead change, the new value.
+    # status, counselor, dead, edit, stu_edit, follow_up, follow_up_done, enquiry
+    # or enquiry_stage) and, for a status, counselor or dead change, the new value.
     last_activity_at = serializers.SerializerMethodField()
     last_activity_type = serializers.SerializerMethodField()
     last_activity_detail = serializers.SerializerMethodField()
@@ -806,6 +806,8 @@ class LeadListSerializer(serializers.ModelSerializer):
         change_to = getattr(obj, 'last_change_to', None) or None
         if change_field == 'counselor' and change_to is None:
             change_to = 'Unassigned'
+        if change_field in ('edit', 'stu_edit'):
+            change_to = None
         found = [
             (at, what, detail) for at, what, detail in (
                 (getattr(obj, 'other_activity_at', None), getattr(obj, 'other_activity_type', None), None),
