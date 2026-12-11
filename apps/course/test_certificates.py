@@ -189,7 +189,7 @@ class CertificateTests(FlowBase):
         rows = self._ok(self.client.get(f'/api/certificates/?enrollment={student.id}'))['results']
         self.assertEqual(len(rows), 1)
         cert = rows[0]
-        self.assertEqual(cert['verify_link'], f"https://crm.test/certificates/{cert['number']}")
+        self.assertEqual(cert['verify_link'], f"https://skillshikshya.com/verify-certificates/{cert['number']}")
         html = certificates.certificate_html(Certificate.objects.get())
         self.assertIn(cert['number'], html)
         self.assertIn(cert['student_name'], html)

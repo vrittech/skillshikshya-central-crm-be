@@ -114,6 +114,7 @@ class CertificateSerializer(serializers.ModelSerializer):
             'id', 'number', 'enrollment', 'lead', 'student_id', 'course_batch', 'batch_shift', 'shift_name',
             'student_name', 'course_name', 'batch_name', 'start_date', 'completed_on',
             'issued_at', 'issued_by_name', 'cancelled_at', 'cancelled_by_name', 'cancel_reason', 'verify_link',
+            'email_sent_at', 'email_attempts',
         ]
         read_only_fields = fields
 

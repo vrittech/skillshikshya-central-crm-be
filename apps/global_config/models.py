@@ -205,11 +205,23 @@ class CertificateSettings(SavedSettings):
     signer_title = models.CharField(max_length=120, blank=True)
     signature_url = models.URLField(max_length=500, blank=True)
     stamp_url = models.URLField(max_length=500, blank=True)
+    # The Google Chat space told about every certificate (and warned about a
+    # future date). The link holds the space's key, so it is kept encrypted.
+    chat_webhook_encrypted = models.TextField(blank=True)
 
     class Meta:
         db_table = 'global_certificate_settings'
         verbose_name = 'Certificate settings'
         verbose_name_plural = 'Certificate settings'
+
+
+    @property
+    def chat_webhook(self):
+        return decrypt(self.chat_webhook_encrypted)
+
+    @chat_webhook.setter
+    def chat_webhook(self, value):
+        self.chat_webhook_encrypted = encrypt(value) if value else ''
 
 
 class LeadExportSettings(SavedSettings):

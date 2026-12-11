@@ -435,6 +435,9 @@ class Certificate(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )
     cancel_reason = models.TextField(blank=True)
+    # Saved only, or emailed too: when it was last emailed and how many times.
+    email_sent_at = models.DateTimeField(null=True, blank=True)
+    email_attempts = models.PositiveIntegerField(default=0)
 
     class Meta:
         db_table = 'course_certificates'
