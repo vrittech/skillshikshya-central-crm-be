@@ -1,3 +1,4 @@
+import csv 
 from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -5,7 +6,7 @@ from zoneinfo import ZoneInfo
 from django.db import transaction
 from django.db.models import Avg, Case, Count, F, FloatField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce, Greatest, TruncDate
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -19,6 +20,7 @@ from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
+from apps.callminutes.utils import format_duration
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
 from apps.lead.models import (
@@ -1083,7 +1085,7 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         )
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
@@ -1164,6 +1166,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             ),
         )
         return Response({'count': totals['count'], 'successful_total': str(totals['successful'])})
+
 
 
 
@@ -1254,7 +1257,6 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
         avg_seconds = round(totals['avg_seconds'])
 
-
         return Response({
             'total_calls': totals['total_calls'],
             'inbound': totals['inbound'],
@@ -1274,11 +1276,78 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'leads': totals['leads'],
         })
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Export all calls matching the current list filters as CSV."""
+        calls = self.filter_queryset(self.get_queryset())
+
+        headers = [
+            'Date & time (NPT)',
+            'Direction',
+            'Lead',
+            'Reference',
+            'Phone',
+            'Caller',
+            'Logged by',
+            'Duration (MM:SS)',
+            'Seconds',
+            'Outcome',
+            'Notes',
+            'Recording',
+        ]
+
+        class Echo:
+            def write(self, value):
+                return value
+
+        writer = csv.writer(Echo())
+        nepal = ZoneInfo('Asia/Kathmandu')
+
+        def safe_text(value):
+            if isinstance(value, str) and value.startswith(('=', '+', '-', '@')):
+                return "'" + value
+            return value
+
+        def generate_rows():
+            yield '\ufeff'
+            yield writer.writerow(headers)
+
+            for call in calls.iterator(chunk_size=1000):
+                timestamp = timezone.localtime(call.call_timestamp, nepal)
+
+                row = [
+                    timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+                    call.get_direction_display(),
+                    call.lead.display_name,
+                    call.lead.reference_number or '',
+                    call.phone_number or '',
+                    call.caller or '',
+                    call.created_by.name if call.created_by else '',
+                    format_duration(call.duration_seconds),
+                    call.duration_seconds,
+                    call.outcome or '',
+                    call.notes or '',
+                    call.recording_url or '',
+                ]
+
+                yield writer.writerow([safe_text(value) for value in row])
+
+        stamp = timezone.now().astimezone(nepal).strftime('%Y-%m-%d')
+
+        response = StreamingHttpResponse(
+            generate_rows(),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="calls-{stamp}.csv"'
+        )
+
+        return response
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
-
 
 
 class NotificationViewSet(ReadRights, viewsets.ModelViewSet):
