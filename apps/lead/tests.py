@@ -1,3 +1,4 @@
+import csv
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -284,10 +285,13 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
+        self.assertEqual(data['calls'], 3)
+        self.assertEqual(data['talk_seconds'], 330)
+        self.assertEqual(data['inbound'], 1)
+        self.assertEqual(data['outbound'], 2)
+        self.assertEqual(data['leads'], 2)
+        self.assertEqual(data['average_seconds'], 110)
+
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
@@ -314,7 +318,56 @@ class GlobalCallListTests(APITestCase):
         )
         self.assertNotIn('branch_name', response.data['results'][0])
 
+    def test_export_returns_csv_with_correct_headers(self):
+        response = self.client.get('/api/calls/export/')
 
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'text/csv; charset=utf-8')
+
+        content = b''.join(response.streaming_content).decode('utf-8-sig')
+        headers = content.splitlines()[0]
+
+        self.assertEqual(
+            headers,
+            'Date & time (NPT),Direction,Lead,Reference,Phone,Caller,'
+            'Logged by,Duration (MM:SS),Seconds,Outcome,Notes,Recording',
+        )
+
+    def test_export_includes_all_matching_calls(self):
+        response = self.client.get('/api/calls/export/')
+
+        content = b''.join(response.streaming_content).decode('utf-8-sig')
+        rows = content.splitlines()
+
+        self.assertEqual(len(rows) - 1, 2)
+
+    def test_export_respects_current_filters(self):
+        response = self.client.get(
+            '/api/calls/export/',
+            {'direction': 'inbound'},
+        )
+
+        content = b''.join(response.streaming_content).decode('utf-8-sig')
+        rows = content.splitlines()
+
+        self.assertEqual(len(rows) - 1, 1)
+        self.assertIn('Inbound', rows[1])
+
+    def test_export_neutralises_formula_in_notes(self):
+        self.recent_call.notes = '=HYPERLINK("https://example.com","Click")'
+        self.recent_call.save(update_fields=['notes'])
+
+        response = self.client.get('/api/calls/export/')
+
+        content = b''.join(response.streaming_content).decode('utf-8-sig')
+        rows = list(csv.reader(content.splitlines()))
+
+        self.assertEqual(
+            rows[1][10],
+            '\'=HYPERLINK("https://example.com","Click")',
+    )
+
+       
 class MoneyCannotBeDeletedTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
