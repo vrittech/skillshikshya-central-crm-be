@@ -1202,7 +1202,7 @@ class GlobalFollowUpViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = FollowUpFilter
-    search_fields = ['lead__full_name', 'lead__phone', 'purpose', 'assigned_to__name']
+    search_fields = ['lead__full_name', 'lead__phone', 'lead__secondary_phone', 'phone', 'purpose', 'assigned_to__name']
     ordering_fields = ['scheduled_at', 'created_at']
     ordering = ['-scheduled_at']
 
@@ -1995,15 +1995,19 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
             sync_call_followup(instance, self.request.user)
 
     def perform_update(self, serializer):
-        from apps.lead.call_followups import sync_call_followup
+        from apps.lead.call_followups import number_for, sync_call_followup
 
         before = (serializer.instance.next_followup_at, serializer.instance.next_action)
+        number_before = serializer.instance.phone_number
         action_before = serializer.instance.action_id
         outcome_status = serializer.validated_data.get('status')
         check_action_right(serializer.validated_data.get('action'), self.request.user)
         call = serializer.save()
         if (call.next_followup_at, call.next_action) != before:
             sync_call_followup(call, self.request.user)
+        elif call.phone_number != number_before:
+            # Only the number: its open follow-up rings the new one.
+            call.followups.filter(status=FollowUp.Status.PENDING).update(phone=number_for(call))
         # A new outcome on the lead's newest call is its status now too.
         newest = LeadCall.objects.filter(lead=call.lead).order_by('-call_timestamp', '-id').first()
         if outcome_status is not None and newest == call and call.lead.status_id != outcome_status.pk:

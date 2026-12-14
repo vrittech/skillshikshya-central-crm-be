@@ -1374,7 +1374,7 @@ class GlobalFollowUpSerializer(serializers.ModelSerializer):
     class Meta:
         model = FollowUp
         fields = [
-            'id', 'lead', 'lead_name', 'lead_full_name', 'lead_username', 'lead_phone',
+            'id', 'lead', 'lead_name', 'lead_full_name', 'lead_username', 'lead_phone', 'phone',
             'lead_course_name', 'lead_source_name', 'lead_origin',
             'lead_is_converted', 'lead_status', 'lead_course',
             'assigned_to', 'assigned_to_name',

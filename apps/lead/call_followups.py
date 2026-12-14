@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from apps.lead.followup_owner import record, snapshot
 from apps.lead.followup_time import reminder_for
 from apps.lead.models import FollowUp
+from apps.lead.phones import phone_key
 from apps.lead.serializers import check_assignee
 
 
@@ -22,6 +23,15 @@ def _owner(call, user):
         except ValidationError:
             pass
     return user
+
+
+def number_for(call):
+    """The number the follow-up rings: the call's, or blank for the lead's phone (so a
+    corrected lead phone is the one used)."""
+    number = (call.phone_number or '').strip()
+    if not number or phone_key(number) == phone_key(call.lead.phone):
+        return ''
+    return number[:20]
 
 
 def sync_call_followup(call, user):
@@ -40,13 +50,14 @@ def sync_call_followup(call, user):
     if followup is None:
         return FollowUp.objects.create(
             lead=call.lead, call=call, scheduled_at=when, reminder_at=reminder_for(when),
-            assigned_to=_owner(call, user), purpose=purpose, created_by=user,
+            assigned_to=_owner(call, user), purpose=purpose, phone=number_for(call), created_by=user,
         )
     if followup.scheduled_at != when:
         followup.scheduled_at = when
         followup.reminder_at = reminder_for(when)
         followup.reminder_sent = False
     followup.purpose = purpose
+    followup.phone = number_for(call)
     followup.updated_by = user
     followup.save()
     record(followup, before, user)
