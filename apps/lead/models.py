@@ -1664,6 +1664,10 @@ class FollowUp(models.Model):
     call = models.ForeignKey(
         'lead.LeadCall', on_delete=models.SET_NULL, null=True, blank=True, related_name='followups',
     )
+    # The number to call when it is not the lead's phone: the one the call that
+    # made it was on (e.g. the second phone), kept for the next follow-up when
+    # this one is completed. Blank: the lead's phone.
+    phone = models.CharField(max_length=20, blank=True, default='')
     status = models.CharField(
         max_length=10, choices=Status.choices, default=Status.PENDING,
     )

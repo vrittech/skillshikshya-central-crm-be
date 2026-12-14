@@ -57,7 +57,7 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
     followup.save()
 
     if talk_seconds:
-        _log_call(lead, user=user, seconds=talk_seconds, notes=followup.notes)
+        _log_call(lead, user=user, seconds=talk_seconds, notes=followup.notes, phone=followup.phone)
 
     lead.refresh_from_db()
     if status is not None and status.pk != lead.status_id:
@@ -83,6 +83,7 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
             reminder_at=reminder_at or reminder_for(scheduled_at),
             purpose=(purpose.strip() if purpose and purpose.strip() else followup.purpose),
             assigned_to=assignee,
+            phone=followup.phone,
             created_by=user,
         )
         lead.mark_responded()
@@ -95,14 +96,14 @@ def complete(followup, *, user, next=DONE, notes='', status=None, scheduled_at=N
     return Completed(followup=followup, next_followup=created, lead=lead)
 
 
-def _log_call(lead, *, user, seconds, notes):
-    """The call this follow-up was: charged to the caller's call minutes, like Log call."""
+def _log_call(lead, *, user, seconds, notes, phone=''):
+    """The call this follow-up was (on its number): charged to the caller's call minutes, like Log call."""
     from apps.callminutes.services import charge_for_call
 
     now = timezone.now()
     charge_for_call(user, seconds, lambda: LeadCall.objects.create(
         lead=lead, call_timestamp=now, direction=LeadCall.Direction.OUTBOUND,
-        caller=user.name or user.email, phone_number=(lead.phone or '')[:20],
+        caller=user.name or user.email, phone_number=(phone or lead.phone or '')[:20],
         duration_seconds=seconds, notes=notes or None, created_by=user,
     ))
     if lead.last_contact_at is None or now > lead.last_contact_at:
