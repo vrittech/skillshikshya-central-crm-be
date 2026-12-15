@@ -4338,6 +4338,8 @@ class EmailTests(SeatTestBase):
         self.assertIn('Partial', invoice.body_text)
         self.assertIn('NPR 25,000', invoice.body_text)
         self.assertIn('SkillShikshya Accounts Department.', invoice.body_text)
+        self.assertIn('href="https://admin.skillshikshya.com/terms-&amp;-condition"', invoice.body_html)
+        self.assertIn('Terms and Conditions', invoice.body_text)
         [receipt] = self._logs('payment_received')
         self.assertIn('Remaining Balance', receipt.body_text)
         for log in (pending, invoice, receipt):
@@ -4434,6 +4436,9 @@ class EmailTests(SeatTestBase):
         html = document_html(Invoice.objects.get(enrollment=enrollment, type='enrollment'))
         self.assertIn('PAN/VAT No: 609876543', html)
         self.assertIn('Rupees Thirty Thousand Only', html)
+        self.assertIn('href="https://admin.skillshikshya.com/terms-&amp;-condition"', html)
+        receipt = Invoice.objects.get(enrollment=enrollment, type='payment')
+        self.assertNotIn('Terms and Conditions', document_html(receipt))
 
         self.client.force_authenticate(self.counselor)
         self.assertEqual(self.client.get('/api/settings/organisation/').status_code, 403)

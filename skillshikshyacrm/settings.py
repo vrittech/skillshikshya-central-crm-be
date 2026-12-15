@@ -284,6 +284,9 @@ AUTH_USER_MODEL = 'account.User'
 
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5173')
 
+# Linked from every invoice: its email and its PDF.
+TERMS_URL = os.environ.get('TERMS_URL', 'https://admin.skillshikshya.com/terms-&-condition')
+
 # Completion certificates are checked on the website, like the admin's:
 # its verify page asks the CRM for a number the website doesn't have.
 CERTIFICATE_VERIFY_URL = (
