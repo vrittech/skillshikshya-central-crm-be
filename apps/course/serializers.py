@@ -306,16 +306,6 @@ class CloseSerializer(serializers.Serializer):
     close_anyway = serializers.BooleanField(required=False, default=False)
 
 
-class RegisterMarkSerializer(serializers.Serializer):
-    student = serializers.IntegerField(min_value=1)
-    status = serializers.ChoiceField(choices=['present', 'absent'])
-
-
-class RegisterSerializer(serializers.Serializer):
-    date = serializers.DateField()
-    marks = RegisterMarkSerializer(many=True, allow_empty=False)
-
-
 class BatchClosingSerializer(serializers.ModelSerializer):
     kind_display = serializers.CharField(source='get_kind_display', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)

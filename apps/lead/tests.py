@@ -4886,7 +4886,7 @@ class NoBranchScopeTests(SeatTestBase):
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.clerk = User.objects.create_user(email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm)
         self.clerk.user_permissions.add(*Permission.objects.filter(codename__in=[
-            'add_enrollment', 'change_enrollment', 'add_payment', 'add_followup', 'add_attendance',
+            'add_enrollment', 'change_enrollment', 'add_payment', 'add_followup',
         ]))
 
     def _branch_lead(self, branch):
@@ -4901,21 +4901,10 @@ class NoBranchScopeTests(SeatTestBase):
             'listed_fee': '30000', 'agreed_amount': '30000', **extra,
         }
 
-    def test_notifications_and_attendance_lists_show_every_branch(self):
-        from apps.student.models import Attendance
-
-        mine = Student.objects.create(full_name='Mine', phone='9800000201', branch=self.ktm)
-        theirs = Student.objects.create(full_name='Theirs', phone='9800000202', branch=self.pkr)
-        for student in (mine, theirs):
-            Attendance.objects.create(student=student, date=date.today(), status='present')
+    def test_notifications_show_every_branch(self):
         give_view_rights(self.clerk)
         self.client.force_authenticate(self.clerk)
-
         self.assertEqual(self.client.get('/api/notifications/').status_code, 200)
-        response = self.client.get('/api/attendance/', {'branch_id': self.ktm.id})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(sorted(r['student'] for r in response.data['results']), sorted([mine.id, theirs.id]))
-        self.assertEqual(len(self.client.get(f'/api/students/{theirs.id}/attendance/').data['results']), 1)
 
     def test_new_records_have_no_branch(self):
         lead = self._branch_lead(self.ktm)

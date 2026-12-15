@@ -552,7 +552,6 @@ class DefaultRoleReadTests(APITestCase):
         'courses': '/api/courses/',
         'batches': '/api/course-batches/',
         'students': '/api/students/',
-        'attendance': '/api/attendance/',
         'enrollments': '/api/enrollments/',
         'payments': '/api/payments/',
         'invoices': '/api/invoices/',
@@ -573,10 +572,10 @@ class DefaultRoleReadTests(APITestCase):
             'payments', 'invoices', 'lead_report', 'money_report',
         },
         'Front Desk': {
-            'leads', 'lead_statuses', 'courses', 'batches', 'students', 'attendance',
+            'leads', 'lead_statuses', 'courses', 'batches', 'students',
             'calls', 'follow_ups', 'lead_report',
         },
-        'Trainer': {'lead_statuses', 'courses', 'batches', 'students', 'attendance'},
+        'Trainer': {'lead_statuses', 'courses', 'batches', 'students'},
     }
 
     def test_each_default_role_reads_what_its_screens_need(self):

@@ -179,6 +179,8 @@ class DefaultRolesMigrationTests(APITestCase):
             # B2B part 3 (lead 0075): each expense right with the same training right.
             b2b_rights = importlib.import_module('apps.lead.migrations.0075_b2b_expense_rights').GRANTS
             expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
+            # Attendance was taken out, with its rights (student 0008).
+            expected = {(app, code) for app, code in expected if not code.endswith('_attendance')}
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )
@@ -208,7 +210,7 @@ class DefaultRoleAbilitiesTests(APITestCase):
             'lead.add_lead', 'lead.change_lead', 'lead.delete_lead', 'lead.change_leadcourseinterest',
             'lead.add_enrollment', 'lead.change_enrollment', 'lead.add_payment', 'lead.change_payment',
             'lead.add_adjustment', 'lead.view_payment', 'course.add_batchcost', 'course.change_batchcost',
-            'course.change_coursebatch', 'student.add_attendance', 'lead.add_teamslicence',
+            'course.change_coursebatch', 'lead.add_teamslicence',
             'lead.change_teamslicence', 'lead.add_teamsaccount', 'lead.change_teamsaccount',
             'student.move_branch',
         ],
@@ -222,9 +224,8 @@ class DefaultRoleAbilitiesTests(APITestCase):
         ],
         'Front Desk': [
             'lead.add_lead', 'lead.change_lead', 'lead.view_lead', 'student.add_student',
-            'student.add_attendance',
         ],
-        'Trainer': ['student.add_attendance', 'student.view_student'],
+        'Trainer': ['student.view_student'],
     }
     CANNOT = {
         'Branch Manager': ['lead.delete_payment', 'lead.delete_enrollment', 'account.add_user', 'auth.add_group'],
@@ -331,14 +332,17 @@ class DefaultRolesThroughTheApiTests(APITestCase):
         self.assertNotEqual(self.client.post(pay, {}, format='json').status_code, 403)
         self.assertNotEqual(self.client.post(confirm, {}, format='json').status_code, 403)
 
-    def test_trainer_marks_attendance_but_cannot_add_leads(self):
-        attendance = '/api/course-batches/999/attendance/'
+    def test_trainer_cannot_add_leads(self):
         self._as('Trainer')
-        self.assertNotEqual(self.client.post(attendance, {}, format='json').status_code, 403)
         response = self.client.post('/api/leads/', {'full_name': 'Hari', 'phone': '9800077102'}, format='json')
         self.assertEqual(response.status_code, 403)
-        self._as('Counselor')
-        self.assertEqual(self.client.post(attendance, {}, format='json').status_code, 403)
+
+    def test_attendance_is_gone(self):
+        from django.contrib.auth.models import Permission
+
+        self.assertFalse(Permission.objects.filter(codename__endswith='_attendance').exists())
+        self._as('Trainer')
+        self.assertEqual(self.client.get('/api/attendance/').status_code, 404)
 
     def test_batch_close_and_costs_need_the_right_role(self):
         close, costs = '/api/course-batches/999/close/', '/api/course-batches/999/costs/'

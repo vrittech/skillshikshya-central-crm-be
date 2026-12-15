@@ -14,11 +14,11 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
-from apps.student.models import Student, StudentDocument, Attendance
+from apps.student.models import Student, StudentDocument
 from apps.student.serializers import (
-    StudentSerializer, StudentListSerializer, StudentDocumentSerializer, AttendanceSerializer,
+    StudentSerializer, StudentListSerializer, StudentDocumentSerializer,
 )
-from apps.student.filters import StudentFilter, StudentDocumentFilter, AttendanceFilter
+from apps.student.filters import StudentFilter, StudentDocumentFilter
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, ReadRights
 
@@ -55,7 +55,7 @@ def _already_known(data):
 
 
 def _has_records(student):
-    """Anything at all points at this student: enrollments, payments, documents, attendance…"""
+    """Anything at all points at this student: enrollments, payments, documents…"""
     for rel in student._meta.related_objects:
         if rel.many_to_many:
             if getattr(student, rel.get_accessor_name()).exists():
@@ -83,9 +83,6 @@ def on_the_list(students):
 
 class StudentViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'student.view_student'
-    read_perms = {
-        'attendance_profile': 'student.view_attendance',
-    }
     queryset = Student.objects.select_related(
         'source', 'assigned_counselor', 'created_by', 'updated_by',
     )
@@ -112,20 +109,6 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         if self.action == 'list':
             return StudentListSerializer
         return StudentSerializer
-
-    @action(detail=True, methods=['get'])
-    def attendance_profile(self, request, pk=None):
-        student = self.get_object()
-        course_id = request.query_params.get('course')
-        profile = student.get_attendance_profile(course=course_id)
-
-        recent = Attendance.objects.filter(student=student)
-        if course_id:
-            recent = recent.filter(course_id=course_id)
-        recent = recent.select_related('course', 'marked_by').order_by('-date')[:20]
-
-        profile['recent_records'] = AttendanceSerializer(recent, many=True).data
-        return Response(profile)
 
     def perform_create(self, serializer):
         # A lead becomes a student only through Confirm enrollment, which also
@@ -254,67 +237,6 @@ class StudentDocumentViewSet(ReadRights, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         student = visible_student(self.request, self.kwargs['student_pk'])
         serializer.save(student=student, uploaded_by=self.request.user)
-
-    def get_permissions(self):
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
-            permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
-        else:
-            permission_classes = [IsAuthenticated]
-        return [p() for p in permission_classes]
-
-
-class AttendanceViewSet(ReadRights, viewsets.ModelViewSet):
-    read_perm = 'student.view_attendance'
-    queryset = Attendance.objects.all()
-    serializer_class = AttendanceSerializer
-    pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
-    filterset_class = AttendanceFilter
-    ordering_fields = ['date', 'created_at']
-    ordering = ['-date']
-
-    def get_queryset(self):
-        qs = Attendance.objects.select_related('course', 'marked_by')
-        if 'student_pk' in self.kwargs:
-            qs = qs.filter(student_id=self.kwargs['student_pk'])
-        return qs
-
-    # A mark added, changed or removed here keeps the batch register's rules:
-    # the student sits in a batch of the course, and that batch is open and
-    # takes marks on the day (apps/course/closing.py, check_one_mark). A saved
-    # mark with no course belongs to no batch, so only its new values are checked.
-
-    @staticmethod
-    def _check(student_id, course, day):
-        from apps.course.closing import check_one_mark
-
-        check_one_mark(student_id, course.pk if course else None, day)
-
-    def _check_saved(self, mark):
-        if mark.course_id is not None:
-            self._check(mark.student_id, mark.course, mark.date)
-
-    def perform_create(self, serializer):
-        if 'student_pk' not in self.kwargs:
-            raise ValidationError({'student': ['This field is required.']})
-        student = visible_student(self.request, self.kwargs['student_pk'])
-        data = serializer.validated_data
-        with transaction.atomic():
-            self._check(student.pk, data.get('course'), data['date'])
-            serializer.save(marked_by=self.request.user, student=student)
-
-    def perform_update(self, serializer):
-        mark = serializer.instance
-        data = serializer.validated_data
-        with transaction.atomic():
-            self._check_saved(mark)
-            self._check(mark.student_id, data.get('course', mark.course), data.get('date', mark.date))
-            serializer.save()
-
-    def perform_destroy(self, instance):
-        with transaction.atomic():
-            self._check_saved(instance)
-            instance.delete()
 
     def get_permissions(self):
         if self.action in ['create', 'update', 'partial_update', 'destroy']:

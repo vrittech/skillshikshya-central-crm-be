@@ -15,7 +15,6 @@ from apps.course.money import batch_figures, figures_json
 from apps.course.serializers import (
     AddCostSerializer, BatchClosingSerializer, BatchCostSerializer, BatchSerializer,
     CertificateSerializer, CloseSerializer, CourseBatchSerializer, CourseCategorySerializer, CourseSerializer,
-    RegisterSerializer,
 )
 from apps.global_config.pagination import CustomPagination
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs
@@ -92,7 +91,6 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
     read_perm = 'course.view_coursebatch'
     read_perms = {
         'money': 'course.view_batchcost',
-        'attendance': 'student.view_attendance',
     }
     queryset = CourseBatch.objects.all()
     serializer_class = CourseBatchSerializer
@@ -133,7 +131,6 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         'reopen': 'course.change_coursebatch',
         'complete_shift': 'course.change_coursebatch',
         'reopen_shift': 'course.change_coursebatch',
-        'mark_attendance': 'student.add_attendance',
     }
 
     def get_permissions(self):
@@ -201,30 +198,8 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='close-check')
     def close_check(self, request, *args, **kwargs):
-        """What is still open before the batch can close: students, attendance, Teams, who owes."""
+        """What is still open before the batch can close: students, Teams, who owes."""
         return Response(self._checklist(closing.close_check(self.get_object())))
-
-    @action(detail=True, methods=['get'])
-    def attendance(self, request, *args, **kwargs):
-        """The batch's register for one day (?date=, today by default) with each student's totals."""
-        batch = self.get_object()
-        day = request.query_params.get('date')
-        day = serializers.DateField().to_internal_value(day) if day else closing.nepal_today()
-        return Response(closing.register(batch, day))
-
-    @attendance.mapping.post
-    def mark_attendance(self, request, *args, **kwargs):
-        """Save a day's marks. Changing a saved mark also needs student.change_attendance."""
-        batch = self.get_object()
-        body = RegisterSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        user = request.user
-        day = body.validated_data['date']
-        closing.mark_register(
-            batch, day=day, marks=body.validated_data['marks'], user=user,
-            can_change=user.is_staff or user.has_perm('student.change_attendance'),
-        )
-        return Response(closing.register(batch, day))
 
     @action(detail=True, methods=['post'])
     def reopen(self, request, *args, **kwargs):
@@ -276,6 +251,59 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         from apps.lead.services import batch_students
 
         return Response(batch_students(self.get_object()))
+
+    @action(detail=False, methods=['get'], url_path='by-course')
+    def by_course(self, request, *args, **kwargs):
+        """Every course with its batches counted (by status), the students sitting
+        in them, and the next upcoming start. Courses with batches come first."""
+        from django.db.models import Max, Min
+
+        from apps.lead.models import Enrollment
+
+        batches = CourseBatch.objects.all()
+        stats = {
+            row['course']: row for row in batches.values('course').annotate(
+                batches=Count('id'),
+                running=Count('id', filter=Q(status=CourseBatch.Status.RUNNING)),
+                upcoming=Count('id', filter=Q(status=CourseBatch.Status.UPCOMING)),
+                closed=Count('id', filter=Q(status=CourseBatch.Status.CLOSED)),
+                next_start=Min('start_date', filter=Q(status=CourseBatch.Status.UPCOMING)),
+                last_start=Max('start_date'),
+            )
+        }
+        students = dict(
+            Enrollment.objects.filter(current_batch__in=batches, status__in=Enrollment.SEAT_STATUSES)
+            .values('current_batch__course').annotate(n=Count('id')).values_list('current_batch__course', 'n')
+        )
+        rows = []
+        for course in Course.objects.prefetch_related('categories').order_by('name'):
+            got = stats.get(course.pk, {})
+            rows.append({
+                'id': course.pk,
+                'name': course.name,
+                'course_type': course.course_type,
+                'full_amount': str(course.full_amount),
+                'category_names': [c.name for c in course.categories.all()],
+                'batches': got.get('batches', 0),
+                'running': got.get('running', 0),
+                'upcoming': got.get('upcoming', 0),
+                'closed': got.get('closed', 0),
+                'students': students.get(course.pk, 0),
+                'next_start': got.get('next_start'),
+                'last_start': got.get('last_start'),
+            })
+        rows.sort(key=lambda r: (r['batches'] == 0, -(r['last_start'].toordinal() if r['last_start'] else 0), r['name']))
+        return Response(rows)
+
+    @action(detail=True, methods=['get'])
+    def sheet(self, request, *args, **kwargs):
+        """The batch as the team's batch sheet (apps/course/sheet.py). Money only with lead.view_payment."""
+        from apps.course.sheet import batch_sheet
+
+        user = request.user
+        return Response(batch_sheet(
+            self.get_object(), sees_money=user.is_staff or user.has_perm('lead.view_payment'),
+        ))
 
 
 class GiveCertificatesSerializer(serializers.Serializer):

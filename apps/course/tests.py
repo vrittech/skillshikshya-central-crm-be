@@ -480,16 +480,9 @@ class ClosingTestBase(BatchTestBase):
         enrollment.save(update_fields=['student'])
         return enrollment
 
-    def _mark(self, enrollment, day, status='present'):
-        from apps.student.models import Attendance
-
-        Attendance.objects.create(
-            student=enrollment.student, course=self.course, date=day, status=status,
-        )
-
 
 class CloseChecklistTests(ClosingTestBase):
-    """Before a batch closes: students accounted for, attendance done, Teams back, who owes."""
+    """Before a batch closes: students accounted for, Teams back, who owes."""
 
     def _check(self):
         response = self.client.get(f'{self.url}close-check/')
@@ -503,10 +496,6 @@ class CloseChecklistTests(ClosingTestBase):
         studying = self._student(paid=10000)
         done = self._student(status='completed', paid=30000)
         pending = self._enrollment(status='pending')
-        day1, day2 = self.today - timedelta(days=2), self.today - timedelta(days=1)
-        self._mark(studying, day1)
-        self._mark(done, day1)
-        self._mark(studying, day2, 'absent')
         account = TeamsAccount.objects.create(email='seat@x.com', created_by=self.admin)
         give_licence(done, teams_account=account, user=self.admin)
 
@@ -515,27 +504,19 @@ class CloseChecklistTests(ClosingTestBase):
         self.assertEqual([(r['enrollment'], r['status']) for r in data['completing']],
                          [(studying.id, 'confirmed')])
         self.assertEqual([r['enrollment'] for r in data['pending']], [pending.id])
-        attendance = data['attendance']
-        self.assertEqual((attendance['days'], attendance['last_day']), (2, day2.isoformat()))
-        self.assertEqual(
-            [(r['enrollment'], r['missing'], r['dates']) for r in attendance['missing']],
-            [(done.id, 1, [day2.isoformat()])],
-        )
+        self.assertNotIn('attendance', data)
         self.assertEqual([(r['enrollment'], r['account']) for r in data['teams']], [(done.id, 'seat@x.com')])
         self.assertEqual(data['teams'][0]['state'], 'safe_to_remove')
         self.assertEqual(data['owing']['count'], 1)
         self.assertEqual(data['owing']['total'], '20000.00')
         self.assertEqual(data['owing']['people'][0]['enrollment'], studying.id)
 
-    def test_no_attendance_at_all_is_open(self):
+    def test_a_batch_with_only_completed_students_is_ready(self):
         self._student(status='completed')
-        attendance = self._check()['attendance']
-        self.assertTrue(attendance['none_taken'])
-        self.assertFalse(attendance['ready'])
+        self.assertTrue(self._check()['ready'])
 
     def test_studying_students_are_not_open_but_pending_ones_are(self):
-        studying = self._student()
-        self._mark(studying, self.today)
+        self._student()
         self.assertTrue(self._check()['ready'])
         self._enrollment(status='pending')
         self.assertFalse(self._check()['ready'])
@@ -560,12 +541,11 @@ class CloseChecklistTests(ClosingTestBase):
         saved = response.data['closings'][0]['checklist']
         self.assertTrue(saved['closed_anyway'])
         self.assertEqual(saved['pending'], [pending.lead.full_name])
-        self.assertTrue(saved['attendance_none_taken'])
+        self.assertNotIn('attendance_none_taken', saved)
         self.assertEqual(saved['completed'], [{'enrollment': studying.id, 'before': 'confirmed'}])
 
     def test_clear_checklist_closes_even_when_someone_owes(self):
-        done = self._student(status='completed', paid=5000)
-        self._mark(done, self.today)
+        self._student(status='completed', paid=5000)
         check = self._check()
         self.assertTrue(check['ready'])
         self.assertEqual(check['owing']['count'], 1)
@@ -649,6 +629,7 @@ class CloseChecklistTests(ClosingTestBase):
 
     def test_who_owes_and_batch_money_need_their_rights(self):
         self._student(paid=10000)
+        self._enrollment(status='pending')  # an open item, so close is refused
         clerk = give_rights(
             User.objects.create_user(email='clerk4@test.com', name='Clerk', password='pass'),
             'course.view_coursebatch', 'course.change_coursebatch',
@@ -679,87 +660,6 @@ class CloseChecklistTests(ClosingTestBase):
         self.assertEqual(
             self.client.post(f'{self.url}close/', {'reason': 'Over'}, format='json').status_code, 403,
         )
-
-
-class BatchAttendanceTests(ClosingTestBase):
-    """The batch's register: one day, everyone at once, with each student's totals."""
-
-    def _register(self, day=None):
-        response = self.client.get(f'{self.url}attendance/', {'date': day.isoformat()} if day else {})
-        self.assertEqual(response.status_code, 200)
-        return response.data
-
-    def _save(self, day, marks):
-        return self.client.post(
-            f'{self.url}attendance/',
-            {'date': day.isoformat(), 'marks': [{'student': e.student_id, 'status': s} for e, s in marks]},
-            format='json',
-        )
-
-    def test_mark_a_day_and_count_totals(self):
-        ram, sita = self._student(), self._student()
-        yesterday = self.today - timedelta(days=1)
-
-        response = self._save(self.today, [(ram, 'present'), (sita, 'absent')])
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual([r['status'] for r in response.data['students']], ['present', 'absent'])
-        self._save(yesterday, [(ram, 'present'), (sita, 'present')])
-
-        today = self._register()
-        self.assertEqual(today['date'], self.today.isoformat())
-        self.assertEqual(today['days'], [self.today.isoformat(), yesterday.isoformat()])
-        rows = {r['enrollment']: r for r in today['students']}
-        self.assertEqual((rows[ram.id]['present'], rows[ram.id]['absent'], rows[ram.id]['total']), (2, 0, 2))
-        self.assertEqual((rows[sita.id]['present'], rows[sita.id]['absent']), (1, 1))
-        earlier = self._register(self.today - timedelta(days=3))
-        self.assertEqual([r['status'] for r in earlier['students']], [None, None])
-
-        # Saving the same day again changes the mark, never adds a second one.
-        self._save(self.today, [(sita, 'present')])
-        rows = {r['enrollment']: r for r in self._register()['students']}
-        self.assertEqual((rows[sita.id]['status'], rows[sita.id]['total']), ('present', 2))
-
-    def test_refuses_future_days_other_students_and_a_closed_batch(self):
-        from apps.course.models import CourseBatch
-
-        ram = self._student()
-        self.assertEqual(self._save(self.today + timedelta(days=1), [(ram, 'present')]).status_code, 400)
-        self.assertEqual(
-            self._save(self.today - timedelta(days=11), [(ram, 'present')]).data['detail'],
-            'This day is before the batch starts.',
-        )
-        elsewhere = self._student(status='confirmed')
-        elsewhere.current_batch = self.other
-        elsewhere.save(update_fields=['current_batch'])
-        self.assertEqual(self._save(self.today, [(elsewhere, 'present')]).status_code, 400)
-
-        CourseBatch.objects.filter(pk=self.batch.pk).update(status='closed')
-        self.assertEqual(self._save(self.today, [(ram, 'present')]).status_code, 400)
-        self.assertTrue(self._register()['closed'])
-
-    def test_changing_a_saved_mark_needs_change_permission(self):
-        from django.contrib.auth.models import Permission
-
-        ram, sita = self._student(), self._student()
-        clerk = User.objects.create_user(email='clerk4@test.com', name='Clerk', password='pass')
-        self.client.force_authenticate(clerk)
-        self.assertEqual(self.client.get(f'{self.url}attendance/').status_code, 403)
-        clerk = give_rights(clerk, 'student.view_attendance')
-        self.client.force_authenticate(clerk)
-        self.assertEqual(self._register()['students'][0]['status'], None)
-        self.assertEqual(self._save(self.today, [(ram, 'present')]).status_code, 403)
-
-        clerk.user_permissions.add(Permission.objects.get(codename='add_attendance'))
-        clerk = User.objects.get(pk=clerk.pk)
-        self.client.force_authenticate(clerk)
-        self.assertEqual(self._save(self.today, [(ram, 'present')]).status_code, 200)
-        # Same mark again plus a new one is fine; changing a saved mark is not.
-        self.assertEqual(self._save(self.today, [(ram, 'present'), (sita, 'absent')]).status_code, 200)
-        self.assertEqual(self._save(self.today, [(ram, 'absent')]).status_code, 400)
-
-        clerk.user_permissions.add(Permission.objects.get(codename='change_attendance'))
-        self.client.force_authenticate(User.objects.get(pk=clerk.pk))
-        self.assertEqual(self._save(self.today, [(ram, 'absent')]).status_code, 200)
 
 
 class ShiftTests(APITestCase):

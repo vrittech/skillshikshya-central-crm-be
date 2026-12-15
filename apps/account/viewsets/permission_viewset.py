@@ -21,7 +21,7 @@ class PermissionViewSet(ReadRights, mixins.ListModelMixin, viewsets.GenericViewS
         'province', 'city', 'lead', 'leadcourseinterest',
         'enrollment', 'payment', 'leadcall', 'leadactivity',
         'followup', 'leaddocument', 'notification',
-        'student', 'studentdocument', 'attendance',
+        'student', 'studentdocument',
         'coursebatch', 'batch', 'batchcost', 'batchclosing',
         'installment', 'paymentplan', 'adjustment', 'invoice',
         'voicenote', 'teamslicence', 'teamsaccount', 'emailtemplate', 'leadaction', 'sector',
