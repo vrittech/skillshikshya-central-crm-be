@@ -1029,16 +1029,16 @@ def add_adjustment(enrollment, *, kind, amount, reason, user):
     """Add an extra charge, discount, write-off or refund, with a history row.
 
     A refund can't be more than what was paid and not yet refunded. A write-off
-    can't be more than what is owed. A discount can't be more than the fee
+    can't be more than what is due. A discount can't be more than the fee
     (after earlier discounts and write-offs); when the student already paid,
     it may leave a credit we owe them, to be refunded. An extra charge can't
-    take what is owed above MAX_AMOUNT.
+    take what is due above MAX_AMOUNT.
     """
     enrollment = _lock(enrollment)
     balance_before = enrollment.remaining_amount
     if kind == Adjustment.Kind.EXTRA_CHARGE and balance_before + amount > MAX_AMOUNT:
         raise ActionRefused(
-            f"An extra charge can't take what is owed above {_npr(MAX_AMOUNT)}. Check the amount."
+            f"An extra charge can't take what is due above {_npr(MAX_AMOUNT)}. Check the amount."
         )
     if kind == Adjustment.Kind.DISCOUNT:
         t = enrollment.adjustment_totals()
@@ -1060,7 +1060,7 @@ def add_adjustment(enrollment, *, kind, amount, reason, user):
             )
     if kind == Adjustment.Kind.WRITE_OFF and amount > balance_before:
         raise ActionRefused(
-            f'Only {max(balance_before, 0)} is owed, so no more than that can be written off.'
+            f'Only {max(balance_before, 0)} is due, so no more than that can be written off.'
         )
     adjustment = Adjustment.objects.create(
         enrollment=enrollment,
