@@ -46,7 +46,6 @@ TRACKED = {
     'global_config.EmailLog': ('email', 'lead_id'),
     'student.Student': ('student', 'lead_id'),
     'student.StudentDocument': ('student', 'student.lead_id'),
-    'student.Attendance': ('student', 'student.lead_id'),
     'student.BranchMove': ('student', 'student.lead_id'),
     'course.Course': ('course', None),
     'course.CourseCategory': ('course', None),

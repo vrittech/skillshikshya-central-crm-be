@@ -1,7 +1,7 @@
 """Batches and enrollments end to end, through the API, the way staff use them.
 
 Each test drives real URLs across features: seats, moves, pauses, close and
-reopen, batch money, the register, Teams licences and the default roles.
+reopen, batch money, Teams licences and the default roles.
 Single rules have their own tests in apps/course/tests.py and
 apps/lead/tests.py; these tests cross them.
 """
@@ -17,7 +17,6 @@ from apps.branch.models import Branch
 from apps.course.closing import nepal_today
 from apps.course.models import Batch, Course, CourseBatch
 from apps.lead.models import Enrollment, Lead, TeamsAccount, TeamsLicence
-from apps.student.models import Attendance
 
 User = get_user_model()
 
@@ -108,13 +107,6 @@ class FlowBase(APITestCase):
         return self.client.post(
             self._batch_url(batch, 'costs/'), {'kind': kind, 'amount': amount}, format='json',
         )
-
-    def _mark(self, batch, day, marks):
-        """Save the register for a day. marks: [(enrollment, 'present' | 'absent')]."""
-        return self.client.post(self._batch_url(batch, 'attendance/'), {
-            'date': day.isoformat(),
-            'marks': [{'student': e.student_id, 'status': s} for e, s in marks],
-        }, format='json')
 
     # ------------------------------------------------------------ enrollments
 
@@ -345,9 +337,6 @@ class CloseFlowTests(FlowBase):
         ram = self._student(batch, paid='30000')
         sita = self._student(batch, paid='10000')
         late = self._enroll(batch)
-        day1, day2 = self.today - timedelta(days=2), self.today - timedelta(days=1)
-        self._ok(self._mark(batch, day1, [(ram, 'present'), (sita, 'present')]))
-        self._ok(self._mark(batch, day2, [(ram, 'present'), (sita, 'absent')]))
         account = self._account('ram.nov@teams.test')
         self._ok(self._give(ram, account), 201)
         self._ok(self._add_cost(batch, 'trainer', '12000'), 201)
@@ -356,7 +345,7 @@ class CloseFlowTests(FlowBase):
         self.assertFalse(check['ready'])
         self.assertEqual([r['enrollment'] for r in check['pending']], [late.id])
         self.assertEqual([r['enrollment'] for r in check['teams']], [ram.id])
-        self.assertTrue(check['attendance']['ready'])
+        self.assertNotIn('attendance', check)
         self.assertEqual((check['owing']['count'], money(check['owing']['total'])), (1, Decimal('20000')))
         self.assertEqual(self._close(batch).status_code, 400)
 
@@ -411,19 +400,6 @@ class CloseFlowTests(FlowBase):
         self._refused(self._act(elsewhere, 'move', batch=nov.id, reason='Morning'), 'Python Nov is closed')
         self._refused(self._act(paused, 'resume', batch=nov.id, reason='Back'), 'Python Nov is closed')
         self.assertEqual(self._seats(nov), (1, 4, 1))
-
-    def test_marks_of_a_closed_batch_cannot_be_added_or_changed(self):
-        nov = self._batch('Python Nov')
-        ram = self._student(nov)
-        day = self.today - timedelta(days=1)
-        self._ok(self._mark(nov, day, [(ram, 'present')]))
-        self._ok(self._close(nov))
-
-        self._refused(self._mark(nov, day, [(ram, 'absent')]), 'This batch is closed')
-        self._refused(self._mark(nov, self.today, [(ram, 'present')]), 'This batch is closed')
-        register = self.client.get(self._batch_url(nov, 'attendance/'), {'date': day.isoformat()}).data
-        self.assertTrue(register['closed'])
-        self.assertEqual([r['status'] for r in register['students']], ['present'])
 
     def test_costs_added_and_voided_after_close_show_as_after_close(self):
         nov = self._batch('Python Nov')
@@ -502,83 +478,17 @@ class CloseFlowTests(FlowBase):
         self._ok(self._reopen(nov))
         self.assertEqual(self._licence_state(licence), ('in_use', ''))
 
-    def test_close_check_counts_only_the_class_days_of_this_batch(self):
-        nov, dec = self._batch('Python Nov'), self._batch('Python Dec')
-        mover = self._student(nov)
-        stayer = self._student()
-        self._ok(self._act(
-            stayer, 'join-batch', batch=dec.id, started_on=(self.today - timedelta(days=10)).isoformat(),
-        ))
-        nov_class, dec_class = self.today - timedelta(days=3), self.today - timedelta(days=2)
-        self._ok(self._mark(nov, nov_class, [(mover, 'present')]))
-        self._ok(self._mark(dec, dec_class, [(stayer, 'present')]))
-        self._ok(self._act(mover, 'move', batch=dec.id, reason='Evening suits him'))
-
-        attendance = self._check(dec)['attendance']
-        self.assertEqual(attendance['missing'], [])
-        self.assertEqual(attendance['days'], 1)
-
-
-# ==================================================================== register
-
-
-class RegisterTests(FlowBase):
-    """The batch register: who can be marked, on which days, and through which door."""
-
-    def test_only_students_sitting_in_the_batch_now_can_be_marked(self):
-        nov, dec = self._batch('Python Nov'), self._batch('Python Dec')
-        ram = self._student(nov)
-        self._ok(self._act(ram, 'pause', reason='Exams'))
-        self._refused(self._mark(nov, self.today, [(ram, 'present')]), 'not in this batch')
-
-        self._ok(self._act(ram, 'resume', batch=dec.id, reason='Exams over'))
-        self._ok(self._mark(dec, self.today, [(ram, 'present')]))
-        self._refused(self._mark(nov, self.today, [(ram, 'present')]), 'not in this batch')
-
-    def test_a_day_after_the_batch_ended_is_refused(self):
-        nov = self._batch('Python Nov', started=10, ends=-3)
-        ram = self._student(nov)
-        response = self._mark(nov, self.today - timedelta(days=1), [(ram, 'present')])
-        self.assertEqual(response.status_code, 400, response.data)
-
-    def test_the_student_attendance_list_cannot_mark_a_future_day(self):
-        nov = self._batch('Python Nov')
-        ram = self._student(nov)
-        self._as(self._user('Trainer'))
-        response = self.client.post(f'/api/students/{ram.student_id}/attendance/', {
-            'course': self.python.id, 'date': (self.today + timedelta(days=1)).isoformat(), 'status': 'present',
-        }, format='json')
-        self.assertEqual(response.status_code, 400, response.data)
-
-    def test_a_mark_of_a_closed_batch_cannot_be_changed_through_the_attendance_list(self):
-        nov = self._batch('Python Nov')
-        ram = self._student(nov)
-        day = self.today - timedelta(days=1)
-        self._ok(self._mark(nov, day, [(ram, 'present')]))
-        self._ok(self._close(nov))
-        mark = Attendance.objects.get(student_id=ram.student_id, date=day)
-
-        self._as(self._user('Trainer'))
-        response = self.client.patch(f'/api/attendance/{mark.id}/', {'status': 'absent'}, format='json')
-        self.assertIn(response.status_code, (400, 403))
-        mark.refresh_from_db()
-        self.assertEqual(mark.status, 'present')
-
-
 # ==================================================================== roles
 
 
 class RoleTests(FlowBase):
     """The default roles can do their part of the flow and nothing more."""
 
-    def test_trainer_marks_and_corrects_attendance_but_cannot_close_move_or_see_money(self):
+    def test_trainer_sees_the_batch_but_cannot_close_move_or_see_money(self):
         nov, dec = self._batch('Python Nov'), self._batch('Python Dec')
-        ram, sita = self._student(nov, paid='1000'), self._student(nov)
+        ram = self._student(nov, paid='1000')
         self._as(self._user('Trainer'))
 
-        self._ok(self._mark(nov, self.today, [(ram, 'present'), (sita, 'absent')]))
-        changed = self._ok(self._mark(nov, self.today, [(sita, 'present')]))
-        self.assertEqual([r['status'] for r in changed['students']], ['present', 'present'])
         self.assertIsNone(self._check(nov)['owing'])
         self._roster(nov)
 
@@ -590,7 +500,7 @@ class RoleTests(FlowBase):
         ):
             self.assertEqual(response.status_code, 403, response.data)
 
-    def test_counselor_seats_students_but_cannot_take_attendance_or_close(self):
+    def test_counselor_seats_students_but_cannot_close(self):
         nov, dec = self._batch('Python Nov'), self._batch('Python Dec')
         counselor = self._user('Counselor')
         self._as(counselor)
@@ -606,14 +516,12 @@ class RoleTests(FlowBase):
         ram.refresh_from_db()
 
         for response in (
-            self.client.get(self._batch_url(dec, 'attendance/')),
-            self._mark(dec, self.today, [(ram, 'present')]),
             self._close(dec, close_anyway=True),
             self.client.get(self._batch_url(dec, 'money/')),
         ):
             self.assertEqual(response.status_code, 403, response.data)
 
-    def test_accountant_handles_costs_but_cannot_close_or_take_attendance(self):
+    def test_accountant_handles_costs_but_cannot_close(self):
         nov = self._batch('Python Nov')
         ram = self._student(nov, paid='10000')
         self._as(self._user('Accountant'))
@@ -625,7 +533,6 @@ class RoleTests(FlowBase):
         self.assertEqual(money(voided['figures']['costs']), Decimal('0'))
         self.assertEqual(money(self._money(nov)['figures']['collected']), Decimal('10000'))
         self.assertEqual(self._close(nov, close_anyway=True).status_code, 403)
-        self.assertEqual(self._mark(nov, self.today, [(ram, 'present')]).status_code, 403)
 
     def test_a_branch_manager_sees_and_works_a_batch_of_another_branch(self):
         pokhara = self._batch('Python Pokhara', branch=self.pkr)
@@ -638,11 +545,9 @@ class RoleTests(FlowBase):
             self.client.get(self._batch_url(pokhara)),
             self.client.get(self._batch_url(pokhara, 'students/')),
             self.client.get(self._batch_url(pokhara, 'close-check/')),
-            self.client.get(self._batch_url(pokhara, 'attendance/')),
             self.client.patch(self._batch_url(pokhara), {'capacity': 50}, format='json'),
         ):
             self._ok(response)
-        self._ok(self._mark(pokhara, self.today, [(far, 'present')]))
         self._ok(self._act(far, 'pause', reason='Exams'))
         pokhara.refresh_from_db()
         self.assertEqual(pokhara.capacity, 50)

@@ -80,7 +80,7 @@ def plan(*, batches=False, teams_accounts=False):
             Q(lead_id__in=leads) | Q(enrollment_id__in=enrollments))),
         ('Enrollments', gone),
         ('Student branch moves', BranchMove.objects.exclude(student_id__in=students)),
-        ('Students (with their documents and attendance)', Student.objects.exclude(pk__in=students)),
+        ('Students (with their documents)', Student.objects.exclude(pk__in=students)),
         ('Leads (with their enquiries, calls, follow-ups, activity, documents and voice notes)',
          Lead.objects.exclude(pk__in=leads)),
         ('Notifications', Notification.objects.all()),
