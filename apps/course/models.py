@@ -149,6 +149,9 @@ class CourseBatch(models.Model):
 
     name = models.CharField(max_length=255)
     coursebatch_id = models.CharField(max_length=50, unique=True, editable=False)
+    # The number the team gives the batch (unique within its course). Shown in
+    # place of the generated coursebatch_id when set; see `code`.
+    batch_number = models.CharField(max_length=50, blank=True, default='')
     course = models.ForeignKey(
         Course, on_delete=models.CASCADE, related_name='course_batches',
     )
@@ -162,6 +165,11 @@ class CourseBatch(models.Model):
     # required may still have none: they take no student until seats are set.
     capacity = models.PositiveIntegerField(
         null=True, validators=[MinValueValidator(1)], help_text='Number of seats.',
+    )
+    # The mode from Settings › Learning modes. `mode` follows it (online or
+    # physical) for the code that only tells those two apart.
+    learning_mode = models.ForeignKey(
+        'lead.LearningMode', on_delete=models.SET_NULL, null=True, blank=True, related_name='course_batches',
     )
     mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.PHYSICAL)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.UPCOMING)
@@ -194,10 +202,24 @@ class CourseBatch(models.Model):
             else:
                 seq = 1
             self.coursebatch_id = f'{prefix}-{year}-{seq:03d}'
+        self.batch_number = (self.batch_number or '').strip()
+        if self.learning_mode_id:
+            online = self.learning_mode.name.strip().lower() == 'online'
+            self.mode = self.Mode.ONLINE if online else self.Mode.PHYSICAL
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return self.coursebatch_id or self.name
+        return self.code or self.name
+
+    @property
+    def code(self):
+        """What the batch is called by: its batch number, else the generated ID."""
+        return self.batch_number or self.coursebatch_id
+
+    @property
+    def mode_name(self):
+        """Its learning mode's name, else the old Physical/Online."""
+        return self.learning_mode.name if self.learning_mode_id else self.get_mode_display()
 
     def count_seats_taken(self, exclude=None):
         """Students sitting in this batch now. Paused, left and cancelled ones don't count."""

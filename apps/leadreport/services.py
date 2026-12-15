@@ -790,6 +790,7 @@ def _batch_row(batch, figures, closing):
     return {
         'batch': batch.pk,
         'coursebatch_id': batch.coursebatch_id,
+        'batch_number': batch.batch_number,
         'name': batch.name,
         'course_name': batch.course.name,
         'status': batch.status,
