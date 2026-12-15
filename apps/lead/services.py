@@ -159,7 +159,7 @@ def _must_be_able_to_sit(enrollment):
 
 
 def _code(batch):
-    return batch.coursebatch_id if batch is not None else None
+    return batch.code if batch is not None else None
 
 
 def _pause_teams_licence(enrollment, *, reason, user):
@@ -874,7 +874,7 @@ def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, 
         after={
             'status': enrollment.status,
             'student': student.student_id,
-            'batch': enrollment.current_batch.coursebatch_id if enrollment.current_batch else None,
+            'batch': enrollment.current_batch.code if enrollment.current_batch else None,
             'due_dates': _parts_json(due_dates or []),
             'agent': enrollment.sold_by.name if enrollment.sold_by_id else None,
             'agent_id': enrollment.sold_by_id,

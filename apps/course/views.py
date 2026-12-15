@@ -99,15 +99,15 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
     pagination_class = CustomPagination
     filterset_class = CourseBatchFilter
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
-    search_fields = ['name', 'coursebatch_id']
-    ordering_fields = ['id', 'name', 'coursebatch_id', 'start_date', 'end_date']
+    search_fields = ['name', 'coursebatch_id', 'batch_number']
+    ordering_fields = ['id', 'name', 'coursebatch_id', 'batch_number', 'start_date', 'end_date']
     ordering = ['-created_at']
 
     def get_queryset(self):
         """Batches with their seat counts, counted in the same query."""
         from apps.lead.models import Enrollment
 
-        return CourseBatch.objects.select_related('course', 'batch', 'created_by').prefetch_related(
+        return CourseBatch.objects.select_related('course', 'batch', 'learning_mode', 'created_by').prefetch_related(
             'shifts__shift', 'shifts__completed_by',
         ).annotate(
             seats_taken=Count(

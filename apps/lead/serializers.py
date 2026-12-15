@@ -1106,7 +1106,7 @@ class LeadSerializer(serializers.ModelSerializer):
                 'is_enrolled': True,
                 'latest_status': enrollment.status,
                 'course': enrollment.course.name,
-                'batch': enrollment.batch.coursebatch_id if enrollment.batch else None,
+                'batch': enrollment.batch.code if enrollment.batch else None,
             }
         return {'is_enrolled': False, 'latest_status': None, 'course': None, 'batch': None}
 

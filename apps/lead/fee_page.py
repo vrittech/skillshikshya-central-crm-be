@@ -80,7 +80,7 @@ def _batch(enrollment):
         'name': batch.name,
         'starts_on': batch.start_date,
         'class_time': f'{shift.name}, {times}' if shift and times else (shift.name if shift else ''),
-        'mode': batch.get_mode_display(),
+        'mode': batch.mode_name,
     }
 
 

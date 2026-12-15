@@ -106,7 +106,7 @@ def batch_rows(enrollment):
         ('Batch', batch.name),
         ('Class time', f'{shift.name}, {times}' if shift and times else (shift.name if shift else '')),
         ('Starts on', day(batch.start_date)),
-        ('Mode', batch.get_mode_display()),
+        ('Mode', batch.mode_name),
     ]
 
 

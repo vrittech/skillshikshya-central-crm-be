@@ -131,7 +131,9 @@ class CourseBatchSerializer(serializers.ModelSerializer):
     batch_name = serializers.CharField(source='batch.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
-    mode_display = serializers.CharField(source='get_mode_display', read_only=True)
+    mode_display = serializers.CharField(source='mode_name', read_only=True)
+    # The batch number when there is one, else the generated ID.
+    code = serializers.CharField(read_only=True)
     batch_start_time = serializers.TimeField(
         source='batch.start_time', read_only=True, default=None, format='%H:%M',
     )
@@ -206,8 +208,24 @@ class CourseBatchSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Pick at least one shift.')
         return seen
 
+    def validate_learning_mode(self, value):
+        unchanged = self.instance is not None and self.instance.learning_mode_id == (value.pk if value else None)
+        if value is not None and not value.is_active and not unchanged:
+            raise serializers.ValidationError('This learning mode is switched off. Pick another.')
+        return value
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        number = (attrs.get('batch_number') or '').strip()
+        if 'batch_number' in attrs:
+            attrs['batch_number'] = number
+        course = attrs.get('course') or (self.instance.course if self.instance else None)
+        if number and course is not None:
+            taken = CourseBatch._base_manager.filter(course=course, batch_number__iexact=number)
+            if self.instance is not None:
+                taken = taken.exclude(pk=self.instance.pk)
+            if taken.exists():
+                raise serializers.ValidationError({'batch_number': 'Another batch of this course has this number.'})
         if 'shift_ids' in attrs:
             attrs['batch'] = attrs['shift_ids'][0]
         elif 'batch' in attrs:
