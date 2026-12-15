@@ -7,6 +7,7 @@ it reads the same every time it is opened or sent again.
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.template.loader import render_to_string
 
 NEPAL = ZoneInfo('Asia/Kathmandu')
@@ -115,6 +116,7 @@ def document_context(invoice):
 
     return {
         'org': organisation(),
+        'terms_url': settings.TERMS_URL,
         'invoice': invoice,
         'is_receipt': is_receipt,
         'title': 'Payment Receipt' if is_receipt else 'Invoice',

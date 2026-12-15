@@ -162,6 +162,7 @@
 
 <div class="note">
   {% if org.receipt_note %}{{ org.receipt_note|linebreaksbr }}<br>{% endif %}
+  {% if terms_url and not is_receipt %}Terms and Conditions: <a href="{{ terms_url }}" class="brand">{{ terms_url }}</a><br>{% endif %}
   This is a computer-generated {% if is_receipt %}receipt{% else %}invoice{% endif %}.
 </div>
 </body>

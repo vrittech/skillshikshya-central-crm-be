@@ -331,6 +331,7 @@ def _invoice_email(kind, enrollment, invoice, *, to, user):
             'schedule': _schedule(enrollment),
             'due': balance > 0,
             'fee_link': fee_link(enrollment),
+            'terms_url': settings.TERMS_URL,
             **texts,
         },
         lead=enrollment.lead, enrollment=enrollment, invoice=invoice,

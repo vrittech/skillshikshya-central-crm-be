@@ -7,6 +7,7 @@ POST emails/automatic/<kind>/test/    send it to me with example values (draft w
 GET/PUT emails/design/           the look of every email
 POST emails/preview/             one email with example values, with unsaved words or design
 """
+from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from rest_framework import serializers, status
@@ -63,6 +64,7 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
             'schedule': [],
             'due': True,
             'fee_link': SAMPLE_FEE_LINK,
+            'terms_url': settings.TERMS_URL,
         }
     elif kind == Kind.PAYMENT_RECEIVED:
         template = 'lead/emails/payment_received.html'
