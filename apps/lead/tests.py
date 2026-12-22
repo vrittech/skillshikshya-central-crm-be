@@ -2722,6 +2722,17 @@ class TeamsLicenceTests(APITestCase):
 
         AutoEmail.objects.create(kind='teams_pending', cc=['it@x.com'])
         student = self._student(email='later@example.com')
+        preview = self.client.post(
+            f'{self.URL}welcome-preview/', {'enrollment': student.id, 'note': 'See you <b>soon</b>'}, format='json',
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual((preview.data['to'], preview.data['cc']), ('later@example.com', ['it@x.com']))
+        self.assertEqual(preview.data['subject'], "Welcome to Skill Shikshya - You're In! Python Enrollment Confirmed")
+        self.assertIn('Your MS Teams access will be shared soon', preview.data['html'])
+        self.assertIn('See you &lt;b&gt;soon&lt;/b&gt;', preview.data['html'])
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(EmailLog.objects.filter(kind='teams_pending').exists())
+
         response = self.client.post(
             f'{self.URL}welcome/',
             {'enrollment': student.id, 'note': 'Pay the first instalment\nbefore Sunday.'}, format='json',

@@ -557,22 +557,17 @@ def teams_details(licence, password, *, user=None):
     )
 
 
-def teams_pending(enrollment, *, note='', user=None):
-    """To the student: the welcome email without a Teams sign-in yet.
-
-    Says Teams access follows once the enrollment payment is made, shows what
-    is left to pay with the fee page, and the staff's note when given.
-    """
+def _teams_pending_email(enrollment, note):
+    """What the welcome-without-Teams email is made of, for sending or previewing."""
     kind = EmailLog.Kind.TEAMS_PENDING
     course = enrollment.course
     paid, balance = _paid(enrollment), _balance(enrollment)
     words, texts = _words(kind, enrollment_values(enrollment))
-    return send_now(
-        kind,
-        to=recipient(enrollment),
-        subject=words.subject,
-        template='lead/emails/teams_pending.html',
-        context={
+    return {
+        'to': recipient(enrollment),
+        'subject': words.subject,
+        'template': 'lead/emails/teams_pending.html',
+        'context': {
             'name': _name(enrollment),
             'course': course.name,
             'rows': [
@@ -592,9 +587,32 @@ def teams_pending(enrollment, *, note='', user=None):
             'note': (note or '').strip(),
             **texts,
         },
+        'cc': auto_emails.cc_for(kind),
+    }
+
+
+def teams_pending(enrollment, *, note='', user=None):
+    """To the student: the welcome email without a Teams sign-in yet.
+
+    Says Teams access follows once the enrollment payment is made, shows what
+    is left to pay with the fee page, and the staff's note when given.
+    """
+    email = _teams_pending_email(enrollment, note)
+    return send_now(
+        EmailLog.Kind.TEAMS_PENDING,
+        **email,
         hidden_context={},  # nothing secret: the log keeps it as sent
-        lead=enrollment.lead, enrollment=enrollment, cc=auto_emails.cc_for(kind), user=user,
+        lead=enrollment.lead, enrollment=enrollment, user=user,
     )
+
+
+def teams_pending_preview(enrollment, *, note=''):
+    """The same email, rendered and not sent: {to, cc, subject, html}."""
+    from apps.global_config.mailer import render_email
+
+    email = _teams_pending_email(enrollment, note)
+    html, _ = render_email(email['template'], email['context'])
+    return {'to': email['to'], 'cc': email['cc'], 'subject': email['subject'], 'html': html}
 
 
 # Emails to leads -------------------------------------------------------------------

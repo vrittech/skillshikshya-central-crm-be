@@ -2426,7 +2426,7 @@ class TeamsLicenceViewSet(ReadRights,
     {id}/send-details/ emails the sign-in again (saved password unless one is
     given), POST {id}/edit/ changes the Teams email, password or coding switch,
     POST welcome/ emails the welcome to a student with no licence yet (Teams
-    access follows once they pay),
+    access follows once they pay), POST welcome-preview/ shows it unsent,
     GET {id}/password/ shows the saved password, GET students/ lists students
     in a batch with no licence.
     """
@@ -2457,6 +2457,7 @@ class TeamsLicenceViewSet(ReadRights,
             'free': 'lead.change_teamslicence',
             'send_details': 'lead.add_teamslicence',
             'welcome': 'lead.add_teamslicence',
+            'welcome_preview': 'lead.add_teamslicence',
             'edit': 'lead.change_teamslicence',
         }
         if self.action in perms:
@@ -2506,6 +2507,15 @@ class TeamsLicenceViewSet(ReadRights,
         data = body.validated_data
         email = send_welcome_without_teams(data['enrollment'], note=data.get('note', ''), user=request.user)
         return Response({'email': {'status': email.status, 'to': email.to_email, 'error': email.error}})
+
+    @action(detail=False, methods=['post'], url_path='welcome-preview')
+    def welcome_preview(self, request):
+        from apps.lead.teams import preview_welcome_without_teams
+
+        body = TeamsWelcomeSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        return Response(preview_welcome_without_teams(data['enrollment'], note=data.get('note', '')))
 
     @action(detail=True, methods=['post'])
     def edit(self, request, *args, **kwargs):

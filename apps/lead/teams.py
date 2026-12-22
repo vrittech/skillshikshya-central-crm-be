@@ -258,15 +258,27 @@ def send_details(licence, *, password='', user):
     return log
 
 
-def send_welcome_without_teams(enrollment, *, note='', user):
-    """Email the welcome to a seated student with no licence yet: Teams follows once they pay."""
-    from apps.lead.emails import teams_pending
-
+def _check_welcome(enrollment):
     if enrollment.status not in Enrollment.SEAT_STATUSES or not enrollment.current_batch_id:
         raise ActionRefused('Only a student sitting in a batch can be sent the welcome email.')
     if open_licences().filter(enrollment=enrollment).exists():
         raise ActionRefused('This student already has a Teams licence. Resend the sign-in email instead.')
+
+
+def send_welcome_without_teams(enrollment, *, note='', user):
+    """Email the welcome to a seated student with no licence yet: Teams follows once they pay."""
+    from apps.lead.emails import teams_pending
+
+    _check_welcome(enrollment)
     return teams_pending(enrollment, note=note, user=user)
+
+
+def preview_welcome_without_teams(enrollment, *, note=''):
+    """The welcome email as it would go, without sending it."""
+    from apps.lead.emails import teams_pending_preview
+
+    _check_welcome(enrollment)
+    return teams_pending_preview(enrollment, note=note)
 
 
 def _free(licence, *, reason, user):
