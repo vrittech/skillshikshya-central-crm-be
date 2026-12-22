@@ -15,10 +15,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from apps.global_config.search import SearchFilter
 from apps.account.models import User
 from apps.account.filters import UserFilter
-from apps.account.serializers.user_serializer import UserMiniSerializer, UserSerializer
+from apps.account.serializers.user_serializer import (
+    AskEmailChangeSerializer, EmailChangeRequestSerializer, UserMiniSerializer, UserSerializer,
+)
 from apps.account.tasks import send_invite_email_task
 from apps.global_config.pagination import CustomPagination
-from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights
+from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, needs
 
 
 class UserViewSet(ReadRights, viewsets.ModelViewSet):
@@ -26,6 +28,8 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
     read_perms = {
         'export_csv': 'account.view_user',
     }
+    # POST {id}/change-email/ changes the sign-in email (an administrator) or
+    # asks for it (others with user rights): apps.account.email_change.
     queryset = User.objects.all()
     serializer_class = UserSerializer
     pagination_class = CustomPagination
@@ -58,6 +62,8 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['update', 'partial_update', 'destroy', 'resend_invite']:
             permission_classes = [IsAuthenticated, IsStaffOrHasPermission]
+        elif self.action == 'change_email':
+            permission_classes = [IsAuthenticated, needs('account.change_user')]
         else:
             permission_classes = [IsAuthenticated]
         return [p() for p in permission_classes]
@@ -74,6 +80,15 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
             return Response({'detail': f'{target.name} has already confirmed their email.'}, status=400)
         transaction.on_commit(lambda: send_invite_email_task.delay(target.pk, actor.name))
         return Response({'detail': f'Invite sent to {target.email}.'})
+
+    @action(detail=True, methods=['post'], url_path='change-email')
+    def change_email(self, request, pk=None):
+        from apps.account.email_change import ask
+
+        body = AskEmailChangeSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        change = ask(self.get_object(), actor=request.user, **body.validated_data)
+        return Response(EmailChangeRequestSerializer(change).data, status=201)
 
     @action(detail=False, methods=['get'])
     def me(self, request):
@@ -123,3 +138,38 @@ class UserViewSet(ReadRights, viewsets.ModelViewSet):
             ])
 
         return response
+
+
+class EmailChangeViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
+    """Email changes: GET lists them (?status=pending), POST {id}/approve/ and
+    POST {id}/reject/ (with a reason) decide one. Only administrators decide."""
+
+    read_perm = 'account.view_user'
+    serializer_class = EmailChangeRequestSerializer
+    pagination_class = CustomPagination
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['status', 'user']
+
+    def get_queryset(self):
+        from apps.account.models import EmailChangeRequest
+
+        return EmailChangeRequest.objects.select_related('user', 'requested_by', 'decided_by')
+
+    def get_permissions(self):
+        if self.action in ('approve', 'reject'):
+            return [IsAuthenticated(), needs('account.change_user')()]
+        return [IsAuthenticated()]
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        from apps.account.email_change import approve
+
+        change = approve(self.get_object(), actor=request.user)
+        return Response(self.get_serializer(change).data)
+
+    @action(detail=True, methods=['post'])
+    def reject(self, request, pk=None):
+        from apps.account.email_change import reject
+
+        change = reject(self.get_object(), reason=request.data.get('reason', ''), actor=request.user)
+        return Response(self.get_serializer(change).data)

@@ -908,3 +908,107 @@ class SecureCookieTests(APITestCase):
         with override_settings(AUTH_COOKIE_SECURE=False):
             response = self._sign_in()
             self.assertFalse(response.cookies['access_token']['secure'])
+
+
+@mock.patch('apps.account.tasks.send_email_changed_task.delay')
+class EmailChangeTests(APITestCase):
+    """The sign-in email changes only through Change email: at once by an administrator,
+    after an administrator's approval for others with user rights."""
+
+    def setUp(self):
+        self.boss = User.objects.create_user(
+            email='boss@test.com', name='Boss', password='pass', is_staff=True, is_superuser=True,
+        )
+        self.gone = User.objects.create_user(
+            email='left@gmail.com', name='Left', password='pass', is_staff=True, is_superuser=True,
+        )
+        self.staff = User.objects.create_user(email='staff@test.com', name='Staff', password='pass', is_staff=True)
+        self.manager = User.objects.create_user(email='mgr@test.com', name='Manager', password='pass')
+        self.manager.user_permissions.add(
+            Permission.objects.get(codename='change_user'), Permission.objects.get(codename='view_user'),
+        )
+        self.agent = User.objects.create_user(email='agent@test.com', name='Agent', password='pass')
+
+    def _ask(self, user, actor, new_email, reason='Left the company'):
+        self.client.force_authenticate(actor)
+        return self.client.post(
+            f'/api/users/{user.id}/change-email/', {'new_email': new_email, 'reason': reason}, format='json',
+        )
+
+    def test_the_user_form_does_not_change_the_email(self, sent):
+        self.client.force_authenticate(self.boss)
+        url = f'/api/users/{self.agent.id}/'
+        self.assertEqual(self.client.patch(url, {'email': 'x@test.com'}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(url, {'email': 'AGENT@test.com', 'name': 'A'}, format='json').status_code, 200)
+        self.agent.refresh_from_db()
+        self.assertEqual((self.agent.email, self.agent.name), ('agent@test.com', 'A'))
+
+    def test_an_admin_changes_a_superusers_email_at_once(self, sent):
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        RefreshToken.for_user(self.gone)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._ask(self.gone, self.boss, ' Admin@SkillShikshya.com ')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['status'], 'approved')
+        self.assertEqual(response.data['decided_by_name'], 'Boss')
+        self.gone.refresh_from_db()
+        self.assertEqual(self.gone.email, 'admin@skillshikshya.com')
+        self.assertTrue(self.gone.is_superuser)
+        sent.assert_called_once_with('Left', 'left@gmail.com', 'admin@skillshikshya.com', 'Boss')
+        from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
+
+        self.assertFalse(OutstandingToken.objects.filter(user=self.gone, blacklistedtoken__isnull=True).exists())
+        # The old email no longer signs in; the new one does.
+        self.client.force_authenticate(None)
+        from django.core.cache import cache
+
+        cache.clear()  # sign-in attempts are rate limited
+        login = '/api/auth/login/'
+        self.assertNotEqual(self.client.post(
+            login, {'email': 'left@gmail.com', 'password': 'pass'}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(
+            login, {'email': 'admin@skillshikshya.com', 'password': 'pass'}, format='json').status_code, 200)
+
+    def test_only_a_superuser_changes_a_superuser_and_emails_stay_unique(self, sent):
+        self.assertEqual(self._ask(self.gone, self.staff, 'new@test.com').status_code, 403)
+        self.assertEqual(self._ask(self.gone, self.manager, 'new@test.com').status_code, 403)
+        self.assertEqual(self._ask(self.staff, self.manager, 'new@test.com').status_code, 403)
+        self.assertEqual(self._ask(self.agent, self.agent, 'new@test.com').status_code, 403)
+        taken = self._ask(self.gone, self.boss, 'STAFF@test.com')
+        self.assertEqual(taken.status_code, 400)
+        self.assertIn('new_email', taken.data)
+        self.assertEqual(self._ask(self.gone, self.boss, 'x@test.com', reason='').status_code, 400)
+
+    def test_a_managers_change_waits_for_an_admin(self, sent):
+        response = self._ask(self.agent, self.manager, 'agent@skillshikshya.com')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['status'], 'pending')
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.email, 'agent@test.com')
+        self.assertEqual(self._ask(self.agent, self.manager, 'other@test.com').status_code, 400)  # one at a time
+
+        url = f'/api/users/email-changes/{response.data["id"]}/'
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(self.client.post(f'{url}approve/').status_code, 403)
+        listed = self.client.get('/api/users/email-changes/', {'status': 'pending'}).data['results']
+        self.assertEqual([c['new_email'] for c in listed], ['agent@skillshikshya.com'])
+
+        self.client.force_authenticate(self.staff)
+        with self.captureOnCommitCallbacks(execute=True):
+            approved = self.client.post(f'{url}approve/')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data['status'], 'approved')
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.email, 'agent@skillshikshya.com')
+        self.assertEqual(sent.call_count, 1)
+        self.assertEqual(self.client.post(f'{url}approve/').status_code, 400)
+
+        second = self._ask(self.agent, self.manager, 'agent2@test.com')
+        self.client.force_authenticate(self.boss)
+        rejected = self.client.post(
+            f'/api/users/email-changes/{second.data["id"]}/reject/', {'reason': 'Typo'}, format='json',
+        )
+        self.assertEqual((rejected.data['status'], rejected.data['reject_reason']), ('rejected', 'Typo'))
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.email, 'agent@skillshikshya.com')

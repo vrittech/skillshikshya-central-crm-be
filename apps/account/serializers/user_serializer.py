@@ -29,6 +29,11 @@ class UserSerializer(serializers.ModelSerializer):
         return sorted(obj.get_all_permissions())
 
     def validate(self, attrs):
+        # The sign-in email changes through Change email (apps.account.email_change), with a reason.
+        if self.instance is not None and 'email' in attrs:
+            if attrs['email'].lower() != self.instance.email.lower():
+                raise serializers.ValidationError({'email': ['Use Change email to change the sign-in email.']})
+            attrs.pop('email')
         return self._check_rights(attrs)
 
     def _check_rights(self, attrs):
@@ -136,3 +141,25 @@ class UserMiniSerializer(serializers.ModelSerializer):
 
     def get_open_workspaces(self, obj):
         return WorkspaceSerializer(open_workspaces(obj), many=True).data
+
+
+class EmailChangeRequestSerializer(serializers.ModelSerializer):
+    user_name = serializers.CharField(source='user.name', read_only=True)
+    requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
+    decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
+
+    class Meta:
+        from apps.account.models import EmailChangeRequest
+
+        model = EmailChangeRequest
+        fields = [
+            'id', 'user', 'user_name', 'old_email', 'new_email', 'reason', 'status',
+            'requested_by', 'requested_by_name', 'decided_by', 'decided_by_name', 'decided_at',
+            'reject_reason', 'created_at',
+        ]
+        read_only_fields = fields
+
+
+class AskEmailChangeSerializer(serializers.Serializer):
+    new_email = serializers.EmailField(max_length=255)
+    reason = serializers.CharField(max_length=1000)

@@ -76,3 +76,38 @@ class User(AbstractBaseUser, PermissionsMixin):
         from apps.callminutes.balances import balance_of
 
         return balance_of(self)
+
+
+class EmailChangeRequest(models.Model):
+    """A change to a user's sign-in email (apps.account.email_change).
+
+    An administrator's change is approved at once; one asked for by someone
+    else with user rights waits for an administrator. Kept for the record.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting for approval'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='email_changes')
+    old_email = models.EmailField(max_length=255)
+    new_email = models.EmailField(max_length=255)
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name='email_changes_requested',
+    )
+    decided_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='email_changes_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'email_change_requests'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.old_email} → {self.new_email}'

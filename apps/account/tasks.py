@@ -58,3 +58,19 @@ def send_password_changed_email_task(email, name):
         html_message=html_message,
         fail_silently=False,
     )
+
+
+@shared_task
+def send_email_changed_task(name, old_email, new_email, changed_by=''):
+    """Tell the old and the new address that the sign-in email changed."""
+    context = {'name': name, 'old_email': old_email, 'new_email': new_email, 'changed_by': changed_by}
+    html_message, text = render_email('account/emails/email_changed_email.html', context)
+    for to in dict.fromkeys([old_email, new_email]):
+        send_mail(
+            'Your sign-in email was changed - Skill Shikshya CRM',
+            text,
+            settings.DEFAULT_FROM_EMAIL,
+            [to],
+            html_message=html_message,
+            fail_silently=False,
+        )

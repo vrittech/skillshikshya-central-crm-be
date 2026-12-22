@@ -1,0 +1,11 @@
+{% extends "emails/base.html" %}
+{% block subject %}Your sign-in email was changed{% endblock %}
+{% block preheader %}Your CRM sign-in email is now {{ new_email }}.{% endblock %}
+{% block title %}Your sign-in email was changed{% endblock %}
+{% block content %}
+<p style="margin:0 0 12px;">Hi {{ name }},</p>
+<p style="margin:0 0 12px;">The email you use to sign in to the {{ org.name }} CRM was changed from <strong>{{ old_email }}</strong> to <strong>{{ new_email }}</strong>{% if changed_by %} by {{ changed_by }}{% endif %}.</p>
+<p style="margin:0 0 12px;">You were signed out on every device. Sign in again with {{ new_email }}.</p>
+<p style="margin:0;">If you didn't expect this, contact your administrator straight away.</p>
+{% endblock %}
+{% block signoff %}{{ org.name }} CRM{% endblock %}
