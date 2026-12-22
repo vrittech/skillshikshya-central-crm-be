@@ -41,7 +41,7 @@ from apps.lead.serializers import (
     SeatActionSerializer,
     StatusChangeSerializer,
     DueDatesSerializer, ReminderLogSerializer, GiveLicenceSerializer, TeamsLicenceSerializer,
-    SendTeamsDetailsSerializer, AddTeamsAccountsSerializer, EditLicenceSerializer,
+    SendTeamsDetailsSerializer, TeamsWelcomeSerializer, AddTeamsAccountsSerializer, EditLicenceSerializer,
     EnquiryStageChangeSerializer, EnquiryStageSerializer, EnquiryLostSerializer,
     PhoneMatchSerializer,
     LeadCallSerializer, LeadActivitySerializer, FollowUpSerializer, CompleteFollowUpSerializer,
@@ -2425,6 +2425,8 @@ class TeamsLicenceViewSet(ReadRights,
     the sign-in. POST {id}/free/ takes it back with a reason, POST
     {id}/send-details/ emails the sign-in again (saved password unless one is
     given), POST {id}/edit/ changes the Teams email, password or coding switch,
+    POST welcome/ emails the welcome to a student with no licence yet (Teams
+    access follows once they pay),
     GET {id}/password/ shows the saved password, GET students/ lists students
     in a batch with no licence.
     """
@@ -2454,6 +2456,7 @@ class TeamsLicenceViewSet(ReadRights,
             'create': 'lead.add_teamslicence',
             'free': 'lead.change_teamslicence',
             'send_details': 'lead.add_teamslicence',
+            'welcome': 'lead.add_teamslicence',
             'edit': 'lead.change_teamslicence',
         }
         if self.action in perms:
@@ -2493,6 +2496,16 @@ class TeamsLicenceViewSet(ReadRights,
         licence = self.get_object()
         email = send_details(licence, password=body.validated_data.get('password', ''), user=request.user)
         return self._reply(licence, email=email)
+
+    @action(detail=False, methods=['post'])
+    def welcome(self, request):
+        from apps.lead.teams import send_welcome_without_teams
+
+        body = TeamsWelcomeSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        email = send_welcome_without_teams(data['enrollment'], note=data.get('note', ''), user=request.user)
+        return Response({'email': {'status': email.status, 'to': email.to_email, 'error': email.error}})
 
     @action(detail=True, methods=['post'])
     def edit(self, request, *args, **kwargs):

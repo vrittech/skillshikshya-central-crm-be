@@ -126,6 +126,19 @@ KINDS = [
         variables=(*ENROLLED, 'teams_account'), can_turn_off=False, has_cc=True,
     ),
     AutoKind(
+        Kind.TEAMS_PENDING, 'Welcome (Teams later)', 'Student',
+        'Sent by hand to a student whose Teams access waits for payment',
+        subject="Welcome to Skill Shikshya - You're In! {{course}} Enrollment Confirmed",
+        message="<p>Woohoo you're officially enrolled in {{course}}! 🎉</p>"
+                '<p>We are absolutely thrilled to welcome you to the Skill Shikshya family! This is the '
+                'beginning of an exciting journey in the world of your desired career. We believe in your '
+                'potential to achieve great things and are here to support you every step of the way.</p>',
+        closing="<p>Welcome aboard, {{name}}! We can't wait to see you in class. If you have any questions "
+                'about your enrollment or payment, simply reply to this email and our team will be happy '
+                'to help.</p>',
+        variables=ENROLLED, can_turn_off=False, has_cc=True,
+    ),
+    AutoKind(
         Kind.COURSE_SYLLABUS, 'Course syllabus', 'Lead', 'Sent from the lead',
         subject='Your Requested Course Syllabus – {{course}} 📘',
         message="<p>Thank you for requesting the syllabus for {{course}} at Skill Shikshya. Here's your copy:</p>",

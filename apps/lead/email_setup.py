@@ -106,6 +106,17 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
             'password': password,
             'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']), *batch_rows],
         }
+    elif kind == Kind.TEAMS_PENDING:
+        template = 'lead/emails/teams_pending.html'
+        context = {
+            'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']), *batch_rows],
+            'money_rows': [('Amount to Pay', values['total_to_pay']), ('Paid So Far', npr(20000)),
+                           ('Due Amount', values['balance'])],
+            'due': True,
+            'fee_link': SAMPLE_FEE_LINK,
+            'note': 'Your batch starts this Sunday. Please complete the first instalment before then so '
+                    'you can join from day one.',
+        }
     elif kind == Kind.COURSE_SYLLABUS:
         template = 'lead/emails/course_syllabus.html'
         context = {

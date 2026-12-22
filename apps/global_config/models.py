@@ -252,6 +252,7 @@ class EmailLog(models.Model):
         PAYMENT_RECEIVED = 'payment_received', 'Payment received'
         INVOICE = 'invoice', 'Invoice'
         TEAMS_ACCOUNT = 'teams_account', 'Teams sign-in details'
+        TEAMS_PENDING = 'teams_pending', 'Welcome (Teams later)'
         LEAD_EMAIL = 'lead_email', 'Email to lead'
         ENQUIRY_RECEIVED = 'enquiry_received', 'Enquiry received'
         COURSE_SYLLABUS = 'course_syllabus', 'Course syllabus'

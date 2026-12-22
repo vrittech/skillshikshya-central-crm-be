@@ -22,6 +22,11 @@ EnrollmentHistory row.
 A licence keeps the Teams password (encrypted) and whether the course is a
 coding course. Giving one emails the student their sign-in; coding licences
 also get the VS Code install guide. Resending uses the saved password.
+
+A student whose Teams access waits for payment can be sent the welcome email
+without a sign-in (send_welcome_without_teams). No licence is given, so they
+stay in the list of students without Teams until one is added, which sends
+the sign-in email as usual.
 """
 from django.db import transaction
 from django.db.models import Prefetch
@@ -251,6 +256,17 @@ def send_details(licence, *, password='', user):
         licence.details_sent_to = log.to_email
         licence.save(update_fields=['details_sent_at', 'details_sent_to'])
     return log
+
+
+def send_welcome_without_teams(enrollment, *, note='', user):
+    """Email the welcome to a seated student with no licence yet: Teams follows once they pay."""
+    from apps.lead.emails import teams_pending
+
+    if enrollment.status not in Enrollment.SEAT_STATUSES or not enrollment.current_batch_id:
+        raise ActionRefused('Only a student sitting in a batch can be sent the welcome email.')
+    if open_licences().filter(enrollment=enrollment).exists():
+        raise ActionRefused('This student already has a Teams licence. Resend the sign-in email instead.')
+    return teams_pending(enrollment, note=note, user=user)
 
 
 def _free(licence, *, reason, user):

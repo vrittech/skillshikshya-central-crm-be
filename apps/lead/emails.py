@@ -10,6 +10,9 @@
   late (apps.lead.reminders), or sent by hand from the enrollment.
 - Teams account: the student's Teams sign-in, sent straight away. The
   password is in the email only; the log keeps it hidden.
+- Welcome, Teams later: the same welcome, sent by hand to a student whose
+  Teams access waits for payment, with an optional note from staff. Adding
+  the licence later sends the Teams sign-in email as usual.
 - Course syllabus: to a lead, sent by a counselor from the lead.
 - Enquiry received: to a lead added in the CRM with an email (off unless
   turned on).
@@ -550,6 +553,46 @@ def teams_details(licence, password, *, user=None):
         template='lead/emails/teams_account.html',
         context=context,
         hidden_context={'password': HIDDEN},
+        lead=enrollment.lead, enrollment=enrollment, cc=auto_emails.cc_for(kind), user=user,
+    )
+
+
+def teams_pending(enrollment, *, note='', user=None):
+    """To the student: the welcome email without a Teams sign-in yet.
+
+    Says Teams access follows once the enrollment payment is made, shows what
+    is left to pay with the fee page, and the staff's note when given.
+    """
+    kind = EmailLog.Kind.TEAMS_PENDING
+    course = enrollment.course
+    paid, balance = _paid(enrollment), _balance(enrollment)
+    words, texts = _words(kind, enrollment_values(enrollment))
+    return send_now(
+        kind,
+        to=recipient(enrollment),
+        subject=words.subject,
+        template='lead/emails/teams_pending.html',
+        context={
+            'name': _name(enrollment),
+            'course': course.name,
+            'rows': [
+                ('Full Name', _name(enrollment)),
+                ('Email Address', recipient(enrollment)),
+                ('Phone', _phone(enrollment)),
+                ('Course Enrolled', course.name),
+                *batch_rows(enrollment),
+            ],
+            'money_rows': [
+                ('Amount to Pay', npr(enrollment.agreed_amount)),
+                ('Paid So Far', npr(paid) if paid else ''),
+                ('Due Amount', npr(balance)),
+            ],
+            'due': balance > 0,
+            'fee_link': fee_link(enrollment),
+            'note': (note or '').strip(),
+            **texts,
+        },
+        hidden_context={},  # nothing secret: the log keeps it as sent
         lead=enrollment.lead, enrollment=enrollment, cc=auto_emails.cc_for(kind), user=user,
     )
 

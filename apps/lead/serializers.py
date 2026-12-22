@@ -1537,6 +1537,12 @@ class GiveLicenceSerializer(serializers.Serializer):
         return attrs
 
 
+class TeamsWelcomeSerializer(serializers.Serializer):
+    """The welcome email without Teams: for a student whose access waits for payment."""
+    enrollment = serializers.PrimaryKeyRelatedField(queryset=Enrollment.objects.all())
+    note = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+
 class SendTeamsDetailsSerializer(serializers.Serializer):
     # Left out: the saved password.
     password = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False, max_length=256)

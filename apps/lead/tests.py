@@ -2715,6 +2715,43 @@ class TeamsLicenceTests(APITestCase):
         self._give(coder, self._account('learner3@skillshikshya.com'), password='Temp#2', send_details=True)
         self.assertIn('Install VS Code', mail.outbox[-1].body)
 
+    def test_welcome_without_teams_until_the_student_pays(self):
+        from django.core import mail
+
+        from apps.global_config.models import AutoEmail, EmailLog
+
+        AutoEmail.objects.create(kind='teams_pending', cc=['it@x.com'])
+        student = self._student(email='later@example.com')
+        response = self.client.post(
+            f'{self.URL}welcome/',
+            {'enrollment': student.id, 'note': 'Pay the first instalment\nbefore Sunday.'}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['email']['status'], 'sent')
+        sent = mail.outbox[-1]
+        self.assertEqual(sent.to, ['later@example.com'])
+        self.assertEqual(sent.cc, ['it@x.com'])
+        self.assertEqual(sent.subject, "Welcome to Skill Shikshya - You're In! Python Enrollment Confirmed")
+        self.assertIn('Your MS Teams access will be shared soon', sent.body)
+        self.assertIn('Pay the first instalment', sent.body)
+        self.assertIn('NPR 30,000', sent.body)
+        self.assertNotIn('MS TEAMS ACCESS CREDENTIALS', sent.body)
+        log = EmailLog.objects.get(kind='teams_pending')
+        self.assertEqual(log.enrollment_id, student.id)
+
+        # No licence given: the student still waits for Teams, then gets the sign-in as usual.
+        students = self.client.get(f'{self.URL}students/').data
+        self.assertIn(student.id, [s['enrollment'] for s in students])
+        self._give(student, self._account('later@skillshikshya.com'), password='Temp#1', send_details=True)
+        self.assertIn('MS TEAMS ACCESS CREDENTIALS', mail.outbox[-1].body)
+
+        refused = self.client.post(f'{self.URL}welcome/', {'enrollment': student.id}, format='json')
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('already has a Teams licence', refused.data['detail'])
+        unseated = self._student(seated=False, email='x@example.com')
+        refused = self.client.post(f'{self.URL}welcome/', {'enrollment': unseated.id}, format='json')
+        self.assertEqual(refused.status_code, 400)
+
     def test_add_by_typing_the_teams_email_and_resend_with_the_saved_password(self):
         from django.core import mail
 
