@@ -1,10 +1,12 @@
+import csv
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
-from django.http import HttpResponse
+from django.db.models.functions import Coalesce, Greatest, TruncDate
+from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -19,6 +21,7 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
+from apps.callminutes.utils import format_duration
 from apps.lead import dead, services
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
@@ -1305,34 +1308,118 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     filterset_class = GlobalCallFilter
     search_fields = [
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
-        'lead__reference_number',
+        'lead__reference_number', 'created_by__name',
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
     ordering = ['-call_timestamp']
 
     def get_queryset(self):
-        return LeadCall.objects.select_related(
+        calls = LeadCall.objects.select_related(
             'lead', 'created_by', 'recording',
         )
+        user = self.request.user
+        if user.is_staff:
+            branch_id = self.request.query_params.get('branch_id')
+            if branch_id and branch_id.isdigit():
+                calls = calls.filter(
+                    Q(branch_id=branch_id)
+                    | Q(branch__isnull=True, lead__branch_id=branch_id)
+                )
+        elif user.branch_id is not None:
+            calls = calls.filter(
+                Q(branch_id=user.branch_id)
+                | Q(branch__isnull=True, lead__branch_id=user.branch_id)
+            )
+        return calls
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Metrics and breakdowns for the calls selected by the current filters."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            whatsapp=Count('id', filter=Q(direction=LeadCall.Direction.WHATSAPP)),
             leads=Count('lead', distinct=True),
         )
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        totals['connect_rate'] = (
+            round(totals['connected'] * 100 / totals['calls'], 1) if totals['calls'] else 0
+        )
+        nepal_tz = ZoneInfo('Asia/Kathmandu')
+        totals['calls_per_day'] = [
+            {'date': row['day'].isoformat(), 'calls': row['calls']}
+            for row in calls.annotate(
+                day=TruncDate('call_timestamp', tzinfo=nepal_tz),
+            ).values('day').annotate(calls=Count('id')).order_by('day')
+        ]
+        totals['top_callers'] = [
+            {
+                'caller_id': row['created_by'],
+                'name': row['created_by__name'] or 'Unknown',
+                'calls': row['calls'],
+            }
+            for row in calls.values('created_by', 'created_by__name')
+            .annotate(calls=Count('id'))
+            .order_by('-calls', 'created_by__name', 'created_by')[:10]
+        ]
         return Response(totals)
 
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        """Stream every call matching the list filters as an Excel-safe CSV."""
+        calls = self.filter_queryset(self.get_queryset()).select_related(
+            'lead', 'created_by', 'recording',
+        ).order_by('-call_timestamp', '-id')
+        nepal_tz = ZoneInfo('Asia/Kathmandu')
+        headers = [
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone',
+            'Caller', 'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome',
+            'Notes', 'Recording',
+        ]
+
+        class Echo:
+            def write(self, value):
+                return value
+
+        def safe_text(value):
+            text = '' if value is None else str(value)
+            return f"'{text}" if text.startswith(('=', '+', '-', '@')) else text
+
+        def rows():
+            writer = csv.writer(Echo())
+            yield '\ufeff'
+            yield writer.writerow(headers)
+            for call in calls.iterator(chunk_size=500):
+                recording = getattr(call, 'recording', None)
+                yield writer.writerow([
+                    safe_text(timezone.localtime(call.call_timestamp, nepal_tz).strftime('%Y-%m-%d %H:%M:%S')),
+                    safe_text(call.direction),
+                    safe_text(call.lead.display_name),
+                    safe_text(call.lead.reference_number),
+                    safe_text(call.phone_number),
+                    safe_text(call.caller),
+                    safe_text(call.created_by.name if call.created_by_id else ''),
+                    format_duration(call.duration_seconds),
+                    call.duration_seconds,
+                    safe_text(call.outcome),
+                    safe_text(call.notes),
+                    safe_text(call.recording_url or ('Call recording' if recording else '')),
+                ])
+
+        response = StreamingHttpResponse(rows(), content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = (
+            f'attachment; filename="calls-{timezone.localtime(timezone.now(), nepal_tz).date().isoformat()}.csv"'
+        )
+        return response
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
@@ -1965,7 +2052,9 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         check_counselor(lead, self.request.user)
         check_action_right(serializer.validated_data.get('action'), self.request.user)
         outcome_status = serializer.validated_data.get('status')
-        create_call = lambda: serializer.save(lead=lead, created_by=self.request.user)  # noqa: E731
+        create_call = lambda: serializer.save(  # noqa: E731
+            lead=lead, created_by=self.request.user, branch=lead.branch,
+        )
         if serializer.validated_data.get('direction') == LeadCall.Direction.WHATSAPP:
             # A WhatsApp call uses no call minutes.
             instance = create_call()
