@@ -332,10 +332,12 @@ class MoneyCannotBeDeletedTests(APITestCase):
             payment_date=timezone.now(), payment_method='cash',
         )
 
-    def test_payment_delete_is_blocked(self):
+    def test_payment_delete_needs_a_reason(self):
+        # A payment can be deleted (apps/lead/test_hard_delete.py), but only with a reason.
         url = f'/api/leads/{self.lead.id}/enrollments/{self.enrollment.id}/payments/{self.payment.id}/'
         response = self.client.delete(url)
-        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data['detail'], 'Give a reason.')
         self.assertTrue(Payment.objects.filter(id=self.payment.id).exists())
 
     def test_enrollment_delete_is_blocked(self):
@@ -829,11 +831,13 @@ class MoneyIsNeverCascadedTests(APITestCase):
         self.assertTrue(Course.objects.filter(id=self.course.id).exists())
         self.assertEqual(Payment.objects.count(), 1)
 
-    def test_batch_with_enrollments_cannot_be_deleted(self):
+    def test_deleting_a_batch_removes_its_enrollments_and_payments(self):
+        # Deleting a batch is the one delete that clears money records (apps.course.delete_batch).
         response = self.client.delete(f'/api/course-batches/{self.batch.id}/')
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.enrollment.refresh_from_db()
-        self.assertEqual(self.enrollment.batch_id, self.batch.id)
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Enrollment._base_manager.filter(pk=self.enrollment.pk).exists())
+        self.assertEqual(Payment._base_manager.count(), 0)
+        self.assertTrue(Lead._base_manager.filter(pk=self.lead.pk).exists())
 
     def test_orm_delete_is_refused_too(self):
         with self.assertRaises(ProtectedError):

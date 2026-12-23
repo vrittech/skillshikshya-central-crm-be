@@ -4,8 +4,11 @@ Money counts on the money batch (Enrollment.batch), the batch the student
 first joined. A student who moved in from another batch is counted there, not
 here.
 
-- students: confirmed, active and completed enrollments
-- fees: what those students were charged (agreed + extra charges - discounts - write-offs)
+- students: confirmed, active and completed enrollments, repeat seats left
+  out (they pay nothing here; their money is on their first enrollment)
+- fees: what those students were charged (agreed + extra charges - discounts -
+  write-offs - the part dropped by Change course - credit from an earlier
+  course, which was collected on that course's batch)
 - collected: payments less refunds, from every enrollment of the batch
   (money kept from a cancelled enrollment still counts)
 - owed: what those students still owe
@@ -53,11 +56,13 @@ def _with_money(enrollments):
         discount=_per_enrollment(Adjustment.objects.filter(kind=kinds.DISCOUNT)),
         write_off=_per_enrollment(Adjustment.objects.filter(kind=kinds.WRITE_OFF)),
         refund=_per_enrollment(Adjustment.objects.filter(kind=kinds.REFUND)),
+        moved_out=_per_enrollment(Adjustment.objects.filter(kind=kinds.MOVED_OUT)),
+        credit=_per_enrollment(Adjustment.objects.filter(kind=kinds.CREDIT)),
     )
 
 
 def _fee(e):
-    return e['agreed_amount'] + e['extra'] - e['discount'] - e['write_off']
+    return e['agreed_amount'] + e['extra'] - e['discount'] - e['write_off'] - e['moved_out'] - e['credit']
 
 
 def batch_owing(batch_id):
@@ -69,7 +74,10 @@ def batch_owing(batch_id):
         Enrollment.objects.filter(batch_id=batch_id, status__in=Enrollment.SEAT_STATUSES)
     ).select_related('lead', 'student')
     for e in enrollments:
-        values = {name: getattr(e, name) for name in ('agreed_amount', 'extra', 'discount', 'write_off')}
+        values = {
+            name: getattr(e, name)
+            for name in ('agreed_amount', 'extra', 'discount', 'write_off', 'moved_out', 'credit')
+        }
         owed = _fee(values) - (e.paid - e.refund)
         if owed > 0:
             rows.append((e, owed))
@@ -88,12 +96,13 @@ def batch_figures(batch_ids):
 
     enrollments = _with_money(Enrollment.objects.filter(batch_id__in=batch_ids)).values(
         'batch_id', 'status', 'agreed_amount', 'paid', 'extra', 'discount', 'write_off', 'refund',
+        'moved_out', 'credit', 'repeat_of_id',
     )
     for e in enrollments:
         f = figures[e['batch_id']]
         collected = e['paid'] - e['refund']
         f['collected'] += collected
-        if e['status'] in Enrollment.SEAT_STATUSES:
+        if e['status'] in Enrollment.SEAT_STATUSES and e['repeat_of_id'] is None:
             fee = _fee(e)
             f['students'] += 1
             f['fees'] += fee

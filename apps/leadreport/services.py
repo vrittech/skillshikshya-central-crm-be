@@ -357,6 +357,11 @@ def revenue_report(request):
         (row['left'] for e in _ready_for_due_rows(owing) for row in _open_rows(e, today)),
         Decimal('0'),
     )
+    from apps.otj import services as otj
+    from apps.otj.models import OtjMember
+
+    otj_collected = otj.collected(start_date, end_date)
+    otj_totals = otj.totals_json(otj.totals(OtjMember.objects.all()))
 
     return {
         'date_range': {
@@ -364,12 +369,51 @@ def revenue_report(request):
             'end_date': end_date.isoformat() if end_date else None,
         },
         'summary': {
+            # Student payments less refunds: without OTJ.
             'total_collected': str(total_revenue),
+            # Partner payments for OTJ students (apps.otj), voided ones left out.
+            'otj_collected': str(otj_collected),
+            'total_collected_with_otj': str(total_revenue + otj_collected),
             'outstanding_to_collect': str(outstanding),
+            # What partners still owe for their OTJ students (now, not by period).
+            'otj_outstanding': otj_totals['due'],
             'successful_payments': payments.count(),
         },
         'by_payment_method': by_method,
+        # Month by month, with and without OTJ: [{month, collected, otj_collected, total_with_otj}].
+        'by_month': _revenue_by_month(payments, refunds, start_date, end_date),
     }
+
+
+def _revenue_by_month(payments, refunds, start_date, end_date):
+    """Collected per month: student payments less refunds, and OTJ partner payments."""
+    from apps.otj.models import OtjPayment
+
+    months = {}
+
+    def add(month, key, amount):
+        if month is None:
+            return
+        key_month = month.strftime('%Y-%m')
+        row = months.setdefault(key_month, {'month': key_month, 'collected': Decimal('0'), 'otj_collected': Decimal('0')})
+        row[key] += amount or 0
+
+    for row in payments.annotate(m=TruncMonth('payment_date')).values('m').annotate(t=Sum('amount')).order_by():
+        add(row['m'], 'collected', row['t'])
+    for row in refunds.annotate(m=TruncMonth('created_at')).values('m').annotate(t=Sum('amount')).order_by():
+        add(row['m'], 'collected', -(row['t'] or 0))
+    otj_payments = OtjPayment.objects.filter(voided_at__isnull=True)
+    if start_date:
+        otj_payments = otj_payments.filter(payment_date__gte=start_date)
+    if end_date:
+        otj_payments = otj_payments.filter(payment_date__lte=end_date)
+    for row in otj_payments.annotate(m=TruncMonth('payment_date')).values('m').annotate(t=Sum('amount')).order_by():
+        add(row['m'], 'otj_collected', row['t'])
+    return [
+        {'month': r['month'], 'collected': str(r['collected']), 'otj_collected': str(r['otj_collected']),
+         'total_with_otj': str(r['collected'] + r['otj_collected'])}
+        for r in sorted(months.values(), key=lambda r: r['month'])
+    ]
 
 
 def enrollment_report(request):

@@ -147,6 +147,7 @@ INSTALLED_APPS = [
     'apps.leadreport',
     'apps.live',
     'apps.orbitchat',
+    'apps.otj',
     'apps.workspace',
     'apps.student',
     'apps.tasks',

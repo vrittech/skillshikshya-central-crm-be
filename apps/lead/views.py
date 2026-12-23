@@ -27,8 +27,9 @@ from apps.lead.models import (
     Adjustment, ReminderLog, TeamsLicence,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
     PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
-    Expense, Training, Visit,
+    Expense, Training, Visit, JoinType,
 )
+from apps.course.models import BatchShift, Course, CourseBatch
 from apps.lead.serializers import (
     LeadImportSerializer,
     LearningModeSerializer, InstitutionSerializer,
@@ -617,7 +618,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
                 # The newest of anything, a call included (the "Last activity" sort).
                 last_any_at=Greatest(F('last_call_at'), F('last_other_at')),
             )
-        return qs
+        # OTJ leads show their partner and OTJ batch.
+        return qs.prefetch_related('otj_memberships__otj_batch__partner')
 
     def create(self, request, *args, **kwargs):
         """A new lead whose phone matches an existing lead is refused with the
@@ -1528,6 +1530,11 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         lead = lead_or_404(self.kwargs['lead_pk'])
         data = serializer.validated_data
         self._one_place_in(data.get('batch'), lead)
+        if data.get('join_type') == JoinType.OTJ:
+            from apps.otj.models import OtjMember
+
+            if not OtjMember.objects.filter(lead=lead).exists():
+                raise ValidationError({'join_type': ["Add them to a partner's OTJ batch first (OTJ page)."]})
         # The agent credited with the sale: picked, else the lead's counselor.
         agent = data.get('sold_by')
         if agent is not None:
@@ -1590,7 +1597,7 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     # Actions that change an enrollment need change_enrollment, not add_.
     STATE_ACTIONS = (
         'confirm', 'cancel', 'reinstate', 'change_status', 'join_batch', 'move', 'change_shift', 'pause', 'resume',
-        'due_dates', 'fee_invoice', 'send_reminder',
+        'due_dates', 'fee_invoice', 'send_reminder', 'repeat', 'change_course',
     )
 
     def get_permissions(self):
@@ -1785,12 +1792,130 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         )
         return self._fresh_reply(enrollment)
 
+    # ---- repeat seats and change course
+
+    @action(detail=False, methods=['get'], url_path='course-check')
+    def course_check(self, request, *args, **kwargs):
+        """Before a new enrollment: does the lead already take this course? ?course=<id>.
+
+        {"course", "enrollments": [{id, status, batch, batch_name, current_batch,
+        current_batch_name, is_full_paid, remaining_amount}], "suggest": "repeat" | "new"}.
+        "repeat" when one of them is confirmed, active or completed: add a
+        repeat seat on it (POST {id}/repeat/) instead of a new paid enrollment.
+        """
+        course = request.query_params.get('course')
+        if not (course or '').isdigit():
+            raise ValidationError({'course': ['Pick a course.']})
+        lead = lead_or_404(self.kwargs['lead_pk'])
+        rows = services.live_enrollments_of_course(lead.pk, int(course)).select_related(
+            'batch', 'current_batch',
+        ).prefetch_related('payments', 'adjustments')
+        found = [{
+            'id': e.id, 'status': e.status, 'join_type': e.join_type,
+            'batch': e.batch_id, 'batch_name': e.batch.name if e.batch_id else None,
+            'current_batch': e.current_batch_id,
+            'current_batch_name': e.current_batch.name if e.current_batch_id else None,
+            'money': services.money_json(services.money_of(e)),
+        } for e in rows]
+        can_repeat = any(e['status'] in Enrollment.SEAT_STATUSES for e in found)
+        return Response({'course': int(course), 'enrollments': found, 'suggest': 'repeat' if can_repeat else 'new'})
+
+    @action(detail=True, methods=['post'])
+    def repeat(self, request, *args, **kwargs):
+        """Seat the student again in another batch of this course, with no new fee.
+
+        Body: {"batch", "shift"?, "reason"?, "started_on"?}. Makes a repeat
+        enrollment (201) whose money stays on this one. See services.add_repeat.
+        """
+        enrollment = self.get_object()
+        body = self._seat_body(request, needs_reason=False)
+        repeat = services.add_repeat(
+            enrollment, body['batch'], reason=body.get('reason', ''), user=request.user,
+            on=body.get('started_on'), shift=body.get('shift'),
+        )
+        return Response(self.get_serializer(self.get_queryset().get(pk=repeat.pk)).data, status=201)
+
+    def _course_change_body(self, data, *, preview):
+        course = Course.objects.filter(pk=data.get('course')).first()
+        errors = {}
+        if course is None:
+            errors['course'] = ['Pick a course.']
+        join_type = data.get('join_type') or None
+        if join_type is not None and join_type not in JoinType.values:
+            errors['join_type'] = ['Pick Normal, JRP or OTJ.']
+        batch = None
+        if data.get('batch'):
+            batch = CourseBatch.objects.filter(pk=data.get('batch')).first()
+            if batch is None:
+                errors['batch'] = ['Pick a batch.']
+        shift = None
+        if data.get('shift'):
+            shift = BatchShift.objects.filter(pk=data.get('shift')).first()
+            if shift is None:
+                errors['shift'] = ['Pick a shift.']
+        money = {}
+        for field in ('standard_discount', 'additional_discount'):
+            try:
+                money[field] = Decimal(str(data.get(field) or 0))
+            except Exception:
+                errors[field] = ['Enter an amount.']
+        if not preview and not (data.get('reason') or '').strip():
+            errors['reason'] = ['Give a reason.']
+        if errors:
+            raise ValidationError(errors)
+        return course, join_type, batch, shift, money
+
+    @action(detail=True, methods=['get'], url_path='change-course-preview')
+    def change_course_preview(self, request, *args, **kwargs):
+        """What Change course would do with the money, without doing it.
+
+        ?course=&join_type=&standard_discount=&additional_discount=. Returns
+        old_fee, paid, listed, net, credit, left_to_pay, moved_out and
+        extra_on_old (strings), and join_type. See services.course_change_figures.
+        """
+        # Not get_object(): the list filters would read ?course= and ?join_type= too.
+        enrollment = get_object_or_404(self.get_queryset(), pk=self.kwargs['pk'])
+        self.check_object_permissions(request, enrollment)
+        course, join_type, _, _, money = self._course_change_body(request.query_params, preview=True)
+        if enrollment.join_type == JoinType.OTJ:
+            join_type = JoinType.OTJ
+        join_type = join_type or enrollment.join_type
+        figures = services.course_change_figures(enrollment, course, join_type, **money)
+        return Response({'join_type': join_type, **{k: str(v) for k, v in figures.items()}})
+
+    @action(detail=True, methods=['post'], url_path='change-course')
+    def change_course(self, request, *args, **kwargs):
+        """Move the student to another course. Paid money stays here and counts toward the new one.
+
+        Body: {"course", "batch"?, "shift"?, "join_type"? (normal|jrp; OTJ
+        stays OTJ), "standard_discount"?, "additional_discount"?,
+        "due_dates"? [{"due_on", "amount"}], "reason"}. Returns the new
+        enrollment (201). See services.change_course.
+        """
+        enrollment = self.get_object()
+        course, join_type, batch, shift, money = self._course_change_body(request.data, preview=False)
+        due_dates = None
+        if request.data.get('due_dates'):
+            body = DueDatesSerializer(data={'due_dates': request.data['due_dates']}, for_confirm=True)
+            body.is_valid(raise_exception=True)
+            due_dates = body.validated_data.get('due_dates')
+        new = services.change_course(
+            enrollment, course=course, batch=batch, shift=shift, join_type=join_type,
+            due_dates=due_dates, reason=request.data.get('reason'), user=request.user, **money,
+        )
+        return Response(self.get_serializer(self.get_queryset().get(pk=new.pk)).data, status=201)
+
 
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
-    """Payments are only added. Fix a wrong one with void (reason) and record a new one."""
+    """Payments are added, and never edited. Fix a wrong one with void (reason) and record a new one.
+
+    DELETE removes one for good, with a reason (body or ?reason=): its receipt
+    and online payment go too, and the enrollment's history gets a
+    "Payment deleted" row (apps.lead.hard_delete.delete_payment).
+    """
     read_perm = 'lead.view_payment'
     serializer_class = PaymentSerializer
-    http_method_names = ['get', 'post', 'head', 'options']
+    http_method_names = ['get', 'post', 'delete', 'head', 'options']
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = PaymentFilter
@@ -1821,7 +1946,18 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         )
         services.issue_receipt(payment, user=self.request.user)
 
+    def destroy(self, request, *args, **kwargs):
+        from apps.lead.hard_delete import delete_payment
+
+        payment = self.get_object()
+        reason = request.data.get('reason') if hasattr(request.data, 'get') else None
+        reason = reason or request.query_params.get('reason')
+        delete_payment(payment, reason=reason, user=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     def get_permissions(self):
+        if self.action == 'destroy':
+            return [IsAuthenticated(), needs('lead.delete_payment')()]
         if self.action in ['confirm', 'void', 'receipt', 'account']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':

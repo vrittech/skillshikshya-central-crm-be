@@ -1,6 +1,6 @@
 from django.db.models import Count, F, Q
 from django.shortcuts import get_object_or_404
-from rest_framework import serializers, viewsets
+from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.filters import SearchFilter, OrderingFilter
@@ -122,6 +122,21 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        """Delete the batch with its enrollments, payments, certificates and seat history,
+        and the students left with nothing (apps.course.delete_batch)."""
+        from apps.course.delete_batch import delete_batch
+
+        delete_batch(instance, user=self.request.user)
+
+    @action(detail=True, methods=['get'], url_path='delete-check')
+    def delete_check(self, request, *args, **kwargs):
+        """What deleting this batch would remove, for the warning before Delete."""
+        from apps.course.delete_batch import batch_delete_counts
+
+        batch = self.get_object()
+        return Response({'batch': batch.pk, 'name': batch.name, **batch_delete_counts(batch)})
 
     # Batch actions that aren't plain create/update need their own permission.
     ACTION_PERMS = {
@@ -317,10 +332,12 @@ class GiveCertificatesSerializer(serializers.Serializer):
     send = serializers.BooleanField(default=True)
 
 
-class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
+class CertificateViewSet(ReadRights, mixins.DestroyModelMixin, viewsets.ReadOnlyModelViewSet):
     """Completion certificates: ?course_batch=, ?enrollment=, ?status=valid|cancelled,
     ?early=true (live ones dated after today), ?search=.
-    The PDF, sending it again, giving them by hand and cancelling one."""
+    The PDF, sending it again, giving them by hand and cancelling one.
+    DELETE removes one for good (course.delete_certificate); emails that sent
+    it keep their row, unlinked. The PDF is made on request, never stored."""
 
     read_perm = 'lead.view_enrollment'
     queryset = Certificate.objects.select_related(
@@ -333,9 +350,16 @@ class CertificateViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     search_fields = ['number', 'student_name', 'course_name', 'batch_name']
 
     def get_permissions(self):
+        if self.action == 'destroy':
+            return [IsAuthenticated(), needs('course.delete_certificate')()]
         if self.action in ('send', 'give', 'cancel'):
             return [IsAuthenticated(), needs('lead.change_enrollment')()]
         return [IsAuthenticated()]
+
+    def perform_destroy(self, instance):
+        from apps.lead.hard_delete import delete_certificate
+
+        delete_certificate(instance)
 
     def get_queryset(self):
         qs = super().get_queryset()

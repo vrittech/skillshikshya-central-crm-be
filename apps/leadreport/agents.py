@@ -60,10 +60,12 @@ def with_money(qs):
         m_discount=_sum_of(Adjustment, kind=kind.DISCOUNT),
         m_write_off=_sum_of(Adjustment, kind=kind.WRITE_OFF),
         m_refunded=_sum_of(Adjustment, kind=kind.REFUND),
+        m_moved_out=_sum_of(Adjustment, kind=kind.MOVED_OUT),
+        m_credit=_sum_of(Adjustment, kind=kind.CREDIT),
     )
     return qs.annotate(m_owed=ExpressionWrapper(
         F('agreed_amount') + F('m_extra') - F('m_discount') - F('m_write_off')
-        - F('m_paid') + F('m_refunded'),
+        - F('m_moved_out') - F('m_credit') - F('m_paid') + F('m_refunded'),
         output_field=MONEY,
     ))
 
@@ -109,8 +111,14 @@ class Scope:
         return Enrollment.objects.all()
 
     def sales(self):
-        """Enrollments confirmed in the period, whatever their status now."""
-        qs = self.enrollments().filter(confirmed_at__isnull=False).exclude(
+        """Enrollments confirmed in the period, whatever their status now.
+
+        A repeat seat (no fee) and an enrollment made by Change course (the
+        sale was the first course's) are not sales.
+        """
+        qs = self.enrollments().filter(
+            confirmed_at__isnull=False, repeat_of__isnull=True, changed_from__isnull=True,
+        ).exclude(
             status=Enrollment.Status.PENDING,
         )
         return self.in_period(qs, 'confirmed_at')

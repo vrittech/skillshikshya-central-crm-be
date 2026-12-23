@@ -186,6 +186,9 @@ Base URL: `http://localhost:8188`
 |----------|--------|-------------|
 | `/api/courses/` | GET/POST | List/Create courses |
 | `/api/courses/{id}/` | GET/PUT/PATCH/DELETE | CRUD |
+| `/api/course-batches/{id}/` | DELETE | Permanent delete of the batch with its enrollments, payments, invoices, certificates and seat history; students left with nothing go too (`course.delete_coursebatch`) |
+| `/api/course-batches/{id}/delete-check/` | GET | Counts of what deleting the batch would remove |
+| `/api/certificates/{id}/` | DELETE | Permanent delete; email logs are unlinked (`course.delete_certificate`) |
 
 ### Leads
 
@@ -210,13 +213,15 @@ Base URL: `http://localhost:8188`
 | `/api/leads/{id}/course-interests/` | GET/POST | Course interests |
 | `/api/leads/{id}/enrollments/` | GET/POST | Enrollments (with computed fees) |
 | `/api/leads/{id}/enrollments/{eid}/payments/` | GET/POST | Enrollment payments |
+| `/api/leads/{id}/enrollments/{eid}/payments/{pid}/` | DELETE | Permanent delete with its receipt and online payment; needs `{"reason"}` in the body or `?reason=`; adds a "Payment deleted" history row (`lead.delete_payment`) |
 
 ### Students
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/students/` | GET/POST | List/Create students |
-| `/api/students/{id}/` | GET/PUT/PATCH/DELETE | CRUD |
+| `/api/students/{id}/` | GET/PUT/PATCH/DELETE | CRUD (DELETE = permanent: the student with every enrollment, payment, invoice, certificate and document; the lead stays and is no longer converted) |
+| `/api/students/{id}/delete-check/` | GET | Counts of what deleting the student would remove |
 | `/api/students/export_csv/` | GET | Export to CSV |
 | `/api/students/{id}/documents/` | GET/POST | Student documents |
 

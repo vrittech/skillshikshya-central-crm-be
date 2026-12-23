@@ -54,17 +54,6 @@ def _already_known(data):
     return None
 
 
-def _has_records(student):
-    """Anything at all points at this student: enrollments, payments, documents…"""
-    for rel in student._meta.related_objects:
-        if rel.many_to_many:
-            if getattr(student, rel.get_accessor_name()).exists():
-                return True
-        elif rel.related_model._base_manager.filter(**{rel.field.name: student}).exists():
-            return True
-    return False
-
-
 def on_the_list(students):
     """Students shown on the Students page.
 
@@ -126,14 +115,23 @@ class StudentViewSet(ReadRights, viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
 
     def perform_destroy(self, instance):
-        from apps.lead.services import ActionRefused
+        """Delete the student and everything of theirs (apps.lead.hard_delete.delete_student).
 
-        # Only a student added by mistake goes: nothing may hang on it.
-        if instance.lead_id or _has_records(instance):
-            raise ActionRefused(
-                "This student has a lead, enrollments, payments or documents, so it can't be deleted."
-            )
-        instance.delete()
+        Their enrollments (repeat seats included), payments, invoices and
+        receipts, money entries, due dates, history, seat history,
+        certificates, Teams licences, reminder logs and documents. The lead
+        stays, and is no longer converted once nothing live is left.
+        """
+        from apps.lead.hard_delete import delete_student
+
+        delete_student(instance, user=self.request.user)
+
+    @action(detail=True, methods=['get'], url_path='delete-check')
+    def delete_check(self, request, *args, **kwargs):
+        """What deleting this student would remove, for the warning before Delete."""
+        from apps.lead.hard_delete import student_delete_counts
+
+        return Response(student_delete_counts(self.get_object()))
 
     def perform_update(self, serializer):
         from apps.lead.edit_history import STUDENT_FIELDS, record_edits, snapshot

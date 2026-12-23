@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
@@ -30,6 +32,12 @@ class Course(models.Model):
         max_digits=12, decimal_places=2, null=True, blank=True, default=None,
         verbose_name='Full Amount',
     )
+    # The price for a JRP (Job Ready Program) student, often a few times the
+    # full amount. Empty: the course takes no JRP students. See price_for.
+    jrp_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True, default=None,
+        verbose_name='JRP Amount',
+    )
     one_time_payment_discount = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True,
         verbose_name='One Time Payment Discount',
@@ -61,6 +69,18 @@ class Course(models.Model):
 
     def __str__(self):
         return self.name
+
+    def price_for(self, join_type):
+        """The listed fee for someone joining as normal, jrp or otj.
+
+        None when the course has no price for it (no full amount, or no JRP
+        price). OTJ is 0: the partner pays in bulk (apps.otj).
+        """
+        if join_type == 'otj':
+            return Decimal('0')
+        if join_type == 'jrp':
+            return self.jrp_amount
+        return self.full_amount
 
 
 class CourseCategory(models.Model):
