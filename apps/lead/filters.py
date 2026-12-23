@@ -10,7 +10,7 @@ from apps.lead.origin import ORIGIN_CHOICES, origin_case
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment,
-    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, TeamsLicence, LeadSheetRow,
+    LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, TeamsLicence, LeadSheetRow, JoinType,
 )
 
 
@@ -133,6 +133,10 @@ class LeadFilter(django_filters.FilterSet):
     sheet_call_status = django_filters.CharFilter(method='filter_sheet_value')
     sheet_course = django_filters.CharFilter(method='filter_sheet_value')
     ledger_year = django_filters.NumberFilter(field_name='ledger_at', lookup_expr='year')
+    # Normal, JRP or OTJ (?join_type=otj), and OTJ leads of one partner or OTJ batch.
+    join_type = django_filters.ChoiceFilter(choices=JoinType.choices)
+    otj_partner = django_filters.NumberFilter(field_name='otj_memberships__otj_batch__partner', distinct=True)
+    otj_batch = django_filters.NumberFilter(field_name='otj_memberships__otj_batch', distinct=True)
 
     def filter_ledger(self, queryset, name, value):
         from apps.lead.ledger import ON_LEDGER
@@ -226,7 +230,11 @@ class EnrollmentFilter(django_filters.FilterSet):
             'status': ['exact', 'in'],
             'batch': ['exact'],
             'current_batch': ['exact'],
+            'join_type': ['exact', 'in'],
         }
+
+    # ?is_repeat=true: repeat seats only; false: first enrollments only.
+    is_repeat = django_filters.BooleanFilter(field_name='repeat_of', lookup_expr='isnull', exclude=True)
 
 
 class PaymentFilter(django_filters.FilterSet):

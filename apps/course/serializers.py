@@ -18,6 +18,13 @@ class CourseSerializer(serializers.ModelSerializer):
     def get_category_names(self, obj):
         return [c.name for c in obj.categories.all()]
 
+    def validate(self, attrs):
+        for field in ('full_amount', 'jrp_amount'):
+            value = attrs.get(field)
+            if value is not None and value < 0:
+                raise serializers.ValidationError({field: "A price can't be below 0."})
+        return attrs
+
 
 class CourseCategorySerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)

@@ -278,14 +278,15 @@ class OnePersonOneStudentTests(APITestCase):
         self.assertIn('is already a student with this phone', response.data['detail'])
         self.assertEqual(Student.objects.count(), 1)
 
-    def test_only_an_empty_student_can_be_deleted(self):
+    def test_any_student_can_be_deleted_with_their_records(self):
+        # Full cases in apps/lead/test_hard_delete.py.
         empty = Student.objects.create(full_name='Added by mistake', phone='9800000777')
         student, _ = self._confirm()
         self.enrollment.student = student
         self.enrollment.save(update_fields=['student'])
         response = self.client.delete(f'/api/students/{student.pk}/')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("can't be deleted", response.data['detail'])
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Student._base_manager.filter(pk=student.pk).exists())
         response = self.client.delete(f'/api/students/{empty.pk}/')
         self.assertEqual(response.status_code, 204)
         self.assertFalse(Student.objects.filter(pk=empty.pk).exists())

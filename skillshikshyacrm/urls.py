@@ -34,6 +34,7 @@ urlpatterns = [
     path('api/', include('apps.lead.urls')),
     path('api/', include('apps.leadreport.urls')),
     path('api/', include('apps.orbitchat.urls')),
+    path('api/', include('apps.otj.urls')),
     path('api/', include('apps.student.urls')),
     path('api/', include('apps.tasks.urls')),
     path('api/', include('apps.workspace.urls')),

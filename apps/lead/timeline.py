@@ -29,7 +29,7 @@ from apps.lead.models import (
 KINDS = [
     'lead', 'enquiry', 'call', 'note', 'follow_up', 'voice_note', 'enrollment', 'batch',
     'money', 'teams', 'reminder', 'document', 'email', 'contact', 'visit', 'training',
-    'task',
+    'task', 'otj',
 ]
 
 Action = EnrollmentHistory.Action
@@ -50,6 +50,8 @@ HISTORY_KIND = {
     Action.UNDO_COMPLETE: 'enrollment',
     Action.CHANGE_STATUS: 'enrollment',
     Action.MOVE_BRANCH: 'enrollment',
+    Action.REPEAT: 'batch',
+    Action.CHANGE_COURSE: 'enrollment',
 }  # everything else is money: fee changes, charges, discounts, refunds, voids, invoices, due dates
 
 # History rows about money: shown only to users who can see payments.
@@ -78,6 +80,9 @@ KIND_RIGHTS = {
     'training': 'lead.view_training',
     # Bucket list tasks linked to the lead: each only to who can see that task.
     'task': OPEN,
+    # OTJ: added to or removed from a partner's OTJ batch, fee changes, put in
+    # or taken out of a course batch. Partner payments show as money.
+    'otj': 'otj.view_otjmember',
 }
 assert set(KIND_RIGHTS) == set(KINDS)
 
@@ -342,6 +347,35 @@ def _expense_items(lead):
     ]
 
 
+def _otj_items(lead):
+    """OTJ history rows (apps.otj.models.OtjEvent), and partner payments for this lead as money."""
+    from apps.otj.models import OtjEvent, OtjPaymentLine
+
+    items = []
+    for e in OtjEvent.objects.filter(lead=lead).select_related('created_by'):
+        items.append(_item(
+            'otj', e.pk, e.created_at, e.get_kind_display(),
+            detail=_join(f'{e.partner_name} · {e.otj_batch_name}', e.detail),
+            by=_name(e.created_by), before=e.before or None, after=e.after or None,
+        ))
+    lines = OtjPaymentLine.objects.filter(member__lead=lead).select_related(
+        'payment__partner', 'payment__account', 'payment__received_by', 'payment__voided_by', 'member__otj_batch',
+    )
+    for line in lines:
+        p = line.payment
+        where = _join(p.partner.name, line.member.otj_batch.name, p.account.name if p.account_id else '', p.reference)
+        items.append(_item(
+            'money', f'otj-payment-{line.pk}', _midday(p.payment_date), 'Paid by partner',
+            detail=where, by=_name(p.received_by), amount=str(line.amount),
+        ))
+        if p.voided_at:
+            items.append(_item(
+                'money', f'otj-payment-void-{line.pk}', p.voided_at, 'Partner payment voided',
+                detail=_join(where, p.void_reason), by=_name(p.voided_by), amount=str(line.amount),
+            ))
+    return items
+
+
 def _task_items(lead, user):
     """Bucket list tasks linked to the lead: added, and done. With no user, every task."""
     from apps.tasks import history
@@ -588,6 +622,7 @@ def lead_timeline(lead, user=None):
         ))
 
     items += _task_items(lead, user)
+    items += _otj_items(lead)
 
     items.sort(key=lambda i: i['at'], reverse=True)
     return items

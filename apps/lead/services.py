@@ -13,7 +13,8 @@ from rest_framework.exceptions import APIException
 
 from apps.course.models import CourseBatch
 from apps.lead.models import (
-    Adjustment, Enrollment, EnrollmentHistory, Expense, Installment, Lead, Payment, PaymentPlan, Placement,
+    Adjustment, Enrollment, EnrollmentHistory, Expense, Installment, JoinType, Lead, Payment, PaymentPlan,
+    Placement,
 )
 
 
@@ -342,12 +343,23 @@ def batch_students(batch):
     Each row says how the student got there. A student whose money batch is
     another batch moved in, so this batch's revenue leaves them out. A student
     who moved out keeps their money on their money batch.
+
+    Each row also has its section on the batch page: 'students' (normal),
+    'jrp', 'otj' or 'repeat' (a repeat seat, whatever the join type), and the
+    money of the enrollment that holds the fee: the row's own, or for a repeat
+    seat the first enrollment's ('money', with 'home_*'). 'changed_course'
+    lists who left this money batch through Change course: their payments
+    stay counted here.
     """
     enrollments = with_seat(
         Enrollment.objects.filter(status__in=Enrollment.SEAT_STATUSES)
     ).annotate(
         last_from=latest_placement('from_batch'),
-    ).select_related('lead', 'student', 'batch', 'current_batch', 'shift__shift').order_by('lead__full_name', 'id')
+    ).select_related(
+        'lead', 'student', 'batch', 'current_batch', 'shift__shift', 'repeat_of__batch', 'changed_from__course',
+    ).prefetch_related(
+        'payments', 'adjustments', 'repeat_of__payments', 'repeat_of__adjustments',
+    ).order_by('lead__full_name', 'id')
 
     seated = list(enrollments.filter(current_batch=batch))
     paused = list(enrollments.filter(
@@ -376,10 +388,33 @@ def batch_students(batch):
     )
     kinds = dict(Placement.Kind.choices)
 
+    def section(e):
+        if e.repeat_of_id:
+            return 'repeat'
+        return {JoinType.JRP: 'jrp', JoinType.OTJ: 'otj'}.get(e.join_type, 'students')
+
+    def money_row(e):
+        home = e.repeat_of if e.repeat_of_id else e
+        return {
+            'join_type': e.join_type,
+            'section': section(e),
+            'is_repeat': e.repeat_of_id is not None,
+            'repeat_of': e.repeat_of_id,
+            'home_enrollment': home.pk,
+            'home_batch': home.batch_id,
+            'home_batch_name': home.batch.name if home.batch_id else None,
+            'money': money_json(money_of(home)),
+            # Credit from Change course: the course it was paid on.
+            'credit_from_course': (
+                home.changed_from.course.name if home.changed_from_id and home.changed_from else None
+            ),
+        }
+
     def row(e, *, paused_row=False):
         how = e.seat_kind
         from_id = None if paused_row else e.last_from
         return {
+            **money_row(e),
             'enrollment': e.id,
             'lead': e.lead_id,
             'name': e.student.full_name if e.student_id else e.lead.display_name,
@@ -415,10 +450,34 @@ def batch_students(batch):
             'now_batch_name': e.current_batch.name if e.current_batch_id else None,
         }
 
+    changed = Enrollment.objects.filter(
+        batch=batch, status=Enrollment.Status.TRANSFERRED, changed_to__isnull=False,
+    ).select_related('lead', 'student', 'course').prefetch_related(
+        'payments', 'adjustments', 'changed_to__course', 'changed_to__current_batch',
+    ).distinct().order_by('lead__full_name', 'id')
+
+    def changed_row(e):
+        to = max(e.changed_to.all(), key=lambda n: n.pk)
+        return {
+            'enrollment': e.id,
+            'lead': e.lead_id,
+            'name': e.student.full_name if e.student_id else e.lead.display_name,
+            'phone': e.lead.phone,
+            'student_id': e.student.student_id if e.student_id else None,
+            'join_type': e.join_type,
+            'money': money_json(money_of(e)),
+            'to_enrollment': to.pk,
+            'to_course': to.course.name,
+            'to_batch': to.current_batch_id,
+            'to_batch_name': to.current_batch.name if to.current_batch_id else None,
+            'changed_on': to.enrollment_date,
+        }
+
     return {
         'seated': [row(e) for e in seated],
         'paused': [row(e, paused_row=True) for e in paused],
         'moved_out': [moved_out_row(e) for e in moved_out],
+        'changed_course': [changed_row(e) for e in changed],
     }
 
 
@@ -679,6 +738,10 @@ def issue_fee_invoice(enrollment, *, user, email=True):
     from apps.invoices.services import create_invoice
     from apps.lead.emails import invoice_again
 
+    # A repeat seat has no fee of its own, and an OTJ fee is billed to the
+    # partner (apps.otj), so neither gets a fee invoice.
+    if enrollment.repeat_of_id or enrollment.join_type == JoinType.OTJ:
+        return None
     if enrollment.invoices.filter(type='enrollment', status='active').exists():
         return None
     invoice = create_invoice(
@@ -734,6 +797,14 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     payments still pending count as on their way; leave_out is a pending
     payment being confirmed now.
     """
+    if enrollment.repeat_of_id:
+        home = enrollment.repeat_of
+        return (
+            f'This is a repeat seat. Payments go on the first enrollment'
+            f'{f" ({home.batch.name})" if home.batch_id else ""}.'
+        )
+    if enrollment.join_type == JoinType.OTJ:
+        return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
     if pending_too:
         pending = enrollment.payments.filter(status=Payment.Status.PENDING)
@@ -777,7 +848,7 @@ def change_agent(enrollment, *, agent, reason, user):
 
 
 @transaction.atomic
-def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, agent=None):
+def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, agent=None, require_payment=True):
     """Confirm a pending enrollment: the moment a lead becomes a student.
 
     In one step: the enrollment is confirmed, the lead's student is found or
@@ -815,8 +886,10 @@ def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, 
             transaction_reference=first_payment.get('transaction_reference') or None,
             notes=first_payment.get('notes') or None,
         )
+    # Credit from an earlier course (Change course) counts as paid here.
     to_pay = enrollment.agreed_amount - enrollment.discounts_total
-    if to_pay > 0 and net_paid(enrollment) <= 0:
+    # Change course passes require_payment=False: the student is already one.
+    if require_payment and to_pay > 0 and net_paid(enrollment) + enrollment.credits_total <= 0:
         raise ActionRefused('Record a payment first. An enrollment is confirmed once something is paid.')
     if due_dates:
         due_dates = _confirm_parts(enrollment, due_dates)
@@ -883,9 +956,14 @@ def confirm_enrollment(enrollment, *, user, due_dates=None, first_payment=None, 
     from apps.lead.emails import enrollment_confirmed
 
     invoice = issue_fee_invoice(enrollment, user=user, email=False)
-    enrollment_confirmed(enrollment, invoice, user=user)
+    if invoice is not None:
+        enrollment_confirmed(enrollment, invoice, user=user)
     if payment is not None:
         issue_receipt(payment, user=user)
+    if enrollment.join_type == JoinType.OTJ:
+        from apps.otj.services import link_enrollment
+
+        link_enrollment(enrollment)
     return enrollment
 
 
@@ -1035,6 +1113,10 @@ def add_adjustment(enrollment, *, kind, amount, reason, user):
     take what is due above MAX_AMOUNT.
     """
     enrollment = _lock(enrollment)
+    if kind not in Adjustment.BY_HAND:
+        raise ActionRefused('This kind of money entry is made only by Change course.')
+    if enrollment.repeat_of_id:
+        raise ActionRefused('This is a repeat seat. Money entries go on the first enrollment.')
     balance_before = enrollment.remaining_amount
     if kind == Adjustment.Kind.EXTRA_CHARGE and balance_before + amount > MAX_AMOUNT:
         raise ActionRefused(
@@ -1045,6 +1127,7 @@ def add_adjustment(enrollment, *, kind, amount, reason, user):
         fee = (
             enrollment.agreed_amount + t[Adjustment.Kind.EXTRA_CHARGE]
             - t[Adjustment.Kind.DISCOUNT] - t[Adjustment.Kind.WRITE_OFF]
+            - t[Adjustment.Kind.MOVED_OUT] - t[Adjustment.Kind.CREDIT]
         )
         if amount > fee:
             raise ActionRefused(
@@ -1119,6 +1202,7 @@ def _confirm_parts(enrollment, parts):
         net_paid(enrollment)
         + totals[Adjustment.Kind.DISCOUNT]
         + totals[Adjustment.Kind.WRITE_OFF]
+        + totals[Adjustment.Kind.CREDIT]
     )
     covered = min(max(covered, Decimal('0')), enrollment.agreed_amount)
     left = enrollment.agreed_amount - covered
@@ -1209,7 +1293,9 @@ def due_rows(enrollment, *, today=None, paid=None):
         Decimal(paid)
         - totals[Adjustment.Kind.REFUND]
         + totals[Adjustment.Kind.DISCOUNT]
-        + totals[Adjustment.Kind.WRITE_OFF],
+        + totals[Adjustment.Kind.WRITE_OFF]
+        + totals[Adjustment.Kind.MOVED_OUT]
+        + totals[Adjustment.Kind.CREDIT],
         Decimal('0'),
     )
     for row in rows:
@@ -1232,3 +1318,215 @@ def due_rows(enrollment, *, today=None, paid=None):
             days_late=(today - row['due_on']).days if late else 0,
         )
     return rows
+
+
+# ---------------------------------------------------------------- money of one enrollment
+
+
+def money_of(enrollment):
+    """fee, paid, credit and due of one enrollment. Uses the prefetch when the view loaded it.
+
+    fee: what it charges (agreed + extra charges - discounts - write-offs -
+    the part dropped by Change course). paid: successful payments less
+    refunds. credit: paid on an earlier course (Change course). due: fee -
+    credit - paid; below 0 means we owe the student.
+    """
+    kinds = Adjustment.Kind
+    t = enrollment.adjustment_totals()
+    paid = sum(
+        (p.amount for p in enrollment.payments.all() if p.status == Payment.Status.SUCCESSFUL), Decimal('0'),
+    ) - t[kinds.REFUND]
+    fee = (
+        enrollment.agreed_amount + t[kinds.EXTRA_CHARGE]
+        - t[kinds.DISCOUNT] - t[kinds.WRITE_OFF] - t[kinds.MOVED_OUT]
+    )
+    credit = t[kinds.CREDIT]
+    return {'fee': fee, 'paid': paid, 'credit': credit, 'due': fee - credit - paid}
+
+
+def money_json(money):
+    return {key: str(value) for key, value in money.items()}
+
+
+# ---------------------------------------------------------------- repeat seats
+
+
+@transaction.atomic
+def add_repeat(enrollment, batch, *, user, reason='', on=None, shift=None):
+    """Seat the student again in another batch of the same course, with no new fee.
+
+    Makes a repeat enrollment (repeat_of = the paid one) that is confirmed at
+    once, takes a seat in `batch` and has a fee of 0: no invoice, no payments.
+    The money, paid or due, stays on the first enrollment. Asked on a repeat
+    seat, the repeat is of that seat's first enrollment.
+    """
+    home = _lock(enrollment)
+    if home.repeat_of_id:
+        home = _lock(home.repeat_of)
+    if home.status not in Enrollment.SEAT_STATUSES:
+        raise ActionRefused('Only a confirmed, active or completed enrollment can be repeated.')
+    if batch.course_id != home.course_id:
+        raise ActionRefused(
+            f'{batch.name} is a batch of another course. A repeat is in a batch of '
+            f'{home.course.name}. To take another course, use Change course.'
+        )
+    reason = (reason or '').strip() or f'Repeats {home.course.name} in {batch.name}.'
+    now = timezone.now()
+    repeat = Enrollment.objects.create(
+        lead=home.lead, student=home.student, course=home.course, join_type=home.join_type,
+        repeat_of=home, enrollment_date=timezone.localdate(), status=Enrollment.Status.CONFIRMED,
+        listed_fee=0, agreed_amount=0, branch=home.branch, created_by=user, updated_by=user,
+        sold_by=home.sold_by, confirmed_at=now, remarks=reason,
+    )
+    batch = _take_seat(repeat, batch, kind=Placement.Kind.JOIN, reason=reason, user=user, on=on, shift=shift)
+    EnrollmentHistory.record(
+        enrollment=repeat, action=EnrollmentHistory.Action.REPEAT, reason=reason, performed_by=user,
+        before={}, after={'batch': _code(batch), 'repeat_of': home.pk},
+    )
+    EnrollmentHistory.record(
+        enrollment=home, action=EnrollmentHistory.Action.REPEAT, reason=reason, performed_by=user,
+        before={}, after={'batch': _code(batch), 'repeat': repeat.pk},
+    )
+    return repeat
+
+
+def live_enrollments_of_course(lead_id, course_id, *, exclude=None):
+    """The lead's first (not repeat) enrollments of the course that are pending or live."""
+    rows = Enrollment.objects.filter(
+        lead_id=lead_id, course_id=course_id, repeat_of__isnull=True,
+    ).exclude(status__in=ENDED_STATUSES)
+    if exclude is not None:
+        rows = rows.exclude(pk=exclude.pk)
+    return rows
+
+
+# ---------------------------------------------------------------- change course
+
+
+def course_change_figures(enrollment, course, join_type, standard_discount=0, additional_discount=0):
+    """What Change course would do with the money. Refuses a price that can't be.
+
+    paid: what counts as paid on the old enrollment (payments less refunds,
+    plus its own credit from an earlier change). listed / net: the new
+    course's price for join_type, and less the discounts. credit: the part of
+    paid that counts toward the new course (no more than the new fee, nor than
+    the old fee). left_to_pay: net - credit. moved_out: the part of the old
+    fee dropped, so the old course closes at what moved. extra_on_old: paid
+    beyond the credit; it stays on the old course, to refund.
+    """
+    from apps.lead.emails import npr
+
+    standard_discount = Decimal(standard_discount or 0)
+    additional_discount = Decimal(additional_discount or 0)
+    old = money_of(enrollment)
+    paid = old['paid'] + old['credit']
+    listed = course.price_for(join_type)
+    if listed is None:
+        if join_type == JoinType.JRP:
+            raise ActionRefused(f'{course.name} has no JRP price. Set its JRP amount on the course first.')
+        raise ActionRefused(f'{course.name} has no price. Set its full amount on the course first.')
+    if standard_discount < 0 or additional_discount < 0:
+        raise ActionRefused("A discount can't be below 0.")
+    if standard_discount + additional_discount > listed:
+        raise ActionRefused(f'The discounts add up to more than the listed fee ({npr(listed)}).')
+    net = listed - standard_discount - additional_discount
+    credit = max(min(paid, net, old['fee']), Decimal('0'))
+    return {
+        'old_fee': old['fee'],
+        'paid': paid,
+        'listed': listed,
+        'standard_discount': standard_discount,
+        'additional_discount': additional_discount,
+        'net': net,
+        'credit': credit,
+        'left_to_pay': net - credit,
+        'moved_out': max(old['fee'] - credit, Decimal('0')),
+        'extra_on_old': max(paid - credit, Decimal('0')),
+    }
+
+
+@transaction.atomic
+def change_course(
+    enrollment, *, course, reason, user, batch=None, shift=None, join_type=None,
+    standard_discount=0, additional_discount=0, due_dates=None,
+):
+    """Move a student to another course. What they paid stays on the old course
+    and counts toward the new one.
+
+    The old enrollment becomes transferred: it leaves its seat (its repeat
+    seats are cancelled), and a moved_out money entry drops the part of its
+    fee that wasn't paid, so it closes at what was paid. Its payments stay
+    where they are and keep counting for its batch.
+
+    The new enrollment (changed_from = the old one) has the new course's
+    price for join_type (normal or JRP; an OTJ student stays OTJ with a fee
+    of 0), less the discounts, and a credit money entry for what was paid,
+    up to its fee. It is confirmed at once, without a new payment, and takes
+    a seat in `batch` when one is given. Paid beyond the new fee stays on the
+    old course as money we owe the student.
+    """
+    old = _lock(enrollment)
+    if old.repeat_of_id:
+        raise ActionRefused(
+            'This is a repeat seat. Cancel it, or change the course on the first enrollment.'
+        )
+    if old.status not in Enrollment.SEAT_STATUSES:
+        raise ActionRefused('Only a confirmed, active or completed enrollment can change course.')
+    if course.pk == old.course_id:
+        raise ActionRefused('They already take this course. To change the batch, use Move.')
+    if old.join_type == JoinType.OTJ:
+        join_type = JoinType.OTJ
+    elif join_type == JoinType.OTJ:
+        raise ActionRefused('Only an OTJ student joins as OTJ. Pick Normal or JRP.')
+    join_type = join_type or old.join_type
+    if batch is not None and batch.course_id != course.pk:
+        raise ActionRefused(f'{batch.name} is a batch of another course. Pick a batch of {course.name}.')
+    if live_enrollments_of_course(old.lead_id, course.pk, exclude=old).exists():
+        raise ActionRefused(f'This student already has an enrollment in {course.name}.')
+    figures = course_change_figures(old, course, join_type, standard_discount, additional_discount)
+    reason = (reason or '').strip()
+    if not reason:
+        raise ActionRefused('Give a reason.')
+
+    old_status, old_batch = old.status, old.current_batch or old.batch
+    for repeat in old.repeats.filter(status__in=Enrollment.SEAT_STATUSES):
+        cancel_enrollment(repeat, reason=f'Course changed to {course.name}: {reason}', user=user)
+    if old.current_batch_id:
+        _free_seat(old, kind=Placement.Kind.LEAVE, reason=f'Changed course to {course.name}: {reason}', user=user)
+    old.status = Enrollment.Status.TRANSFERRED
+    old.updated_by = user
+    old.save(update_fields=['status', 'updated_by', 'updated_at'])
+
+    new = Enrollment.objects.create(
+        lead=old.lead, student=old.student, course=course, batch=batch,
+        shift=shift if shift is not None and batch is not None and shift.course_batch_id == batch.pk else None,
+        join_type=join_type, changed_from=old, enrollment_date=timezone.localdate(),
+        status=Enrollment.Status.PENDING, listed_fee=figures['listed'],
+        standard_discount=figures['standard_discount'], additional_discount=figures['additional_discount'],
+        agreed_amount=figures['net'], branch=old.branch, created_by=user, updated_by=user,
+        sold_by=old.sold_by, remarks=f'Changed from {old.course.name}: {reason}',
+    )
+    if figures['moved_out'] > 0:
+        Adjustment.objects.create(
+            enrollment=old, kind=Adjustment.Kind.MOVED_OUT, amount=figures['moved_out'],
+            reason=f'Moved to {course.name}. The part not paid is dropped. {reason}',
+            linked_enrollment=new, created_by=user,
+        )
+    if figures['credit'] > 0:
+        Adjustment.objects.create(
+            enrollment=new, kind=Adjustment.Kind.CREDIT, amount=figures['credit'],
+            reason=f'Paid on {old.course.name}.', linked_enrollment=old, created_by=user,
+        )
+    money = {key: str(figures[key]) for key in ('paid', 'credit', 'moved_out', 'extra_on_old', 'left_to_pay')}
+    EnrollmentHistory.record(
+        enrollment=old, action=EnrollmentHistory.Action.CHANGE_COURSE, reason=reason, performed_by=user,
+        before={'status': old_status, 'course': old.course.name, 'batch': _code(old_batch)},
+        after={'status': old.status, 'course': course.name, 'enrollment': new.pk, **money},
+    )
+    new = confirm_enrollment(new, user=user, due_dates=due_dates, require_payment=False)
+    EnrollmentHistory.record(
+        enrollment=new, action=EnrollmentHistory.Action.CHANGE_COURSE, reason=reason, performed_by=user,
+        before={'course': old.course.name, 'enrollment': old.pk},
+        after={'course': course.name, 'batch': _code(new.current_batch), 'join_type': join_type, **money},
+    )
+    return new

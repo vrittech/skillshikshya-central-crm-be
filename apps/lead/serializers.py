@@ -17,7 +17,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
+    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact, JoinType,
 )
 
 
@@ -359,13 +359,29 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
+    # Change course: paid on the earlier course and counted here, and the
+    # part of this course's fee dropped when the student left it.
+    credits_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    moved_out_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    join_type_display = serializers.CharField(source='get_join_type_display', read_only=True)
+    is_repeat = serializers.BooleanField(read_only=True)
+    # A repeat seat: the first enrollment, which holds the money.
+    repeat_of_batch_name = serializers.CharField(source='repeat_of.batch.name', read_only=True, default=None)
+    repeats = serializers.SerializerMethodField()
+    changed_from_course_name = serializers.CharField(source='changed_from.course.name', read_only=True, default=None)
+    changed_to = serializers.SerializerMethodField()
+    # OTJ: the partner and OTJ batch paying for this student.
+    otj = serializers.SerializerMethodField()
 
     PRICE_FIELDS = ('listed_fee', 'standard_discount', 'additional_discount', 'agreed_amount')
 
     class Meta:
         model = Enrollment
         exclude = ['branch']
+        extra_kwargs = {'agreed_amount': {'required': False}}
         read_only_fields = [
+            # Made only by Add repeat and Change course.
+            'repeat_of', 'changed_from',
             # The student is linked by Confirm enrollment, never by hand, and
             # the seat changes only through the seat actions.
             'lead', 'student', 'current_batch',
@@ -421,6 +437,35 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             i.type == 'enrollment' and i.status == 'active' for i in obj.invoices.all()
         )
 
+    def get_repeats(self, obj):
+        """Repeat seats of this enrollment that are live: [{id, batch, batch_name, status}]."""
+        if not obj.pk:
+            return []
+        return [
+            {'id': r.id, 'batch': r.current_batch_id or r.batch_id,
+             'batch_name': (r.current_batch or r.batch).name if (r.current_batch_id or r.batch_id) else None,
+             'status': r.status}
+            for r in obj.repeats.select_related('batch', 'current_batch').exclude(status='cancelled')
+        ]
+
+    def get_changed_to(self, obj):
+        """The enrollment Change course made from this one: {id, course_name}, or None."""
+        if not obj.pk:
+            return None
+        new = obj.changed_to.select_related('course').order_by('-id').first()
+        return {'id': new.id, 'course': new.course_id, 'course_name': new.course.name} if new else None
+
+    def get_otj(self, obj):
+        if obj.join_type != JoinType.OTJ or not obj.pk:
+            return None
+        member = obj.otj_members.select_related('otj_batch__partner').first()
+        if member is None:
+            return None
+        return {
+            'member': member.id, 'otj_batch': member.otj_batch_id, 'otj_batch_name': member.otj_batch.name,
+            'partner': member.otj_batch.partner_id, 'partner_name': member.otj_batch.partner.name,
+        }
+
     def get_seat_state(self, obj):
         """'seated', 'paused' or 'none'. Uses the prefetched seat history."""
         if obj.current_batch_id:
@@ -431,23 +476,50 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     def _changed(self, attrs, field):
         return field in attrs and attrs[field] != getattr(self.instance, field)
 
-    def _listed_fee_from_course(self, attrs):
-        """A new enrollment, or a new course, takes the price set on the course."""
-        if self.instance is not None and not self._changed(attrs, 'course'):
+    def _join_type_of_lead(self, attrs):
+        """A new enrollment with no join type takes the lead's (Normal, JRP or OTJ)."""
+        if self.instance is not None or 'join_type' in attrs:
             return
-        course = attrs.get('course')
+        view = self.context.get('view')
+        lead_pk = getattr(view, 'kwargs', {}).get('lead_pk') if view is not None else None
+        join_type = Lead._base_manager.filter(pk=lead_pk).values_list('join_type', flat=True).first()
+        attrs['join_type'] = join_type or JoinType.NORMAL
+
+    def _listed_fee_from_course(self, attrs):
+        """A new enrollment, or a new course or join type, takes the course's price for the join type.
+
+        Normal: the full amount. JRP: the JRP amount. OTJ: 0, with no
+        discounts, because the partner pays (apps.otj).
+        """
+        if self.instance is not None and not (self._changed(attrs, 'course') or self._changed(attrs, 'join_type')):
+            return
+        course = attrs.get('course', getattr(self.instance, 'course', None))
+        join_type = attrs.get('join_type', getattr(self.instance, 'join_type', JoinType.NORMAL))
         if course is None:
             return
         if self.instance is not None and not self._price_is_open():
-            raise serializers.ValidationError({'course': (
+            field = 'course' if self._changed(attrs, 'course') else 'join_type'
+            raise serializers.ValidationError({field: (
                 'Something is paid on this enrollment, so its course and price are fixed. '
                 'Cancel it with a reason and add a new one.'
             )})
-        if course.full_amount is None:
+        price = course.price_for(join_type)
+        if price is None:
+            if join_type == JoinType.JRP:
+                raise serializers.ValidationError(
+                    {'join_type': 'This course has no JRP price. Set its JRP amount on the course first.'}
+                )
             raise serializers.ValidationError(
                 {'course': 'This course has no price. Set its full amount on the course first.'}
             )
-        attrs['listed_fee'] = course.full_amount
+        attrs['listed_fee'] = price
+        if join_type == JoinType.OTJ:
+            attrs['standard_discount'] = attrs['additional_discount'] = attrs['agreed_amount'] = Decimal('0')
+        elif self.instance is None and 'agreed_amount' not in attrs:
+            # Left out: the listed fee less the discounts.
+            attrs['agreed_amount'] = (
+                price - Decimal(attrs.get('standard_discount') or 0) - Decimal(attrs.get('additional_discount') or 0)
+            )
 
     def _check_price(self, attrs):
         """Discounts and the agreed amount stay within the listed fee.
@@ -515,10 +587,17 @@ class EnrollmentSerializer(serializers.ModelSerializer):
                 )
             if self._changed(attrs, 'sold_by'):
                 errors['sold_by'] = 'Use Change counselor and give a reason.'
+            if self._changed(attrs, 'join_type'):
+                errors['join_type'] = (
+                    'Normal, JRP or OTJ is fixed once the enrollment is confirmed. Use Change course.'
+                )
             if errors:
                 raise serializers.ValidationError(errors)
 
+        self._join_type_of_lead(attrs)
         self._listed_fee_from_course(attrs)
+        if self.instance is None and 'agreed_amount' not in attrs:
+            raise serializers.ValidationError({'agreed_amount': 'This field is required.'})
         self._check_price(attrs)
         self._check_shift(attrs)
 
@@ -667,14 +746,18 @@ class AdjustmentSerializer(serializers.ModelSerializer):
         max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
     )
     reason = serializers.CharField()
+    # Staff add only these; credit and moved_out come from Change course.
+    kind = serializers.ChoiceField(choices=[(k.value, k.label) for k in Adjustment.BY_HAND])
+    linked_course_name = serializers.CharField(source='linked_enrollment.course.name', read_only=True, default=None)
 
     class Meta:
         model = Adjustment
         fields = [
             'id', 'enrollment', 'kind', 'kind_display', 'amount', 'reason',
+            'linked_enrollment', 'linked_course_name',
             'created_by', 'created_by_name', 'created_at',
         ]
-        read_only_fields = ['id', 'enrollment', 'created_by', 'created_at']
+        read_only_fields = ['id', 'enrollment', 'linked_enrollment', 'created_by', 'created_at']
 
 
 class ReminderLogSerializer(serializers.ModelSerializer):
@@ -850,6 +933,9 @@ class LeadListSerializer(serializers.ModelSerializer):
     sector_name = serializers.CharField(source='sector.name', read_only=True, default=None)
     # walk_in, counseling, social, website or other (apps/lead/origin.py).
     origin = serializers.SerializerMethodField()
+    join_type_display = serializers.CharField(source='get_join_type_display', read_only=True)
+    # OTJ: [{member, otj_batch, otj_batch_name, partner, partner_name, fee}].
+    otj = serializers.SerializerMethodField()
     # B2B: the people at the organization (prefetched in position order) and
     # when it was last emailed from the CRM (annotated on the lead list).
     contacts_count = serializers.SerializerMethodField()
@@ -873,6 +959,15 @@ class LeadListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Lead
         exclude = ['branch']
+
+    def get_otj(self, obj):
+        """OTJ leads: the partner and OTJ batch(es) they belong to, newest first. Uses the prefetch."""
+        rows = sorted(obj.otj_memberships.all(), key=lambda m: m.created_at, reverse=True)
+        return [
+            {'member': m.id, 'otj_batch': m.otj_batch_id, 'otj_batch_name': m.otj_batch.name,
+             'partner': m.otj_batch.partner_id, 'partner_name': m.otj_batch.partner.name, 'fee': str(m.fee)}
+            for m in rows
+        ]
 
     @staticmethod
     def _last_other(obj):
@@ -1031,6 +1126,8 @@ class LeadSerializer(serializers.ModelSerializer):
     call_count = serializers.SerializerMethodField()
     next_followup = serializers.SerializerMethodField()
     enrollment_summary = serializers.SerializerMethodField()
+    join_type_display = serializers.CharField(source='get_join_type_display', read_only=True)
+    otj = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
@@ -1043,6 +1140,15 @@ class LeadSerializer(serializers.ModelSerializer):
 
     def get_origin(self, obj):
         return lead_origin(obj)
+
+    def get_otj(self, obj):
+        """OTJ leads: the partner and OTJ batch(es) they belong to, newest first. Uses the prefetch."""
+        rows = sorted(obj.otj_memberships.all(), key=lambda m: m.created_at, reverse=True)
+        return [
+            {'member': m.id, 'otj_batch': m.otj_batch_id, 'otj_batch_name': m.otj_batch.name,
+             'partner': m.otj_batch.partner_id, 'partner_name': m.otj_batch.partner.name, 'fee': str(m.fee)}
+            for m in rows
+        ]
 
     def get_on_ledger(self, obj):
         from apps.lead.ledger import on_ledger

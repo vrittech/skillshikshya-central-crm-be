@@ -15,6 +15,19 @@ from apps.workspace.scoping import (
 )
 
 
+class JoinType(models.TextChoices):
+    """How a person joins a course, which decides the price.
+
+    normal pays the course's full amount, jrp (Job Ready Program) pays its
+    JRP price (Course.jrp_amount), and otj (on the job) is paid for by a
+    partner college or company in bulk (apps.otj), so the student pays nothing.
+    """
+
+    NORMAL = 'normal', 'Normal'
+    JRP = 'jrp', 'JRP'
+    OTJ = 'otj', 'OTJ'
+
+
 class LearningMode(models.Model):
     name = models.CharField(max_length=255)
     code = models.CharField(max_length=50, unique=True, null=True, blank=True)
@@ -364,6 +377,9 @@ class Lead(models.Model):
     # B2B: the lead is an organization (full_name is its name).
     sector = models.ForeignKey(Sector, on_delete=models.PROTECT, null=True, blank=True, related_name='leads')
     website = models.CharField(max_length=255, blank=True, default='')
+    # Normal, JRP or OTJ: how the lead would join. A new enrollment takes it
+    # unless one is picked. OTJ leads come from a partner's OTJ batch (apps.otj).
+    join_type = models.CharField(max_length=10, choices=JoinType.choices, default=JoinType.NORMAL, db_index=True)
     is_converted = models.BooleanField(default=False)
     is_archived = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)
@@ -807,6 +823,19 @@ class Enrollment(models.Model):
     status = models.CharField(
         max_length=15, choices=Status.choices, default=Status.PENDING,
     )
+    # Normal, JRP or OTJ. Sets the listed fee: the course's full amount, its
+    # JRP price, or 0 for OTJ (the partner pays, see apps.otj).
+    join_type = models.CharField(max_length=10, choices=JoinType.choices, default=JoinType.NORMAL, db_index=True)
+    # A repeat seat: the student sits the same course again in another batch.
+    # No fee of its own; money stays on the enrollment it repeats (repeat_of).
+    repeat_of = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='repeats',
+    )
+    # Made by Change course from this older enrollment. What was paid there
+    # counts here as a credit (Adjustment kind credit).
+    changed_from = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='changed_to',
+    )
     listed_fee = models.DecimalField(max_digits=12, decimal_places=2)
     standard_discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     additional_discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
@@ -874,10 +903,25 @@ class Enrollment(models.Model):
         return self.adjustment_totals()[Adjustment.Kind.REFUND]
 
     @property
+    def credits_total(self):
+        """Paid on an earlier course and counted here (Change course)."""
+        return self.adjustment_totals()[Adjustment.Kind.CREDIT]
+
+    @property
+    def moved_out_total(self):
+        """The part of the fee dropped when the student changed to another course."""
+        return self.adjustment_totals()[Adjustment.Kind.MOVED_OUT]
+
+    @property
+    def is_repeat(self):
+        return self.repeat_of_id is not None
+
+    @property
     def remaining_amount(self):
         """What the student owes now. Below 0 means we owe them (credit).
 
-        agreed + extra charges - discounts - write-offs - paid + refunds
+        agreed + extra charges - discounts - write-offs - moved out - credit
+        from an earlier course - paid + refunds
         """
         t = self.adjustment_totals()
         return (
@@ -885,6 +929,8 @@ class Enrollment(models.Model):
             + t[Adjustment.Kind.EXTRA_CHARGE]
             - t[Adjustment.Kind.DISCOUNT]
             - t[Adjustment.Kind.WRITE_OFF]
+            - t[Adjustment.Kind.MOVED_OUT]
+            - t[Adjustment.Kind.CREDIT]
             - self.total_paid
             + t[Adjustment.Kind.REFUND]
         )
@@ -1043,9 +1089,23 @@ class Adjustment(models.Model):
         DISCOUNT = 'discount', 'Discount'
         WRITE_OFF = 'write_off', 'Write-off'
         REFUND = 'refund', 'Refund'
+        # Made only by Change course (services.change_course), never by hand:
+        # credit on the new course is what was paid on the old one; moved_out
+        # on the old course drops the rest of its fee, so it closes at what
+        # was paid.
+        CREDIT = 'credit', 'Paid on earlier course'
+        MOVED_OUT = 'moved_out', 'Moved to another course'
+
+    # The kinds staff add by hand on Money entries.
+    BY_HAND = (Kind.EXTRA_CHARGE, Kind.DISCOUNT, Kind.WRITE_OFF, Kind.REFUND)
 
     enrollment = models.ForeignKey(
         Enrollment, on_delete=models.PROTECT, related_name='adjustments',
+    )
+    # Change course: on a credit, the old enrollment the money was paid on;
+    # on a moved_out, the new enrollment the student went to.
+    linked_enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.PROTECT, null=True, blank=True, related_name='linked_adjustments',
     )
     kind = models.CharField(max_length=15, choices=Kind.choices)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
@@ -1111,6 +1171,8 @@ class EnrollmentHistory(models.Model):
         REFUND = 'refund', 'Refund'
         WRITE_OFF = 'write_off', 'Write-off'
         VOID_PAYMENT = 'void_payment', 'Void payment'
+        # A payment removed for good (apps.lead.hard_delete.delete_payment).
+        DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
@@ -1123,6 +1185,10 @@ class EnrollmentHistory(models.Model):
         MOVE_BRANCH = 'move_branch', 'Moved branch'
         CHANGE_AGENT = 'change_agent', 'Counselor changed'
         CHANGE_ACCOUNT = 'change_account', 'Payment account changed'
+        # Change course: on both the old and the new enrollment.
+        CHANGE_COURSE = 'change_course', 'Course changed'
+        # A repeat seat was added for this enrollment in another batch.
+        REPEAT = 'repeat', 'Repeat seat'
         # Fields edited on the enrollment form (apps.lead.edit_history).
         EDIT = 'edit', 'Enrollment edited'
 
