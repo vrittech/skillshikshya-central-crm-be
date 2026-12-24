@@ -44,22 +44,26 @@ class OtjBatchSerializer(serializers.ModelSerializer):
     partner = serializers.PrimaryKeyRelatedField(queryset=Partner.objects.all())
     partner_name = serializers.CharField(source='partner.name', read_only=True)
     totals = serializers.SerializerMethodField()
-    # Members sitting in a course batch now.
+    # Members given a course (with or without a course batch), and those sitting in a course batch.
     assigned_count = serializers.SerializerMethodField()
+    seated_count = serializers.SerializerMethodField()
 
     class Meta:
         model = OtjBatch
         fields = [
             'id', 'partner', 'partner_name', 'name', 'start_date', 'end_date', 'fee_per_student', 'status',
-            'notes', 'totals', 'assigned_count', 'created_at', 'updated_at',
+            'completed_at', 'notes', 'totals', 'assigned_count', 'seated_count', 'created_at', 'updated_at',
         ]
-        read_only_fields = ['created_at', 'updated_at']
+        read_only_fields = ['completed_at', 'created_at', 'updated_at']
 
     def get_totals(self, obj):
         return services.totals_json(services.totals(obj.members.all()))
 
     def get_assigned_count(self, obj):
-        return obj.members.filter(enrollment__current_batch__isnull=False).count()
+        return obj.members.filter(services.HAS_COURSE).count()
+
+    def get_seated_count(self, obj):
+        return obj.members.filter(services.HAS_COURSE, enrollment__current_batch__isnull=False).count()
 
     def validate(self, attrs):
         if attrs.get('fee_per_student') is not None and attrs['fee_per_student'] < 0:
@@ -160,9 +164,44 @@ class AddManySerializer(serializers.Serializer):
 
 
 class AssignSerializer(serializers.Serializer):
-    course_batch = serializers.PrimaryKeyRelatedField(queryset=CourseBatch.objects.all())
+    """A course, and optionally one of its batches. The course can be left out when a batch is given."""
+
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all(), required=False, allow_null=True)
+    course_batch = serializers.PrimaryKeyRelatedField(
+        queryset=CourseBatch.objects.all(), required=False, allow_null=True,
+    )
     shift = serializers.PrimaryKeyRelatedField(queryset=BatchShift.objects.all(), required=False, allow_null=True)
     reason = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        course, batch = attrs.get('course'), attrs.get('course_batch')
+        if course is None and batch is None:
+            raise serializers.ValidationError({'course': 'Pick a course.'})
+        if course is not None and batch is not None and batch.course_id != course.pk:
+            raise serializers.ValidationError({'course_batch': f'{batch.name} is not a batch of {course.name}.'})
+        if batch is None and attrs.get('shift') is not None:
+            raise serializers.ValidationError({'shift': 'Pick a batch to pick its shift.'})
+        attrs['course'] = course or batch.course
+        return attrs
+
+
+class MembersSerializer(serializers.Serializer):
+    """Bulk actions on ticked members of one OTJ batch."""
+
+    members = serializers.ListField(child=serializers.IntegerField(), allow_empty=False)
+
+    def validate_members(self, value):
+        if len(set(value)) != len(value):
+            raise serializers.ValidationError('A student is in the list twice.')
+        return value
+
+
+class AssignManySerializer(MembersSerializer, AssignSerializer):
+    pass
+
+
+class UnassignManySerializer(MembersSerializer):
+    reason = serializers.CharField()
 
 
 class ReasonSerializer(serializers.Serializer):

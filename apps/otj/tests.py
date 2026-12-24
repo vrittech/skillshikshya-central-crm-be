@@ -223,7 +223,7 @@ class OtjHistoryTests(OtjBase):
         rows = self._timeline(member.lead_id, 'otj')
         titles = [r['title'] for r in rows]
         self.assertEqual(titles, [
-            'Taken out of the course batch', 'Put in a course batch', 'OTJ fee changed', 'Added to OTJ batch',
+            'Taken out of the course', 'Given a course', 'OTJ fee changed', 'Added to OTJ batch',
         ])
         self.assertIn('Texas College · BIT 2026', rows[-1]['detail'])
         self.assertEqual(rows[2]['before'], {'Fee': '15000.00'})
@@ -259,3 +259,180 @@ class OtjHistoryTests(OtjBase):
 
         self.assertEqual(HISTORY_KIND[EnrollmentHistory.Action.REPEAT], 'batch')
         self.assertEqual(HISTORY_KIND[EnrollmentHistory.Action.CHANGE_COURSE], 'enrollment')
+
+
+class OtjCourseOnlyTests(OtjBase):
+    """A member can be given a course with no course batch yet."""
+
+    def setUp(self):
+        super().setUp()
+        self.member = self._member(name='Asha Rai', phone='9800000001')
+
+    def _assign(self, **body):
+        return self.client.post(f'/api/otj-members/{self.member.id}/assign/', body, format='json')
+
+    def test_course_only_makes_an_otj_student_with_no_seat(self):
+        data = self._ok(self._assign(course=self.python.id))
+        self.assertEqual(data['enrollment']['course'], self.python.id)
+        self.assertIsNone(data['enrollment']['current_batch'])
+        enrollment = Enrollment.objects.get(pk=data['enrollment']['id'])
+        self.assertEqual((enrollment.join_type, enrollment.agreed_amount, enrollment.status), ('otj', 0, 'confirmed'))
+        self.assertIsNone(enrollment.batch_id)
+        self.assertTrue(Lead.objects.get(pk=self.member.lead_id).is_converted)
+        ob = self._ok(self.client.get(f"/api/otj-batches/{self.ob['id']}/"))
+        self.assertEqual((ob['assigned_count'], ob['seated_count']), (1, 0))
+        url = f"/api/otj-members/?otj_batch={self.ob['id']}"
+        self.assertEqual(self._ok(self.client.get(url + '&assigned=true'))['count'], 1)
+        self.assertEqual(self._ok(self.client.get(url + '&seated=false'))['count'], 1)
+        self.assertEqual(self._ok(self.client.get(url + '&seated=true'))['count'], 0)
+
+    def test_batch_later_seats_the_same_enrollment(self):
+        first = self._ok(self._assign(course=self.python.id))['enrollment']['id']
+        self._refused(self._assign(course=self.python.id), 'already takes Python')
+        data = self._ok(self._assign(course=self.python.id, course_batch=self.py14.id))
+        self.assertEqual((data['enrollment']['id'], data['enrollment']['current_batch']), (first, self.py14.id))
+
+    def test_course_only_to_another_course_changes_course(self):
+        self._ok(self._assign(course=self.python.id))
+        data = self._ok(self._assign(course=self.java.id))
+        self.assertEqual(data['enrollment']['course_name'], 'Java')
+        self.assertIsNone(data['enrollment']['current_batch'])
+
+    def test_course_and_batch_must_match(self):
+        java1 = self._batch('Java 1', seats=5, course=self.java)
+        self._refused(self._assign(course=self.python.id, course_batch=java1.id), 'not a batch of Python')
+        self._refused(self._assign(), 'Pick a course')
+
+    def test_history_says_course_with_no_batch(self):
+        self._ok(self._assign(course=self.python.id))
+        rows = self._ok(self.client.get(f'/api/leads/{self.member.lead_id}/timeline/?kind=otj'))['results']
+        self.assertEqual(rows[0]['title'], 'Given a course')
+        self.assertEqual(rows[0]['after'], {'Course': 'Python', 'Batch': ''})
+
+
+class OtjBulkTests(OtjBase):
+    """Ticked rows of the OTJ batch table: assign, take out of the course, remove."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self._member(name='Asha Rai', phone='9800000001')
+        self.b = self._member(name='Bikash KC', phone='9800000002')
+        self.c = self._member(name='Chandra Lama', phone='9800000003')
+        self.url = f"/api/otj-batches/{self.ob['id']}/"
+
+    def _post(self, action, **body):
+        return self.client.post(self.url + action + '/', body, format='json')
+
+    def test_assign_many_course_only_then_batch(self):
+        data = self._ok(self._post('assign-many', members=[self.a.id, self.b.id], course=self.python.id))
+        self.assertEqual((data['assigned'], data['skipped']), (2, []))
+        self.assertEqual([m['enrollment']['course'] for m in data['members']], [self.python.id] * 2)
+        # Again with a batch: the course stays, they get seats; the one already seated is skipped.
+        self._ok(self._post('assign-many', members=[self.a.id], course=self.python.id, course_batch=self.py14.id))
+        data = self._ok(self._post('assign-many', members=[self.a.id, self.b.id, self.c.id],
+                                   course_batch=self.py14.id))
+        self.assertEqual(data['assigned'], 2)
+        self.assertEqual(data['skipped'], [{'member': self.a.id, 'name': 'Asha Rai'}])
+        self.assertEqual(len(self._roster(self.py14)['seated']), 3)
+
+    def test_assign_many_is_all_or_nothing(self):
+        small = self._batch('Python 16', seats=2)
+        self._refused(self._post('assign-many', members=[self.a.id, self.b.id, self.c.id], course_batch=small.id),
+                      'Chandra Lama')
+        self.assertFalse(OtjMember.objects.filter(enrollment__isnull=False).exists())
+        self.assertEqual(self._roster(small)['seated'], [])
+
+    def test_members_of_another_batch_are_refused(self):
+        other = self._ok(self.client.post('/api/otj-batches/', {
+            'partner': self.partner['id'], 'name': 'BIM 2026',
+        }, format='json'), 201)
+        self._refused(self.client.post(f"/api/otj-batches/{other['id']}/assign-many/",
+                                       {'members': [self.a.id], 'course': self.python.id}, format='json'),
+                      'not in BIM 2026')
+        self._refused(self._post('assign-many', members=[self.a.id, self.a.id], course=self.python.id), 'twice')
+
+    def test_unassign_many_and_remove_many(self):
+        self._ok(self._post('assign-many', members=[self.a.id, self.b.id], course=self.python.id))
+        self._refused(self._post('remove-many', members=[self.a.id, self.c.id]), 'Asha Rai')
+        self.assertEqual(OtjMember.objects.count(), 3)
+        self._refused(self._post('unassign-many', members=[self.a.id]), 'required')
+        data = self._ok(self._post('unassign-many', members=[self.a.id, self.b.id, self.c.id], reason='Left'))
+        self.assertEqual(data['unassigned'], 2)
+        self.assertEqual(data['skipped'], [{'member': self.c.id, 'name': 'Chandra Lama'}])
+        data = self._ok(self._post('remove-many', members=[self.a.id, self.b.id, self.c.id]))
+        self.assertEqual(data['removed'], 3)
+        self.assertFalse(OtjMember.objects.exists())
+
+    def test_bulk_needs_the_rights(self):
+        user = self._user('Counselor')
+        self._as(user)
+        response = self._post('assign-many', members=[self.a.id], course=self.python.id)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self._post('remove-many', members=[self.a.id]).status_code, 403)
+
+
+class OtjCompletedOnLedgerTests(OtjBase):
+    """Members of a completed OTJ batch show on the leads' Ledger page."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self._member(name='Asha Rai', phone='9800000001')
+        self.b = self._member(name='Bikash KC', phone='9800000002')
+        self._ok(self.client.post(f'/api/otj-members/{self.a.id}/assign/', {'course': self.python.id}, format='json'))
+
+    def _complete(self, status='completed'):
+        return self._ok(self.client.patch(f"/api/otj-batches/{self.ob['id']}/", {'status': status}, format='json'))
+
+    def _ledger(self, query=''):
+        return self._ok(self.client.get('/api/leads/ledger/' + query))
+
+    def test_completed_batch_members_are_on_ledger_students_too(self):
+        self.assertEqual(self._ledger()['count'], 0)
+        ob = self._complete()
+        self.assertIsNotNone(ob['completed_at'])
+        rows = self._ledger()['results']
+        self.assertEqual({r['id'] for r in rows}, {self.a.lead_id, self.b.lead_id})
+        row = next(r for r in rows if r['id'] == self.a.lead_id)
+        self.assertEqual(row['ledger_source'], 'otj')
+        self.assertTrue(row['is_student'])
+        self.assertEqual(row['otj']['partner_name'], 'Texas College')
+        self.assertEqual(row['otj']['otj_batch_name'], 'BIT 2026')
+        self.assertIsNotNone(row['ledger_date'])
+        self.assertIsNone(row['sheet'])
+        options = self._ok(self.client.get('/api/leads/ledger-options/'))
+        self.assertEqual((options['total'], options['sheet'], options['otj_completed']), (2, 0, 2))
+        self.assertEqual(self._ledger('?ledger_source=sheet')['count'], 0)
+        self.assertEqual(self._ledger('?ledger_source=otj')['count'], 2)
+
+    def test_reopened_or_closed_batch_leaves_ledger(self):
+        self._complete()
+        ob = self._complete('running')
+        self.assertIsNone(ob['completed_at'])
+        self.assertEqual(self._ledger()['count'], 0)
+        self._complete('closed')
+        self.assertEqual(self._ledger()['count'], 0)
+
+    def test_completed_batch_takes_no_one_but_payments_go_on(self):
+        self._complete()
+        self._refused(self._add(name='Late', phone='9800000009'), 'is completed')
+        self._ok(self._pay([{'member': self.a.id, 'amount': '5000'}]), 201)
+
+    def test_sheet_leads_stay_and_newest_comes_first(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        old = self._lead()
+        Lead.objects.filter(pk=old.pk).update(ledger_at=timezone.now() - timedelta(days=30))
+        sheet_student = self._lead()
+        Lead.objects.filter(pk=sheet_student.pk).update(ledger_at=timezone.now(), is_converted=True)
+        self._complete()
+        rows = self._ledger()['results']
+        # Sheet leads that became students stay off; completed OTJ students (newer) come first.
+        self.assertEqual([r['id'] for r in rows][-1], old.id)
+        self.assertNotIn(sheet_student.id, [r['id'] for r in rows])
+        self.assertEqual(rows[-1]['ledger_source'], 'sheet')
+        self.assertEqual(self._ledger('?ledger_source=sheet')['count'], 1)
+        # The leads list's Ledger filter still means the old sheet only.
+        self.assertEqual(self._ok(self.client.get('/api/leads/?ledger=true'))['count'], 1)
+        self.assertEqual(self.client.get('/api/leads/ledger/export/').status_code, 200)

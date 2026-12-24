@@ -1,7 +1,7 @@
 """Email templates › Automatic and Design: the switches, words, CC and look of the CRM's emails."""
 from django.contrib.auth import get_user_model
 from django.core import mail
-from django.test import override_settings
+from django.test import TestCase, override_settings
 from rest_framework import status
 
 from apps.global_config.models import AutoEmail, EmailDesign, EmailLog
@@ -254,3 +254,20 @@ class AutoEmailTests(SeatTestBase):
             res = self.client.post('/api/emails/preview/', {'kind': row['kind']}, format='json')
             self.assertEqual(res.status_code, status.HTTP_200_OK, row['kind'])
             self.assertNotIn('{{', res.data['html'], row['kind'])
+
+
+class TeamsEmailRowsTests(TestCase):
+    """The two Teams emails leave out the class time and start date; the others keep them."""
+
+    def test_sample_teams_emails_have_no_class_time_or_start(self):
+        from apps.global_config.models import EmailLog
+        from apps.lead.email_setup import sample_email
+
+        for kind in (EmailLog.Kind.TEAMS_ACCOUNT, EmailLog.Kind.TEAMS_PENDING):
+            _, html, text = sample_email(kind)
+            self.assertNotIn('Class time', html, kind)
+            self.assertNotIn('Starts on', html, kind)
+            self.assertIn('Batch', html, kind)
+        _, html, _ = sample_email(EmailLog.Kind.ENROLLMENT_CONFIRMED)
+        self.assertIn('Class time', html)
+        self.assertIn('https://skillshikshya.com/terms-of-service', html)

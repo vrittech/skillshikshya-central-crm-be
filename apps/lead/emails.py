@@ -113,6 +113,15 @@ def batch_rows(enrollment):
     ]
 
 
+# Left out of the two Teams emails ("You're In!" and the welcome without Teams).
+NOT_IN_TEAMS_EMAILS = ('Class time', 'Starts on')
+
+
+def teams_batch_rows(rows):
+    """batch_rows without the class time and start date, for the Teams emails."""
+    return [row for row in rows if row[0] not in NOT_IN_TEAMS_EMAILS]
+
+
 def lead_assigned(lead, *, user=None):
     """To the counselor the lead was given to. Not when they gave it to themselves."""
     counselor = lead.assigned_counselor
@@ -542,7 +551,7 @@ def teams_details(licence, password, *, user=None):
             ('Email Address', recipient(enrollment)),
             ('Phone', _phone(enrollment)),
             ('Course Enrolled', course.name),
-            *batch_rows(enrollment),
+            *teams_batch_rows(batch_rows(enrollment)),
         ],
         **texts,
     }
@@ -575,7 +584,7 @@ def _teams_pending_email(enrollment, note):
                 ('Email Address', recipient(enrollment)),
                 ('Phone', _phone(enrollment)),
                 ('Course Enrolled', course.name),
-                *batch_rows(enrollment),
+                *teams_batch_rows(batch_rows(enrollment)),
             ],
             'money_rows': [
                 ('Amount to Pay', npr(enrollment.agreed_amount)),

@@ -5,9 +5,12 @@ has members: leads, marked join_type otj, with the fee the partner pays for
 each. The partner pays for many members at once (OtjPayment, split per member
 in OtjPaymentLine), never the student.
 
-A member can be put in a course batch (services.assign). That makes an OTJ
-enrollment with a fee of 0, so batch money leaves OTJ out; OTJ money counts
-in revenue from OtjPayment (apps.leadreport revenue, "otj_collected").
+A member can be given a course, with or without a course batch
+(services.assign). That makes an OTJ enrollment with a fee of 0, so batch
+money leaves OTJ out; OTJ money counts in revenue from OtjPayment
+(apps.leadreport revenue, "otj_collected").
+
+Once an OTJ batch is completed, its members show on the leads' Ledger.
 """
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -73,6 +76,9 @@ class OtjBatch(models.Model):
         RUNNING = 'running', 'Running'
         # Takes no new members. Payments can still be recorded.
         CLOSED = 'closed', 'Closed'
+        # The program is over: takes no new members, and its members show on
+        # the leads' Ledger (apps.lead.ledger). Payments can still be recorded.
+        COMPLETED = 'completed', 'Completed'
 
     partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='batches')
     name = models.CharField(max_length=255)
@@ -82,6 +88,8 @@ class OtjBatch(models.Model):
     fee_per_student = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.RUNNING)
     notes = models.TextField(blank=True, default='')
+    # When it was marked completed; cleared when it is opened again.
+    completed_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )
@@ -97,6 +105,18 @@ class OtjBatch(models.Model):
 
     def __str__(self):
         return f'{self.partner.name} · {self.name}'
+
+    def save(self, *args, **kwargs):
+        from django.utils import timezone
+
+        if self.status == self.Status.COMPLETED:
+            self.completed_at = self.completed_at or timezone.now()
+        else:
+            self.completed_at = None
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None and 'status' in update_fields:
+            kwargs['update_fields'] = {*update_fields, 'completed_at'}
+        super().save(*args, **kwargs)
 
 
 class OtjMember(models.Model):
@@ -230,8 +250,8 @@ class OtjEvent(models.Model):
         ADDED = 'added', 'Added to OTJ batch'
         REMOVED = 'removed', 'Removed from OTJ batch'
         FEE = 'fee', 'OTJ fee changed'
-        ASSIGNED = 'assigned', 'Put in a course batch'
-        UNASSIGNED = 'unassigned', 'Taken out of the course batch'
+        ASSIGNED = 'assigned', 'Given a course'
+        UNASSIGNED = 'unassigned', 'Taken out of the course'
 
     lead = models.ForeignKey('lead.Lead', on_delete=models.CASCADE, related_name='otj_events')
     kind = models.CharField(max_length=12, choices=Kind.choices)

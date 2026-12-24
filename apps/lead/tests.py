@@ -2710,6 +2710,10 @@ class TeamsLicenceTests(APITestCase):
         self.assertEqual(sent.cc, ['it@x.com'])
         self.assertIn('MS TEAMS ACCESS CREDENTIALS', sent.body)
         self.assertNotIn('VS Code', sent.body)
+        # The batch is named, but not its class time or start date.
+        self.assertIn('Batch', sent.body)
+        self.assertNotIn('Class time', sent.body)
+        self.assertNotIn('Starts on', sent.body)
 
         # A course ticked Coding adds the VS Code guide.
         self.assertEqual(
@@ -2751,6 +2755,9 @@ class TeamsLicenceTests(APITestCase):
         self.assertIn('Pay the first instalment', sent.body)
         self.assertIn('NPR 30,000', sent.body)
         self.assertNotIn('MS TEAMS ACCESS CREDENTIALS', sent.body)
+        self.assertNotIn('Class time', sent.body)
+        self.assertNotIn('Starts on', sent.body)
+        self.assertNotIn('Starts on', preview.data['html'])
         log = EmailLog.objects.get(kind='teams_pending')
         self.assertEqual(log.enrollment_id, student.id)
 
@@ -4390,7 +4397,7 @@ class EmailTests(SeatTestBase):
         self.assertIn('Partial', invoice.body_text)
         self.assertIn('NPR 25,000', invoice.body_text)
         self.assertIn('SkillShikshya Accounts Department.', invoice.body_text)
-        self.assertIn('href="https://admin.skillshikshya.com/terms-&amp;-condition"', invoice.body_html)
+        self.assertIn('href="https://skillshikshya.com/terms-of-service"', invoice.body_html)
         self.assertIn('Terms and Conditions', invoice.body_text)
         [receipt] = self._logs('payment_received')
         self.assertIn('Remaining Balance', receipt.body_text)
@@ -4488,9 +4495,17 @@ class EmailTests(SeatTestBase):
         html = document_html(Invoice.objects.get(enrollment=enrollment, type='enrollment'))
         self.assertIn('PAN/VAT No: 609876543', html)
         self.assertIn('Rupees Thirty Thousand Only', html)
-        self.assertIn('href="https://admin.skillshikshya.com/terms-&amp;-condition"', html)
+        self.assertIn('Terms and Conditions: <a href="https://skillshikshya.com/terms-of-service"', html)
+        # Above "Invoice … · Page 1 of 1" on every page, with the link.
+        self.assertIn('For the refund policy, please follow our <a href="https://skillshikshya.com/terms-of-service"',
+                      html)
+        self.assertIn('This is an auto-generated invoice.', html)
+        self.assertNotIn('computer-generated', html)
         receipt = Invoice.objects.get(enrollment=enrollment, type='payment')
-        self.assertNotIn('Terms and Conditions', document_html(receipt))
+        receipt_html = document_html(receipt)
+        self.assertNotIn('Terms and Conditions', receipt_html)
+        self.assertNotIn('refund policy', receipt_html)
+        self.assertIn('This is an auto-generated receipt.', receipt_html)
 
         self.client.force_authenticate(self.counselor)
         self.assertEqual(self.client.get('/api/settings/organisation/').status_code, 403)
