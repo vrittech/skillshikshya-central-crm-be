@@ -4502,9 +4502,11 @@ class EmailTests(SeatTestBase):
         self.assertIn('This is an auto-generated invoice.', html)
         self.assertNotIn('computer-generated', html)
         receipt = Invoice.objects.get(enrollment=enrollment, type='payment')
+        # The receipt (attached to the payment email) has the same two lines.
         receipt_html = document_html(receipt)
-        self.assertNotIn('Terms and Conditions', receipt_html)
-        self.assertNotIn('refund policy', receipt_html)
+        self.assertIn('Terms and Conditions: <a href="https://skillshikshya.com/terms-of-service"', receipt_html)
+        self.assertIn('For the refund policy, please follow our <a href="https://skillshikshya.com/terms-of-service"',
+                      receipt_html)
         self.assertIn('This is an auto-generated receipt.', receipt_html)
 
         self.client.force_authenticate(self.counselor)

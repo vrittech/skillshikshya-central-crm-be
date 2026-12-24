@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-{% if terms_url and not is_receipt %}<div class="refund">For the refund policy, please follow our <a href="{{ terms_url }}" class="brand">Terms and Conditions</a>.</div>{% endif %}
+{% if terms_url %}<div class="refund">For the refund policy, please follow our <a href="{{ terms_url }}" class="brand">Terms and Conditions</a>.</div>{% endif %}
 {% if cancelled %}<div class="stamp">CANCELLED</div>{% endif %}
 
 <table class="head">
@@ -166,7 +166,7 @@
 
 <div class="note">
   {% if org.receipt_note %}{{ org.receipt_note|linebreaksbr }}<br>{% endif %}
-  {% if terms_url and not is_receipt %}Terms and Conditions: <a href="{{ terms_url }}" class="brand">{{ terms_url }}</a><br>{% endif %}
+  {% if terms_url %}Terms and Conditions: <a href="{{ terms_url }}" class="brand">{{ terms_url }}</a><br>{% endif %}
   This is an auto-generated {% if is_receipt %}receipt{% else %}invoice{% endif %}.
 </div>
 </body>
