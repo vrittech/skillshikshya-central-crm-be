@@ -19,7 +19,7 @@ from apps.global_config.email_design import FIELDS, NETWORKS, as_dict, design, d
 from apps.global_config.mailer import _from_address, error_text, organisation, render_email
 from apps.global_config.models import EmailDesign, EmailLog
 from apps.lead import auto_emails
-from apps.lead.emails import npr
+from apps.lead.emails import npr, teams_batch_rows
 
 Kind = EmailLog.Kind
 
@@ -104,12 +104,14 @@ def sample_email(kind, *, words=None, look=None, password=SAMPLE_PASSWORD):
             'coding': True,
             'account': values['teams_account'],
             'password': password,
-            'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']), *batch_rows],
+            'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']),
+                     *teams_batch_rows(batch_rows)],
         }
     elif kind == Kind.TEAMS_PENDING:
         template = 'lead/emails/teams_pending.html'
         context = {
-            'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']), *batch_rows],
+            'rows': [('Full Name', person['name']), *contact, ('Course Enrolled', person['course']),
+                     *teams_batch_rows(batch_rows)],
             'money_rows': [('Amount to Pay', values['total_to_pay']), ('Paid So Far', npr(20000)),
                            ('Due Amount', values['balance'])],
             'due': True,
