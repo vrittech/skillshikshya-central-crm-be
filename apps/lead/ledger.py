@@ -12,6 +12,10 @@ A lead leaves Ledger for Responded when someone answers it (a call, a
 follow-up, an enquiry added by staff: Lead.mark_responded), and for New when
 the person enquires again through the website or Orbit (back_to_new).
 Importing the same file again skips the rows already in (row_key).
+
+The Ledger page (ledger_leads) also lists the members of completed OTJ
+batches (apps.otj), whether or not they became students. Only the page: the
+reports and the leads list's filters go by ON_LEDGER, the sheet leads.
 """
 import csv
 import hashlib
@@ -24,7 +28,8 @@ from zoneinfo import ZoneInfo
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import DateTimeField, F, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.lead.models import Lead, LeadSheetRow
@@ -59,6 +64,65 @@ LEFT_OUT = (
     'sent automatic app script email', 'emailed time stamp',
     'sent notification in chats', 'chat sent time stamp',
 )
+
+
+def _completed_otj_members():
+    from apps.otj.models import OtjBatch, OtjMember
+
+    return OtjMember._base_manager.filter(otj_batch__status=OtjBatch.Status.COMPLETED)
+
+
+# Members of completed OTJ batches, not closed as dead or parked.
+def otj_on_ledger():
+    return Q(pk__in=_completed_otj_members().values('lead_id'), dead_at__isnull=True, parked_as='')
+
+
+def ledger_leads(leads, source=None, *, hide_students=True):
+    """The leads the Ledger page lists: sheet leads (ON_LEDGER) and completed OTJ students.
+
+    source 'sheet' or 'otj' keeps one kind. Sheet leads that are students are
+    left out (as on every leads list) unless hide_students is False; OTJ
+    students stay, since most were given a course. Each lead gets
+    ledger_date: the sheet date, or when its OTJ batch was completed. Order
+    by it (LEDGER_ORDER), newest first.
+    """
+    from apps.lead.students import student_q
+
+    sheet = ON_LEDGER & ~student_q() if hide_students else ON_LEDGER
+    if source == 'sheet':
+        leads = leads.filter(sheet)
+    elif source == 'otj':
+        leads = leads.filter(otj_on_ledger())
+    else:
+        leads = leads.filter(sheet | otj_on_ledger())
+    completed = (
+        _completed_otj_members().filter(lead=OuterRef('pk'))
+        .order_by('-otj_batch__completed_at').values('otj_batch__completed_at')[:1]
+    )
+    return leads.annotate(
+        ledger_date=Coalesce('ledger_at', Subquery(completed, output_field=DateTimeField())),
+    )
+
+
+LEDGER_ORDER = (F('ledger_date').desc(nulls_last=True), '-id')
+
+
+def completed_otj(lead):
+    """The lead's newest completed OTJ membership as {partner, otj_batch, completed_at}, or None.
+
+    Uses the prefetched otj_memberships (with otj_batch__partner).
+    """
+    from apps.otj.models import OtjBatch
+
+    done = [m for m in lead.otj_memberships.all() if m.otj_batch.status == OtjBatch.Status.COMPLETED]
+    if not done:
+        return None
+    m = max(done, key=lambda m: (m.otj_batch.completed_at is not None, m.otj_batch.completed_at, m.pk))
+    return {
+        'member': m.pk, 'otj_batch': m.otj_batch_id, 'otj_batch_name': m.otj_batch.name,
+        'partner': m.otj_batch.partner_id, 'partner_name': m.otj_batch.partner.name,
+        'completed_at': m.otj_batch.completed_at,
+    }
 
 
 def on_ledger(lead):
@@ -319,18 +383,21 @@ def _remarks(row):
 
 
 def export_rows(leads):
-    """One row per lead on Ledger, as the page shows it (sheet_rows prefetched newest first)."""
+    """One row per lead on Ledger, as the page shows it (sheet_rows prefetched newest first,
+    otj_memberships with otj_batch__partner, ledger_date annotated by ledger_leads)."""
     for lead in leads:
         rows = list(lead.sheet_rows.all())
         row = rows[0] if rows else None
+        when = getattr(lead, 'ledger_date', None) or lead.ledger_at
+        otj = completed_otj(lead) if row is None else None
         yield (
-            lead.ledger_at.astimezone(NEPAL).date() if lead.ledger_at else None,
+            when.astimezone(NEPAL).date() if when else None,
             lead.full_name or '',
             lead.phone or '',
             lead.email or '',
             (row.course_name if row else '') or (lead.primary_course.name if lead.primary_course_id else ''),
             row.call_status if row else '',
-            _remarks(row),
+            _remarks(row) if row else (f"OTJ: {otj['partner_name']} · {otj['otj_batch_name']} (completed)" if otj else ''),
             row.enrollment_status if row else '',
             row.highlight if row else '',
             lead.address or '',

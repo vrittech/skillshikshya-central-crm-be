@@ -1050,19 +1050,39 @@ class LeadSheetRowSerializer(serializers.ModelSerializer):
 
 
 class LedgerLeadSerializer(serializers.ModelSerializer):
-    """A lead on Ledger, with its newest sheet row (sheet_rows prefetched newest first)."""
+    """A lead on Ledger, with its newest sheet row (sheet_rows prefetched newest first).
+
+    A completed OTJ student has ledger_source "otj", no sheet row, and otj
+    (partner and OTJ batch). ledger_date is the sheet date or when the OTJ
+    batch was completed (annotated by apps.lead.ledger.ledger_leads).
+    """
     primary_course_name = serializers.CharField(source='primary_course.name', read_only=True, default=None)
     assigned_counselor_name = serializers.CharField(source='assigned_counselor.name', read_only=True, default=None)
     sheet = serializers.SerializerMethodField()
     sheet_rows_count = serializers.SerializerMethodField()
+    ledger_date = serializers.DateTimeField(read_only=True, default=None)
+    ledger_source = serializers.SerializerMethodField()
+    otj = serializers.SerializerMethodField()
+    is_student = serializers.BooleanField(source='is_converted', read_only=True)
 
     class Meta:
         model = Lead
         fields = [
             'id', 'reference_number', 'full_name', 'phone', 'secondary_phone', 'email', 'address',
             'primary_course', 'primary_course_name', 'assigned_counselor', 'assigned_counselor_name',
-            'heard_from', 'custom_data', 'created_at', 'ledger_at', 'sheet', 'sheet_rows_count',
+            'heard_from', 'custom_data', 'created_at', 'ledger_at', 'ledger_date', 'ledger_source', 'otj',
+            'is_student', 'sheet', 'sheet_rows_count',
         ]
+
+    def get_ledger_source(self, obj):
+        from apps.lead.ledger import on_ledger
+
+        return 'sheet' if on_ledger(obj) else 'otj'
+
+    def get_otj(self, obj):
+        from apps.lead.ledger import completed_otj
+
+        return completed_otj(obj)
 
     def get_sheet(self, obj):
         rows = list(obj.sheet_rows.all())

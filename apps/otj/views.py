@@ -17,8 +17,9 @@ from apps.lead.services import ActionRefused
 from apps.otj import services
 from apps.otj.models import OtjBatch, OtjMember, OtjPayment, Partner
 from apps.otj.serializers import (
-    AddManySerializer, AddMemberSerializer, AssignSerializer, OtjBatchSerializer, OtjMemberSerializer,
-    OtjPaymentSerializer, PartnerSerializer, ReasonSerializer, RecordPaymentSerializer,
+    AddManySerializer, AddMemberSerializer, AssignManySerializer, AssignSerializer, MembersSerializer,
+    OtjBatchSerializer, OtjMemberSerializer, OtjPaymentSerializer, PartnerSerializer, ReasonSerializer,
+    RecordPaymentSerializer, UnassignManySerializer,
 )
 
 
@@ -65,6 +66,7 @@ class OtjBatchViewSet(ReadRights, viewsets.ModelViewSet):
     """OTJ batches. ?partner=, ?status=, ?search=.
 
     GET/POST {id}/members/ lists or adds one member; POST {id}/add-many/ adds many.
+    Ticked members: POST {id}/assign-many/, {id}/unassign-many/, {id}/remove-many/.
     An OTJ batch with members can't be deleted.
     """
 
@@ -85,6 +87,10 @@ class OtjBatchViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ('members', 'add_many') and self.request.method == 'POST':
             return [IsAuthenticated(), needs('otj.add_otjmember')()]
+        if self.action in ('assign_many', 'unassign_many'):
+            return [IsAuthenticated(), needs('otj.change_otjmember')(), needs('lead.change_enrollment')()]
+        if self.action == 'remove_many':
+            return [IsAuthenticated(), needs('otj.delete_otjmember')()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
     def read_right(self):
@@ -132,14 +138,63 @@ class OtjBatchViewSet(ReadRights, viewsets.ModelViewSet):
             'members': OtjMemberSerializer(members, many=True).data,
         }, status=status.HTTP_201_CREATED)
 
+    def _bulk_result(self, done, skipped, key):
+        ids = [m.pk for m in done]
+        fresh = services.with_paid(OtjMember.objects.filter(pk__in=ids)).select_related(
+            'lead', 'otj_batch__partner', 'enrollment__course', 'enrollment__current_batch',
+        )
+        by_id = {m.pk: m for m in fresh}
+        return Response({
+            key: len(done),
+            'skipped': [{'member': m.pk, 'name': m.lead.display_name} for m in skipped],
+            'members': OtjMemberSerializer([by_id[i] for i in ids], many=True).data,
+        })
+
+    @action(detail=True, methods=['post'], url_path='assign-many')
+    def assign_many(self, request, *args, **kwargs):
+        """Ticked members get a course: {"members": [ids], "course", "course_batch"?, "shift"?, "reason"?}.
+
+        All or nothing; members already there are skipped.
+        """
+        batch = self.get_object()
+        body = AssignManySerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        done, skipped = services.assign_many(
+            batch, data['members'], data['course'], data.get('course_batch'), user=request.user,
+            shift=data.get('shift'), reason=data.get('reason', ''),
+        )
+        return self._bulk_result(done, skipped, 'assigned')
+
+    @action(detail=True, methods=['post'], url_path='unassign-many')
+    def unassign_many(self, request, *args, **kwargs):
+        """Ticked members leave their course: {"members": [ids], "reason"}. Members with no course are skipped."""
+        batch = self.get_object()
+        body = UnassignManySerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        done, skipped = services.unassign_many(
+            batch, body.validated_data['members'], user=request.user, reason=body.validated_data['reason'],
+        )
+        return self._bulk_result(done, skipped, 'unassigned')
+
+    @action(detail=True, methods=['post'], url_path='remove-many')
+    def remove_many(self, request, *args, **kwargs):
+        """Ticked members leave the OTJ batch: {"members": [ids]}. All or nothing."""
+        batch = self.get_object()
+        body = MembersSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        removed = services.remove_many(batch, body.validated_data['members'], user=request.user)
+        return Response({'removed': len(removed)})
+
 
 class OtjMemberViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin,
                        mixins.DestroyModelMixin, viewsets.GenericViewSet):
-    """OTJ members across batches. ?otj_batch=, ?partner=, ?lead=, ?assigned=true|false, ?search=.
+    """OTJ members across batches. ?otj_batch=, ?partner=, ?lead=, ?search=,
+    ?assigned=true|false (has a course), ?seated=true|false (sits in a course batch).
 
     PATCH changes fee and notes. DELETE takes them out of the batch (not once
-    paid for or seated). POST {id}/assign/ seats them in a course batch,
-    POST {id}/unassign/ takes them out of it.
+    paid for or given a course). POST {id}/assign/ gives them a course (and
+    a course batch), POST {id}/unassign/ takes them out of it.
     """
 
     read_perm = 'otj.view_otjmember'
@@ -158,7 +213,12 @@ class OtjMemberViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveModelMi
                 qs = qs.filter(**{field: params[name]})
         assigned = params.get('assigned')
         if assigned in ('true', 'false'):
-            qs = qs.filter(enrollment__current_batch__isnull=assigned == 'false')
+            qs = qs.filter(services.HAS_COURSE) if assigned == 'true' else qs.exclude(services.HAS_COURSE)
+        seated = params.get('seated')
+        if seated == 'true':
+            qs = qs.filter(services.HAS_COURSE, enrollment__current_batch__isnull=False)
+        elif seated == 'false':
+            qs = qs.exclude(services.HAS_COURSE & Q(enrollment__current_batch__isnull=False))
         return _search(qs, self.request, 'lead__full_name', 'lead__phone', 'lead__email')
 
     def get_permissions(self):
@@ -180,19 +240,20 @@ class OtjMemberViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveModelMi
 
     @action(detail=True, methods=['post'])
     def assign(self, request, *args, **kwargs):
-        """Seat in a course batch: {"course_batch", "shift"?, "reason"?}. See services.assign."""
+        """Give a course: {"course", "course_batch"?, "shift"?, "reason"?}. See services.assign."""
         member = self.get_object()
         body = AssignSerializer(data=request.data)
         body.is_valid(raise_exception=True)
+        data = body.validated_data
         services.assign(
-            member, body.validated_data['course_batch'], user=request.user,
-            shift=body.validated_data.get('shift'), reason=body.validated_data.get('reason', ''),
+            member, data['course'], data.get('course_batch'), user=request.user,
+            shift=data.get('shift'), reason=data.get('reason', ''),
         )
         return self._fresh(member)
 
     @action(detail=True, methods=['post'])
     def unassign(self, request, *args, **kwargs):
-        """Take out of the course batch, with {"reason"}. Their OTJ enrollment is cancelled."""
+        """Take out of the course (and batch), with {"reason"}. Their OTJ enrollment is cancelled."""
         member = self.get_object()
         body = ReasonSerializer(data=request.data)
         body.is_valid(raise_exception=True)

@@ -498,7 +498,8 @@ class LeadOrdering(OrderingFilter):
 
 
 # The lists of leads. A student is left out of them (apps.lead.students).
-LEAD_LISTS = ('list', 'stage_counts', 'export_csv', 'ledger', 'ledger_export')
+# Ledger leaves students out itself: completed OTJ students stay on it (apps.lead.ledger).
+LEAD_LISTS = ('list', 'stage_counts', 'export_csv')
 
 
 class LeadViewSet(ReadRights, viewsets.ModelViewSet):
@@ -799,16 +800,26 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             counts[row.pop('origin_code')] = row
         return counts
 
+    def _ledger_leads(self, request):
+        from apps.lead.ledger import ledger_leads
+
+        source = request.query_params.get('ledger_source')
+        return ledger_leads(
+            self.filter_queryset(self.get_queryset()), source if source in ('sheet', 'otj') else None,
+            hide_students=not wants_students(request),
+        )
+
     @action(detail=False, methods=['get'])
     def ledger(self, request):
         """Leads on Ledger (apps/lead/ledger.py), with the list's filters and search,
-        newest sheet date first, each with its newest sheet row."""
-        from apps.lead.ledger import ON_LEDGER
+        newest first, each with its newest sheet row. Also the students of completed
+        OTJ batches; ?ledger_source=sheet|otj keeps one kind."""
+        from apps.lead.ledger import LEDGER_ORDER
         from apps.lead.serializers import LedgerLeadSerializer
 
-        leads = self.filter_queryset(self.get_queryset()).filter(ON_LEDGER)
+        leads = self._ledger_leads(request)
         if not request.query_params.get('ordering'):
-            leads = leads.order_by('-ledger_at', '-id')
+            leads = leads.order_by(*LEDGER_ORDER)
         leads = leads.prefetch_related(
             Prefetch('sheet_rows', queryset=LeadSheetRow.objects.order_by('-submitted_at', '-id')),
         )
@@ -820,9 +831,9 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         """The leads Ledger shows (same filters and search), as Excel. Needs the
         export right; each export is recorded (apps.lead.exports)."""
         from apps.lead.exports import record
-        from apps.lead.ledger import ON_LEDGER, export_xlsx
+        from apps.lead.ledger import LEDGER_ORDER, export_xlsx
 
-        leads = self.filter_queryset(self.get_queryset()).filter(ON_LEDGER).order_by('-ledger_at', '-id')
+        leads = self._ledger_leads(request).order_by(*LEDGER_ORDER)
         record(request, rows=leads.count(), file_type='xlsx', ids=None, extra={'ledger': 'true'})
         leads = leads.select_related('primary_course', 'assigned_counselor').prefetch_related(
             Prefetch('sheet_rows', queryset=LeadSheetRow.objects.order_by('-submitted_at', '-id')),
@@ -831,10 +842,16 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='ledger-options')
     def ledger_options(self, request):
-        """What the Ledger filters offer, with how many leads on Ledger have each."""
-        from apps.lead.ledger import ON_LEDGER
+        """What the Ledger filters offer, with how many leads on Ledger have each.
 
-        leads = self.get_queryset().filter(ON_LEDGER)
+        total counts every lead on Ledger: sheet leads plus completed OTJ students
+        (otj_completed). The sheet filters only match sheet leads.
+        """
+        from apps.lead.ledger import ledger_leads
+
+        hide = not wants_students(request)
+        leads = ledger_leads(self.get_queryset(), hide_students=hide)
+        sheet = ledger_leads(self.get_queryset(), 'sheet', hide_students=hide)
         rows = LeadSheetRow.objects.filter(lead__in=leads.values('pk'))
 
         def values(field):
@@ -852,11 +869,13 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
 
         return Response({
             'total': leads.count(),
+            'sheet': sheet.count(),
+            'otj_completed': ledger_leads(self.get_queryset(), 'otj').count(),
             'enrolled': rows.filter(enrollment_status__iexact='enrolled').values('lead').distinct().count(),
             'highlight': values('highlight'),
             'call_status': values('call_status'),
             'course': values('course_name'),
-            'years': [d.year for d in leads.dates('ledger_at', 'year', order='DESC')],
+            'years': [d.year for d in sheet.dates('ledger_at', 'year', order='DESC')],
         })
 
     @action(detail=True, methods=['get'], url_path='sheet-rows')

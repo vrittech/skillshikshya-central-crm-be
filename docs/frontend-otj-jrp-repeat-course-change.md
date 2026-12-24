@@ -12,7 +12,7 @@ Everything here is added to the existing API. Existing screens keep working unch
 |---|---|---|
 | JRP price | A course has a normal price and a JRP price (for example 30,000 and 90,000). | `Course.jrp_amount` |
 | Joins as | A lead or enrollment is **Normal**, **JRP** or **OTJ**. The listed fee follows: full amount, JRP amount, or 0. | `join_type` on leads and enrollments |
-| OTJ | Partner colleges or companies, their OTJ batches, the students in them, and bulk payments by the partner. Each student can be put in a course batch. | New app: `/api/otj-*` |
+| OTJ | Partner colleges or companies, their OTJ batches, the students in them, and bulk payments by the partner. Each student is given a course (the batch is optional), one by one or for ticked rows. Students of a completed OTJ batch show on the Ledger page. | New app: `/api/otj-*` |
 | Repeat seat | A student sits the same course again in another batch. No new fee; the money stays on the first batch. | `POST …/enrollments/{id}/repeat/` |
 | Change course | A student moves to another course. What they paid stays on the old course and counts toward the new one. | `POST …/enrollments/{id}/change-course/` with a preview |
 | Change batch | Same course, another batch. **This already exists:** use **Move** (`POST …/move/`). The money stays on the first batch. | Existing |
@@ -194,6 +194,9 @@ Body / response:
 | POST | `/api/otj-batches/` | `partner` is required; a switched-off partner is refused |
 | GET / PATCH | `/api/otj-batches/{id}/` | `partner` can't change after creation |
 | DELETE | `/api/otj-batches/{id}/` | Only with no members. Otherwise "…Close it instead." (`PATCH {"status": "closed"}`) |
+| POST | `/api/otj-batches/{id}/assign-many/` | Ticked members get a course (5.4.1) |
+| POST | `/api/otj-batches/{id}/unassign-many/` | Ticked members leave their course (5.4.1) |
+| POST | `/api/otj-batches/{id}/remove-many/` | Ticked members leave the OTJ batch (5.4.1) |
 
 ```json
 {
@@ -201,16 +204,22 @@ Body / response:
   "name": "BIT 2026", "start_date": "2026-11-01", "end_date": null,
   "fee_per_student": "15000.00",
   "status": "running",
+  "completed_at": null,
   "notes": "",
   "totals": {"members": 20, "fee": "300000.00", "paid": "225000.00", "due": "75000.00"},
   "assigned_count": 12,
+  "seated_count": 9,
   "created_at": "…", "updated_at": "…"
 }
 ```
 
-- `status` is `upcoming`, `running` or `closed`. A **closed** batch takes no new members; payments can still be recorded.
+- `status` is `upcoming`, `running`, `closed` or `completed`. Change it with `PATCH {"status": "…"}`.
+  - **Closed:** takes no new members. Payments can still be recorded.
+  - **Completed:** the program is over. It takes no new members, payments can still be recorded, and **its members show on the leads' Ledger page** (5.7).
+  - Setting another status again (for example `running`) reopens it and takes its members off Ledger.
+- `completed_at` is set by the server when the status becomes `completed`, and cleared when it changes back. It is read-only.
 - `fee_per_student` is the default fee for each new member. Each member can have their own fee (5.3).
-- `assigned_count` is how many members sit in a course batch now. Show it as "12 of 20 in course batches".
+- `assigned_count` is how many members have a course, with or without a course batch. `seated_count` is how many of them sit in a course batch. Show them as "12 of 20 have a course · 9 in batches".
 
 ### 5.3 Members (students in an OTJ batch)
 
@@ -241,11 +250,12 @@ A member is a lead in an OTJ batch, with the fee the partner pays for them.
 ]
 ```
 
-`enrollment` is `null` when the member isn't placed in a course; show "Not assigned".
+`enrollment` is `null` when the member has no course; show "Not assigned". When `enrollment.current_batch` is `null`, the member has a course but no batch yet; show the course name with "No batch yet".
 
 **Members across batches:** `GET /api/otj-members/`, paginated. Filters:
 - `?otj_batch=`, `?partner=`, `?lead=`
-- `?assigned=true|false` (in a course batch now or not)
+- `?assigned=true|false` (has a course or not, with or without a batch)
+- `?seated=true|false` (sits in a course batch or not)
 - `?search=` (name, phone, email)
 
 **Add one member** (the "Add student" form):
@@ -263,7 +273,7 @@ or, for an existing lead:
 - If a lead with that phone already exists, it is used instead of making a duplicate. The response has `"lead_was_made": true|false`; you can show "Existing lead added" when it is false.
 - `course` (optional) becomes the new lead's primary course. `fee` (optional) defaults to the batch's `fee_per_student`.
 - The lead becomes `join_type: "otj"`, unless it is already a student.
-- Refusals: "… is already in BIT 2026.", "BIT 2026 is closed. Open it again to add students.", "Texas College is switched off…".
+- Refusals: "… is already in BIT 2026.", "BIT 2026 is closed. Open it again to add students.", "BIT 2026 is completed. Open it again to add students.", "Texas College is switched off…".
 
 **Add many** (bulk paste: one student per line, `name, phone, email`):
 
@@ -282,34 +292,75 @@ or, for an existing lead:
 
 **Change a member's fee or notes:** `PATCH /api/otj-members/{id}/ {"fee": "12000", "notes": "…"}`. The fee can't go below what the partner already paid ("The partner already paid … The fee can't be less.").
 
-**Remove a member:** `DELETE /api/otj-members/{id}/` (204). Refused once the partner has paid for them or while they sit in a course batch.
+**Remove a member:** `DELETE /api/otj-members/{id}/` (204). Refused once the partner has paid for them, or while they have a course ("This student has a course. Take them out of it first (Not assigned).").
 
-### 5.4 Assign to a course batch (course first, then batch)
+### 5.4 Assign a course (the batch is optional)
 
-The artifact picks the **course first**, then only that course's batches, with a "Not assigned" choice.
+**For now the team picks only the course.** The course batch is optional: leave it out, and the member gets the course with no seat yet. A batch can be given later, from the same Assign dialog or from the student's **Join batch**.
+
+The dialog picks the **course first**. Then, optionally, one of that course's batches, with "No batch yet" as the default. "Not assigned" takes them out of the course.
 - Courses: `GET /api/courses/`.
 - Batches of one course: `GET /api/course-batches/?course=<id>` (existing). Show only upcoming and running batches with seats left; the server refuses closed and full ones anyway.
 
 `POST /api/otj-members/{id}/assign/`
 
 ```json
-{"course_batch": 9, "shift": null, "reason": ""}
+{"course": 2, "reason": ""}
+```
+or with a batch:
+```json
+{"course": 2, "course_batch": 9, "shift": null, "reason": ""}
 ```
 
-- `shift`: send it when the batch has more than one shift (as with Join batch).
-- Returns the member object with its updated `enrollment`.
+- `course` is required. It may be left out only when `course_batch` is sent; the batch's course is then used.
+- `course_batch` (optional) must be a batch of `course`: "Batch 9 is not a batch of Python."
+- `shift`: send it only with a batch that has more than one shift (as with Join batch).
+- Returns the member object with its updated `enrollment`. `enrollment.current_batch` is `null` when no batch was given.
 
 What the server does:
 
-| Member's situation | Result |
-|---|---|
-| In no course yet | An OTJ enrollment (fee 0) is made, confirmed and seated in the batch. The lead becomes a student. |
-| Already in this course | Moves to the batch, or joins it, or resumes into it when paused. |
-| In another course | **Change course** to the batch's course. The partner keeps paying. |
+| Member's situation | Course only | Course and batch |
+|---|---|---|
+| No course yet | An OTJ enrollment (fee 0) is made and confirmed, with no seat. The lead becomes a student. | The same, seated in the batch. |
+| Already in this course | Refused: "Asha Rai already takes Python." | Moves to the batch, or joins it, or resumes into it when paused. |
+| In another course | **Change course** to the new course, with no seat. The partner keeps paying. | **Change course**, seated in the batch. |
 
-**Not assigned:** `POST /api/otj-members/{id}/unassign/ {"reason": "Left the program"}`. The reason is required. Their OTJ enrollment is cancelled (no money is on it) and `enrollment` becomes `null`.
+**Not assigned:** `POST /api/otj-members/{id}/unassign/ {"reason": "Left the program"}`. The reason is required. Their OTJ enrollment is cancelled (no money is on it) and `enrollment` becomes `null`. It works with or without a batch. A member with no course is refused: "This student has no course."
 
 Errors use the same messages as the batch actions ("Batch 15 is full (20 of 20 seats)…", "…has more than one shift. Pick the shift.").
+
+### 5.4.1 Bulk actions on ticked rows
+
+The OTJ batch page's members table gets a checkbox on each row and a "tick all" box in the header. With rows ticked, show a bar with these actions:
+
+| Action | Call | Body |
+|---|---|---|
+| Assign course | `POST /api/otj-batches/{id}/assign-many/` | `{"members": [12, 13, 14], "course": 2, "course_batch": null, "reason": ""}` |
+| Not assigned | `POST /api/otj-batches/{id}/unassign-many/` | `{"members": [12, 13], "reason": "Left the program"}` |
+| Remove from OTJ batch | `POST /api/otj-batches/{id}/remove-many/` | `{"members": [12, 13]}` |
+| Record payment | `POST /api/otj-payments/` (5.5, existing) | One line per ticked member, prefilled with each one's `due` |
+
+Rules:
+
+- **All or nothing.** If one ticked member is refused, nothing changes. The message starts with that student's name, for example "Chandra Lama: Python 16 is full (2 of 2 seats)…". Show it and keep the rows ticked.
+- `members` must all be in this OTJ batch, each once. Otherwise: "Some of the ticked students are not in BIT 2026. Reload and try again." or "A student is in the list twice."
+- **Assign course:** the same rules as the single Assign (5.4), with `course` and an optional `course_batch` and `shift`. Members already in that course (and in that batch, when one is given) are **skipped**, not refused.
+- **Not assigned:** the reason is required. Members with no course are skipped.
+- **Remove:** refused for anyone the partner has paid for or who has a course (the same as the single remove).
+
+Responses (200):
+
+```json
+{"assigned": 2, "skipped": [{"member": 12, "name": "Asha Rai"}], "members": [ "…updated member objects…" ]}
+```
+
+- `unassign-many` returns `{"unassigned": 2, "skipped": […], "members": […]}`.
+- `remove-many` returns `{"removed": 2}`.
+- Show "2 assigned, 1 skipped (already in Python): Asha Rai", then refetch the members list (or merge `members`).
+
+Permissions:
+- **Assign and Not assigned:** `otj.change_otjmember` and `lead.change_enrollment`, the same as the single actions.
+- **Remove:** `otj.delete_otjmember`.
 
 ### 5.5 Partner payments (one or many students)
 
@@ -382,13 +433,57 @@ The lead and student history (`GET /api/leads/{id}/timeline/`, existing) now has
 |---|---|---|
 | Added to OTJ batch | Added one by one or in bulk | "Texas College · BIT 2026" (plus "Added in bulk"); `after: {"Fee": "15000.00"}` |
 | OTJ fee changed | `PATCH` fee | `before: {"Fee": "15000.00"}`, `after: {"Fee": "12000.00"}` |
-| Put in a course batch | Assign | `after: {"Course": "Python", "Batch": "Batch 15"}`; `before` holds the old course and batch when there was one |
-| Taken out of the course batch | Not assigned | The reason in `detail`; `before: {"Course", "Batch"}` |
+| Given a course | Assign (one or bulk) | `after: {"Course": "Python", "Batch": "Batch 15"}`, with `"Batch": ""` when no batch was given; `before` holds the old course and batch when there was one |
+| Taken out of the course | Not assigned (one or bulk) | The reason in `detail`; `before: {"Course", "Batch"}` |
 | Removed from OTJ batch | `DELETE` member | The partner and batch names are kept, so the row still reads right later |
 
 - The `otj` kind needs `otj.view_otjmember`.
 - Partner payments show under the existing **`money`** kind (needs `lead.view_payment`): "Paid by partner" with `amount` (that student's share), and "Partner payment voided" with the reason.
 - Repeat seats ("Repeat seat") show under `batch`, and Change course ("Course changed") under `enrollment`, in the same history.
+
+### 5.7 Completed OTJ students on the Ledger page
+
+When an OTJ batch is set to **completed** (5.2), all its members show on the leads' **Ledger** page (`GET /api/leads/ledger/`), whether or not they became students. Old-sheet leads stay there as before.
+
+- **Who:** every member of a completed OTJ batch, except leads closed as dead or parked. Students are included: most OTJ members became students when they were given a course.
+- **Reopen:** setting the OTJ batch back to running (or any other status) takes its members off Ledger.
+- **Only the Ledger page:** the leads list's `?ledger=true` filter, the stage counts and the reports still mean old-sheet leads only.
+
+**List** `GET /api/leads/ledger/` (existing). It takes the same filters and paging as before, plus:
+
+- `?ledger_source=sheet` for old-sheet leads only, or `?ledger_source=otj` for completed OTJ students only. Add these as chips: "All · From sheet · OTJ completed".
+- The order is newest first by `ledger_date`.
+
+New fields on each row:
+
+```json
+{
+  "id": 2775, "full_name": "Asha Rai", "phone": "9800000001",
+  "ledger_at": null,
+  "ledger_date": "2026-12-24T05:10:00Z",
+  "ledger_source": "otj",
+  "is_student": true,
+  "otj": {
+    "member": 12, "otj_batch": 3, "otj_batch_name": "BIT 2026",
+    "partner": 1, "partner_name": "Texas College",
+    "completed_at": "2026-12-24T05:10:00Z"
+  },
+  "sheet": null, "sheet_rows_count": 0
+}
+```
+
+- `ledger_source` is `"sheet"` or `"otj"`.
+- `ledger_date` is the date to show in the Date column: the sheet date (`ledger_at`) for sheet leads, or when the OTJ batch was completed.
+- `otj` is `null` for sheet leads. For OTJ rows, show "OTJ · Texas College · BIT 2026" where the sheet columns (call status, highlight, remarks) would be.
+- `is_student`: show a "Student" badge.
+- `sheet` is `null` and `sheet_rows_count` is 0 for OTJ rows, so hide the sheet-row popover.
+
+**Counts** `GET /api/leads/ledger-options/` (existing):
+- `total` now counts every lead on Ledger: sheet leads plus completed OTJ students.
+- New: `sheet` (old-sheet leads) and `otj_completed` (completed OTJ students).
+- The sheet filters (`highlight`, `call_status`, `course`, `years`, `enrolled`) still count sheet leads only. Picking one of them leaves the OTJ rows out, since those have no sheet rows.
+
+**Export** `GET /api/leads/ledger/export/` (existing) includes the OTJ rows too. Their Remarks column reads "OTJ: Texas College · BIT 2026 (completed)".
 
 ---
 
@@ -763,7 +858,10 @@ Confirm first: "Delete certificate SS-2026-0012 for Sita Sharma? Its number will
 - [ ] **OTJ:**
   - [ ] Partners list and sheet (CRUD, switch off).
   - [ ] Partner page (its batches, totals).
-  - [ ] OTJ batch page: members table with fee, paid, due and course seat; Add one; Add many (paste); Edit fee; Remove; Assign (course → batch, or Not assigned).
+  - [ ] OTJ batch page: members table with fee, paid, due and course (plus batch, or "No batch yet"); Add one; Add many (paste); Edit fee; Remove; Assign (course, batch optional, or Not assigned).
+  - [ ] Row checkboxes and tick all, with a bulk bar: Assign course, Not assigned, Remove, Record payment (5.4.1). Show the skipped names.
+  - [ ] Status select with **Completed**; show `completed_at` and "On Ledger" for completed OTJ batches.
+- [ ] **Ledger page:** OTJ rows (`ledger_source == "otj"`) with partner and OTJ batch, a Student badge, `ledger_date` in the Date column, and the chips All / From sheet / OTJ completed (`?ledger_source=`). Counts from `ledger-options` (`total`, `sheet`, `otj_completed`).
   - [ ] Record payment (one or many, Pay all due); payments list with Void.
 - [ ] **Dashboard:** revenue With/Without OTJ toggle; monthly bars from `by_month`.
 - [ ] **Delete batch:** warning built from `delete-check`, type the name to confirm, then `DELETE`.
@@ -778,4 +876,4 @@ Confirm first: "Delete certificate SS-2026-0012 for Sita Sharma? Its number will
 - **Teams licence on Change course:** the old enrollment's Teams licence stays with it and shows "Action required", the same as when an enrollment is cancelled or transferred today. Free or reassign it from the Teams screen.
 - **Reclaim:** to bring back a cancelled enrollment with money on it, use the existing **Reinstate**. There is no separate "reclaim" action.
 - **Leads page tabs** (New, Responded, Follow-ups, Dead…) already exist in the backend and are unchanged. The artifact's leads page was only a playground of those.
-- **Migrations:** `course 0025`, `lead 0078`, `lead 0079`, `otj 0001`, `otj 0002`. They only add columns, tables and the new "Payment deleted" history choice; existing rows get `join_type = "normal"` and `jrp_amount = null`.
+- **Migrations:** `course 0025`, `lead 0078`, `lead 0079`, `otj 0001`, `otj 0002`, `otj 0003`. They only add columns, tables and choices (the "Payment deleted" history choice, the OTJ batch's Completed status with `completed_at`, and the renamed OTJ history labels). Existing rows get `join_type = "normal"` and `jrp_amount = null`.

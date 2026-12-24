@@ -1,4 +1,4 @@
-"""OTJ actions: members in, partner payments, and placing members in course batches.
+"""OTJ actions: members in, partner payments, and giving members a course (and a course batch).
 
 Views only check the request and call these. Refusals raise ActionRefused
 (400 with {"detail": "..."}), the same as the enrollment actions.
@@ -6,7 +6,7 @@ Views only check the request and call these. Refusals raise ActionRefused
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import DecimalField, OuterRef, Subquery, Sum, Value
+from django.db.models import DecimalField, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -16,6 +16,11 @@ from apps.otj.models import OtjBatch, OtjEvent, OtjMember, OtjPayment, OtjPaymen
 
 ZERO = Decimal('0')
 MONEY = DecimalField(max_digits=14, decimal_places=2)
+
+# Statuses of an enrollment that no longer counts: the member has no course.
+GONE = (Enrollment.Status.CANCELLED, Enrollment.Status.DROPPED_OUT, Enrollment.Status.TRANSFERRED)
+# Members with a live OTJ enrollment: given a course, with or without a course batch.
+HAS_COURSE = Q(enrollment__isnull=False) & ~Q(enrollment__status__in=GONE)
 
 
 # ---------------------------------------------------------------- money
@@ -68,6 +73,8 @@ def collected(start=None, end=None):
 def _open(batch):
     if batch.status == OtjBatch.Status.CLOSED:
         raise ActionRefused(f'{batch.name} is closed. Open it again to add students.')
+    if batch.status == OtjBatch.Status.COMPLETED:
+        raise ActionRefused(f'{batch.name} is completed. Open it again to add students.')
     if not batch.partner.is_active:
         raise ActionRefused(f'{batch.partner.name} is switched off. Switch it on to add students.')
 
@@ -164,9 +171,7 @@ def add_many(batch, rows, *, user, fee=None, course=None):
 
 
 def _live(enrollment):
-    return enrollment is not None and enrollment.status not in (
-        Enrollment.Status.CANCELLED, Enrollment.Status.DROPPED_OUT, Enrollment.Status.TRANSFERRED,
-    )
+    return enrollment is not None and enrollment.status not in GONE
 
 
 @transaction.atomic
@@ -185,12 +190,12 @@ def change_fee(member, fee, *, user):
 
 @transaction.atomic
 def remove_member(member, *, user):
-    """Take someone out of an OTJ batch. Not once the partner paid for them or they sit in a course batch."""
+    """Take someone out of an OTJ batch. Not once the partner paid for them or they have a course."""
     member = OtjMember.objects.select_for_update(of=('self',)).select_related('enrollment').get(pk=member.pk)
     if OtjPaymentLine.objects.filter(member=member).exists():
         raise ActionRefused('The partner has payments for this student, so they stay. Void the payments first.')
     if _live(member.enrollment):
-        raise ActionRefused('This student is in a course batch. Take them out of it first (Not assigned).')
+        raise ActionRefused('This student has a course. Take them out of it first (Not assigned).')
     lead = member.lead
     OtjEvent.record(member, OtjEvent.Kind.REMOVED, user=user)
     member.delete()
@@ -219,32 +224,43 @@ def link_enrollment(enrollment):
         member.save(update_fields=['enrollment'])
 
 
+def already_there(member, course, course_batch=None):
+    """The member already has this course (and sits in this batch, when one is asked for)."""
+    e = member.enrollment
+    if not _live(e) or e.status == Enrollment.Status.PENDING or e.course_id != course.pk:
+        return False
+    return course_batch is None or e.current_batch_id == course_batch.pk
+
+
 @transaction.atomic
-def assign(member, course_batch, *, user, shift=None, reason=''):
-    """Seat an OTJ member in a course batch (see _seat), with a row in the lead's history."""
+def assign(member, course, course_batch=None, *, user, shift=None, reason=''):
+    """Give an OTJ member a course, and a course batch when one is given (see _seat).
+
+    Adds a row to the lead's history.
+    """
     was = OtjMember.objects.select_related('enrollment__current_batch', 'enrollment__course').get(pk=member.pk)
     before = {}
     if _live(was.enrollment):
         before = {'Course': was.enrollment.course.name,
                   'Batch': was.enrollment.current_batch.name if was.enrollment.current_batch_id else ''}
-    enrollment = _seat(member, course_batch, user=user, shift=shift, reason=reason)
+    enrollment = _seat(member, course, course_batch, user=user, shift=shift, reason=reason)
     member = OtjMember.objects.select_related('otj_batch__partner', 'lead').get(pk=member.pk)
     OtjEvent.record(
         member, OtjEvent.Kind.ASSIGNED, user=user, detail=(reason or '').strip(),
-        before=before, after={'Course': course_batch.course.name, 'Batch': course_batch.name},
+        before=before, after={'Course': course.name, 'Batch': course_batch.name if course_batch else ''},
     )
     return enrollment
 
 
-def _seat(member, course_batch, *, user, shift=None, reason=''):
-    """Seat an OTJ member in a course batch.
+def _seat(member, course, course_batch=None, *, user, shift=None, reason=''):
+    """Give an OTJ member a course, and seat them in course_batch when one is given.
 
-    - In no course yet: an OTJ enrollment (fee 0) is made and confirmed in
-      the batch. The lead becomes a student.
-    - Already in this course: the student moves to the batch (or joins it,
-      or resumes into it when paused).
-    - In another course: Change course to the batch's course. The partner
-      keeps paying; nothing moves between courses.
+    - In no course yet: an OTJ enrollment (fee 0) is made and confirmed, in
+      the batch or with no seat yet. The lead becomes a student.
+    - Already in this course: with a batch, the student moves to it (or
+      joins it, or resumes into it when paused). Without one, refused.
+    - In another course: Change course. The partner keeps paying; nothing
+      moves between courses.
     """
     from apps.lead import services
 
@@ -253,9 +269,11 @@ def _seat(member, course_batch, *, user, shift=None, reason=''):
     enrollment = member.enrollment if _live(member.enrollment) else None
     if enrollment is not None and enrollment.status == Enrollment.Status.PENDING:
         # Never confirmed: replaced by the one made below.
-        services.cancel_enrollment(enrollment, reason='Placed in a batch from the OTJ page.', user=user)
+        services.cancel_enrollment(enrollment, reason='Placed from the OTJ page.', user=user)
         enrollment = None
-    if enrollment is not None and enrollment.course_id == course_batch.course_id:
+    if enrollment is not None and enrollment.course_id == course.pk:
+        if course_batch is None:
+            raise ActionRefused(f'{member.lead.display_name} already takes {course.name}.')
         if enrollment.current_batch_id == course_batch.pk:
             raise ActionRefused(f'{member.lead.display_name} already sits in {course_batch.name}.')
         state = services.seat_state(enrollment)
@@ -270,15 +288,16 @@ def _seat(member, course_batch, *, user, shift=None, reason=''):
         return services.join_batch(enrollment, course_batch, reason=reason, user=user, shift=shift)
     if enrollment is not None and enrollment.status in Enrollment.SEAT_STATUSES:
         return services.change_course(
-            enrollment, course=course_batch.course, batch=course_batch, shift=shift, join_type=JoinType.OTJ,
+            enrollment, course=course, batch=course_batch, shift=shift, join_type=JoinType.OTJ,
             reason=reason or 'Course changed from the OTJ page.', user=user,
         )
     lead = member.lead
     if not (lead.full_name or '').strip():
         raise ActionRefused("Add the student's full name first.")
     new = Enrollment.objects.create(
-        lead=lead, course=course_batch.course, batch=course_batch,
-        shift=shift if shift is not None and shift.course_batch_id == course_batch.pk else None,
+        lead=lead, course=course, batch=course_batch,
+        shift=shift if course_batch is not None and shift is not None and shift.course_batch_id == course_batch.pk
+        else None,
         join_type=JoinType.OTJ, enrollment_date=timezone.localdate(), status=Enrollment.Status.PENDING,
         listed_fee=0, agreed_amount=0, created_by=user, updated_by=user,
         sold_by=services.default_agent(lead, user),
@@ -291,12 +310,12 @@ def _seat(member, course_batch, *, user, shift=None, reason=''):
 
 @transaction.atomic
 def unassign(member, *, user, reason):
-    """Take an OTJ member out of their course batch: their OTJ enrollment is cancelled (no money is on it)."""
+    """Take an OTJ member out of their course (and batch): their OTJ enrollment is cancelled (no money is on it)."""
     from apps.lead import services
 
     member = OtjMember.objects.select_for_update(of=('self',)).select_related('enrollment').get(pk=member.pk)
     if not _live(member.enrollment):
-        raise ActionRefused('This student is not in a course batch.')
+        raise ActionRefused('This student has no course.')
     reason = (reason or '').strip()
     if not reason:
         raise ActionRefused('Give a reason.')
@@ -309,6 +328,62 @@ def unassign(member, *, user, reason):
         before={'Course': left.course.name, 'Batch': left.batch.name if left.batch_id else ''},
     )
     return member
+
+
+# ---------------------------------------------------------------- bulk (ticked rows of one OTJ batch)
+
+
+def _ticked(batch, ids):
+    """The members of this OTJ batch with these ids, in the order given."""
+    found = {
+        m.pk: m for m in OtjMember.objects.filter(otj_batch=batch, pk__in=ids)
+        .select_related('lead', 'enrollment')
+    }
+    if len(found) != len(ids):
+        raise ActionRefused(f'Some of the ticked students are not in {batch.name}. Reload and try again.')
+    return [found[i] for i in ids]
+
+
+def _each(members, act):
+    """Run act on every member; a refusal names the student and undoes the lot (callers are atomic)."""
+    for member in members:
+        try:
+            act(member)
+        except ActionRefused as e:
+            raise ActionRefused(f'{member.lead.display_name}: {e}') from e
+
+
+@transaction.atomic
+def assign_many(batch, ids, course, course_batch=None, *, user, shift=None, reason=''):
+    """Give ticked members a course (and batch). All or nothing.
+
+    Members already there are skipped. Returns (assigned, skipped) lists.
+    """
+    members = _ticked(batch, ids)
+    skipped = [m for m in members if already_there(m, course, course_batch)]
+    todo = [m for m in members if m not in skipped]
+    _each(todo, lambda m: assign(m, course, course_batch, user=user, shift=shift, reason=reason))
+    return todo, skipped
+
+
+@transaction.atomic
+def unassign_many(batch, ids, *, user, reason):
+    """Take ticked members out of their course. All or nothing; members with no course are skipped."""
+    if not (reason or '').strip():
+        raise ActionRefused('Give a reason.')
+    members = _ticked(batch, ids)
+    skipped = [m for m in members if not _live(m.enrollment)]
+    todo = [m for m in members if m not in skipped]
+    _each(todo, lambda m: unassign(m, user=user, reason=reason))
+    return todo, skipped
+
+
+@transaction.atomic
+def remove_many(batch, ids, *, user):
+    """Take ticked members out of the OTJ batch. All or nothing."""
+    members = _ticked(batch, ids)
+    _each(members, lambda m: remove_member(m, user=user))
+    return members
 
 
 # ---------------------------------------------------------------- partner payments
