@@ -32,25 +32,27 @@ The Details table in both emails is now:
 
 ---
 
-## 2. Invoice PDF: refund line, new Terms link, "auto-generated"
+## 2. Invoice and receipt PDFs: refund line, new Terms link, "auto-generated"
 
-The invoice PDF (`GET /api/invoices/{id}/pdf/`, and the PDF attached to the invoice email, for example "Invoice for Video Editing Course in Nepal - Complete Your Payment - Skill Shikshya") changed in three places:
+Both PDFs changed in the same three places, and the attached copies follow:
+- **Invoice** (`INV-…`): `GET /api/invoices/{id}/pdf/`, and the PDF attached to the invoice email, for example "Invoice for Video Editing Course in Nepal - Complete Your Payment - Skill Shikshya".
+- **Receipt** (`RCT-…`): the same endpoint, and the PDF attached to "Payment Received - Thank You for Your Payment - Skill Shikshya".
 
 1. **New line above the page footer, on every page:**
 
    > For the refund policy, please follow our [Terms and Conditions](https://skillshikshya.com/terms-of-service).
 
-   It sits just above "Invoice INV-2026-000088 · Page 1 of 1". "Terms and Conditions" is a clickable link.
+   It sits just above "Invoice INV-2026-000088 · Page 1 of 1" (or "Payment Receipt RCT-… · Page 1 of 1"). "Terms and Conditions" is a clickable link.
 
 2. **New Terms link.** The note under the signature now reads:
 
    > Terms and Conditions: [https://skillshikshya.com/terms-of-service](https://skillshikshya.com/terms-of-service)
 
-   It used to be `https://admin.skillshikshya.com/terms-&-condition`. It was already a link and still is.
+   On invoices it used to be `https://admin.skillshikshya.com/terms-&-condition`. Receipts had no Terms line before and now have it too. It is a clickable link.
 
-3. **Wording:** "This is a computer-generated invoice." now reads "This is an **auto-generated** invoice."
+3. **Wording:** "This is a computer-generated invoice." now reads "This is an **auto-generated** invoice." (and "auto-generated receipt" on receipts).
 
-**Receipts** (`RCT-…`, also from `GET /api/invoices/{id}/pdf/`) say "This is an auto-generated receipt." They still have no Terms line and no refund line, as before.
+The certificate PDF is unchanged: it has no terms or footer note.
 
 **The invoice email** ("Please read our Terms and Conditions") links to the new address too, since the email and the PDF share one setting.
 
@@ -66,4 +68,4 @@ The address is the backend setting `TERMS_URL`. Its default is now `https://skil
 - [ ] After deploy, check:
   - [ ] Teams licences › Welcome preview: no Class time or Starts on rows.
   - [ ] An invoice's PDF: the refund line above the page number, both links open `https://skillshikshya.com/terms-of-service`, "auto-generated".
-  - [ ] A receipt's PDF: "auto-generated receipt", no refund line.
+  - [ ] A receipt's PDF (and the one attached to the Payment Received email): the same refund line and Terms link, "auto-generated receipt".
