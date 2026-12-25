@@ -9,14 +9,15 @@
     margin: 16mm 16mm 24mm;
     @bottom-center {
       content: "{{ title }} {{ invoice.invoice_number }} · Page " counter(page) " of " counter(pages);
-      font-family: "Liberation Sans", Arial, sans-serif; font-size: 8pt; color: #7a8580;
+      font-family: "Liberation Sans", Arial, "Noto Color Emoji", sans-serif; font-size: 8pt; color: #7a8580;
       vertical-align: bottom; padding-bottom: 8mm;
     }
   }
   /* On every page, just above "Invoice … · Page 1 of 1". Fixed, not in the margin box, so the link works. */
   .refund { position: fixed; left: 0; right: 0; bottom: -9mm; text-align: center; font-size: 8pt; color: #5f6b66; }
   * { box-sizing: border-box; }
-  body { font-family: "Liberation Sans", Arial, "DejaVu Sans", sans-serif; font-size: 9.5pt; color: #1c2421; margin: 0; }
+  /* Noto Color Emoji: emoji in a name or batch print as emoji, not a box. */
+  body { font-family: "Liberation Sans", Arial, "DejaVu Sans", "Noto Color Emoji", sans-serif; font-size: 9.5pt; color: #1c2421; margin: 0; }
   table { border-collapse: collapse; width: 100%; }
   .muted { color: #5f6b66; }
   .brand { color: #00694c; }

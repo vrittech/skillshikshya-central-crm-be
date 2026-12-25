@@ -10,7 +10,8 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 
 # Install system dependencies
-# Pango and fonts are for WeasyPrint (invoice and receipt PDFs).
+# Pango and fonts are for WeasyPrint (invoice, receipt and certificate PDFs).
+# The emoji font draws emoji in names instead of a box.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     gcc \
@@ -19,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libharfbuzz-subset0 \
     fonts-liberation \
     fonts-dejavu-core \
+    fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies

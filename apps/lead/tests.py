@@ -4480,6 +4480,39 @@ class EmailTests(SeatTestBase):
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertTrue(response.content.startswith(b'%PDF'))
 
+    def test_emoji_in_a_name_is_drawn_not_a_box(self):
+        import shutil
+        import subprocess
+        import unittest
+
+        from apps.invoices.pdf import document_html, invoice_pdf
+
+        import re
+        import zlib
+
+        enrollment = self._enroll(self.batch)
+        self._confirm(enrollment)
+        enrollment.refresh_from_db()
+        Lead.objects.filter(pk=enrollment.lead_id).update(full_name='Shikhar Shrestha 😊')
+        if enrollment.student_id:
+            type(enrollment.student).objects.filter(pk=enrollment.student_id).update(full_name='Shikhar Shrestha 😊')
+        invoice = Invoice.objects.get(enrollment=enrollment, type='enrollment')
+        html = document_html(invoice)
+        self.assertIn('Shikhar Shrestha 😊', html)
+        self.assertIn('"Noto Color Emoji"', html)
+        # The font itself comes from the system (Dockerfile, CI): check it is used when installed.
+        fonts = subprocess.run(['fc-list'], capture_output=True, text=True).stdout if shutil.which('fc-list') else ''
+        if 'Noto Color Emoji' not in fonts:
+            raise unittest.SkipTest('fonts-noto-color-emoji is not installed here')
+        pdf = invoice_pdf(invoice)
+        streams = [pdf]
+        for m in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', pdf, re.S):
+            try:
+                streams.append(zlib.decompress(m.group(1)))
+            except zlib.error:
+                pass
+        self.assertIn(b'Noto-Color-Emoji', b''.join(streams))
+
     def test_organisation_details_are_used(self):
         saved = self.client.put('/api/settings/organisation/', {
             'name': 'Skill Shikshya Pvt. Ltd.', 'address': 'Sankhamul, Kathmandu',
