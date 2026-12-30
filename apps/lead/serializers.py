@@ -1372,6 +1372,9 @@ class LeadCallSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         if 'duration_input' in data and data.get('duration_input'):
+            # Form and multipart requests can supply an immutable QueryDict.
+            # Keep the original request intact while normalizing the duration.
+            data = data.copy()
             try:
                 data['duration_seconds'] = parse_duration_to_seconds(
                     data['duration_input'],

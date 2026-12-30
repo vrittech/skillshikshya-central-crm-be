@@ -298,10 +298,41 @@ class FlexibleDurationAPITests(CallDeductionTests):
 
     def test_duration_input_dot_and_leading_zero(self):
         set_balance(self.counselor, 100 * 60)
-        for fmt in ('4.19', '04:19', '4m19s'):
+        for fmt in ('4.19', '04:19', '4m19s', '259'):
             response = self._post_with_input(fmt)
             self.assertEqual(response.status_code, 201, msg=fmt)
             self.assertEqual(response.data['duration_seconds'], 259, msg=fmt)
+
+    def test_duration_input_overflow_is_charged_exactly(self):
+        set_balance(self.counselor, 100 * 60)
+        response = self._post_with_input('7:89')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['duration_seconds'], 509)
+        self.assertEqual(response.data['seconds_used'], 509)
+        self.assertEqual(response.data['remaining_seconds'], 6000 - 509)
+
+    def test_whatsapp_reports_unchanged_balance(self):
+        response = self._post_call({'direction': 'whatsapp'})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['remaining_seconds'], 600)
+        self.assertEqual(self.counselor.call_seconds_balance, 600)
+
+    def test_duration_input_form_saves_exact_seconds(self):
+        set_balance(self.counselor, 100 * 60)
+        for fmt in ('4.19', '4:19'):
+            response = self.client.post(
+                f'/api/leads/{self.lead.id}/calls/', {
+                    'call_timestamp': timezone.now().isoformat(),
+                    'caller': 'Counselor',
+                    'phone_number': '9800000009',
+                    'duration_input': fmt,
+                }, format='multipart',
+            )
+            self.assertEqual(response.status_code, 201, msg=fmt)
+            call = LeadCall.objects.get(pk=response.data['id'])
+            self.assertEqual(call.duration_seconds, 259, msg=fmt)
+            self.assertEqual(response.data['seconds_used'], 259, msg=fmt)
+            self.assertEqual(response.data['duration_formatted'], '04:19', msg=fmt)
 
     def test_invalid_duration_input_400(self):
         response = self._post_with_input('not-a-duration')

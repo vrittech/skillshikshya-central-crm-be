@@ -2333,6 +2333,11 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         instance = serializer.instance
         seconds_used = getattr(instance, 'seconds_used', 0)
         remaining_seconds = getattr(instance, 'remaining_seconds', None)
+        if remaining_seconds is None:
+            # WhatsApp calls do not consume minutes, but still report the balance.
+            from apps.callminutes.balances import balance_of
+
+            remaining_seconds = balance_of(request.user)
         data['seconds_used'] = seconds_used
         data['remaining_seconds'] = remaining_seconds
         data['minutes_used'] = seconds_used // 60 if seconds_used is not None else None
