@@ -18,6 +18,25 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 
 ## Global Call Log — `GET /api/calls/`
 
+### Summary — `GET /api/calls/summary/`
+
+Accepts the same filters and search as the global call list. Returns totals,
+connected-call count and rate, daily counts and seconds in Nepal time, and the
+top ten logged-by users. A connected call has a duration greater than zero.
+
+The response includes `total_calls`, `inbound`, `outbound`, `total_seconds`,
+`total_formatted`, `avg_seconds`, `connected_calls`, `connect_rate`, `by_day`
+and `by_user`. Daily rows contain `date`, `calls` and `seconds`. User rows
+contain `user_id`, `name`, `calls` and `seconds`. Calls without a logged-by
+user appear as `Unknown`.
+
+### Export — `GET /api/calls/export/`
+
+Accepts the same filters and search as the global call list and returns all
+matching rows as a UTF-8 CSV attachment. Dates are displayed in Nepal time.
+Columns are Date & time (NPT), Direction, Lead, Reference, Phone, Caller,
+Logged by, Duration (MM:SS), Seconds, Outcome, Notes and Recording.
+
 Read-only list of every call across all leads, **branch-scoped** (staff see all / `?branch_id=X`; non-staff locked to their branch). Ordered by `call_timestamp` descending by default.
 
 **Query params:**
