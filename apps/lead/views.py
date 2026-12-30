@@ -1,10 +1,12 @@
+import csv
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
-from django.http import HttpResponse
+from django.db.models.functions import Coalesce, Greatest, TruncDate
+from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -1439,6 +1441,44 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         )
 
     @action(detail=False, methods=['get'])
+    def export(self, request):
+        calls = self.filter_queryset(self.get_queryset())
+        nepal = ZoneInfo('Asia/Kathmandu')
+
+        class Echo:
+            def write(self, value):
+                return value
+
+        def cell(value):
+            value = '' if value is None else str(value)
+            if value.lstrip().startswith(('=', '+', '-', '@')):
+                return "'" + value
+            return value
+
+        def rows():
+            from apps.callminutes.utils import format_duration
+
+            writer = csv.writer(Echo())
+            yield '\ufeff' + writer.writerow([
+                'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+                'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+            ])
+            for call in calls.iterator(chunk_size=1000):
+                values = [
+                    timezone.localtime(call.call_timestamp, nepal).strftime('%Y-%m-%d %H:%M:%S'),
+                    call.direction, call.lead.display_name, call.lead.reference_number,
+                    call.phone_number, call.caller, call.created_by.name if call.created_by else '',
+                    format_duration(call.duration_seconds), call.duration_seconds, call.outcome,
+                    call.notes, call.recording_url,
+                ]
+                yield writer.writerow([cell(value) for value in values])
+
+        response = StreamingHttpResponse(rows(), content_type='text/csv; charset=utf-8')
+        filename = timezone.localtime(timezone.now(), nepal).date().isoformat()
+        response['Content-Disposition'] = f'attachment; filename="calls-{filename}.csv"'
+        return response
+
+    @action(detail=False, methods=['get'])
     def summary(self, request):
         """Totals for the calls the same filters pick: count, talk time, in/out."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
@@ -1452,6 +1492,30 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        connected = calls.filter(duration_seconds__gt=0).count()
+        hours, remainder = divmod(totals['talk_seconds'], 3600)
+        minutes, seconds = divmod(remainder, 60)
+        totals.update({
+            'total_calls': totals['calls'],
+            'total_seconds': totals['talk_seconds'],
+            'total_formatted': f'{hours:02d}:{minutes:02d}:{seconds:02d}',
+            'avg_seconds': totals['average_seconds'],
+            'connected_calls': connected,
+            'connect_rate': connected / totals['calls'] if totals['calls'] else 0,
+            'by_day': list(calls.annotate(
+                day=TruncDate('call_timestamp', tzinfo=ZoneInfo('Asia/Kathmandu')),
+            ).values('day').annotate(calls=Count('id'), seconds=Sum('duration_seconds'))
+              .order_by('day')),
+            'by_user': [
+                {'user_id': row['created_by'], 'name': row['created_by__name'] or 'Unknown',
+                 'calls': row['calls'], 'seconds': row['seconds'] or 0}
+                for row in calls.values('created_by', 'created_by__name')
+                .annotate(calls=Count('id'), seconds=Sum('duration_seconds'))
+                .order_by('-calls', 'created_by')[:10]
+            ],
+        })
+        for day in totals['by_day']:
+            day['date'] = day.pop('day').isoformat()
         top_caller = (
             calls.exclude(caller__isnull=True).exclude(caller='')
             .values('caller').annotate(count=Count('id'))
@@ -1461,7 +1525,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         return Response(totals)
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 

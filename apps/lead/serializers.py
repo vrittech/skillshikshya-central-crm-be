@@ -1416,6 +1416,7 @@ class LeadCallSerializer(serializers.ModelSerializer):
 
 
 class GlobalCallSerializer(serializers.ModelSerializer):
+    duration_formatted = serializers.SerializerMethodField()
     lead_name = serializers.CharField(source='lead.display_name', read_only=True)
     lead_reference_number = serializers.CharField(
         source='lead.reference_number', read_only=True,
@@ -1426,12 +1427,16 @@ class GlobalCallSerializer(serializers.ModelSerializer):
     def get_recording(self, obj):
         return call_recording(obj)
 
+    def get_duration_formatted(self, obj):
+        from apps.callminutes.utils import format_duration
+        return format_duration(obj.duration_seconds)
+
     class Meta:
         model = LeadCall
         fields = [
             'id', 'lead', 'lead_name', 'lead_reference_number',
             'call_timestamp', 'direction', 'caller', 'phone_number',
-            'duration_seconds', 'outcome', 'notes', 'recording_url', 'recording',
+            'duration_seconds', 'duration_formatted', 'outcome', 'notes', 'recording_url', 'recording',
             'next_followup_at', 'next_action',
             'created_by', 'created_by_name', 'created_at',
         ]
