@@ -284,16 +284,51 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
+        expected = {
             'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
             'leads': 2, 'average_seconds': 110,
             'top_caller': {'caller': 'Counselor Nine', 'count': 2},
-        })
+            'connected_calls': 2, 'connect_rate': 2 / 3,
+        }
+        self.assertEqual({key: data[key] for key in expected}, expected)
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
         self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
         self.assertIsNone(data['top_caller'])
+        self.assertEqual(data['by_day'], [])
+        self.assertEqual(data['by_user'], [])
+        self.assertEqual(data['connect_rate'], 0)
+
+    def test_summary_uses_nepal_calendar_days(self):
+        from datetime import datetime, timezone
+        from apps.lead.models import LeadCall
+
+        call = LeadCall.objects.create(
+            lead=self.lead, call_timestamp=datetime(2026, 10, 28, 20, tzinfo=timezone.utc),
+            direction='outbound', caller='Night caller', phone_number='9800000000',
+            duration_seconds=0, created_by=None, branch=self.branch,
+        )
+        data = self.client.get('/api/calls/summary/', {'search': call.caller}).data
+        self.assertEqual(data['by_day'], [{'date': '2026-10-29', 'calls': 1, 'seconds': 0}])
+        self.assertEqual(data['by_user'], [{'user_id': None, 'name': 'Unknown', 'calls': 1, 'seconds': 0}])
+
+    def test_export_uses_filters_and_formats_csv(self):
+        import csv
+        import io
+
+        self.recent_call.notes = '=SUM(1,2)'
+        self.recent_call.save(update_fields=['notes'])
+        response = self.client.get('/api/calls/export/', {'direction': 'outbound'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/csv'))
+        content = b''.join(response.streaming_content).decode('utf-8-sig')
+        rows = list(csv.reader(io.StringIO(content)))
+        self.assertEqual(rows[0], ['Date & time (NPT)', 'Direction', 'Lead', 'Reference',
+                                  'Phone', 'Caller', 'Logged by', 'Duration (MM:SS)',
+                                  'Seconds', 'Outcome', 'Notes', 'Recording'])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][10], "'=SUM(1,2)")
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')
