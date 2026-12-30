@@ -1452,6 +1452,12 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        top_caller = (
+            calls.exclude(caller__isnull=True).exclude(caller='')
+            .values('caller').annotate(count=Count('id'))
+            .order_by('-count', 'caller').first()
+        )
+        totals['top_caller'] = top_caller
         return Response(totals)
 
     def get_permissions(self):
