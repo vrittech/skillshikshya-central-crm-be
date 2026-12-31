@@ -63,6 +63,7 @@ from apps.lead.filters import (
     NotificationFilter,
     GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
 )
+from apps.global_config.filters import BranchFilterBackend, new_record_branch, sees_every_branch
 from apps.global_config.pagination import CustomPagination
 from apps.callminutes.utils import format_hours
 from apps.lead.followup_time import NEPAL
@@ -1424,14 +1425,14 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default.
 
     The list, one call, the summary and the export all read
-    `self.filter_queryset(self.get_queryset())`: the same filters and search,
-    so their numbers agree.
+    `self.filter_queryset(self.get_queryset())`: the same filters, search and
+    branch wall (BranchFilterBackend), so their numbers agree.
     """
     read_perm = 'lead.view_leadcall'
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
     filterset_class = GlobalCallFilter
     # created_by__name: the Log call form saves the caller as the user's id,
     # so a caller is found by the name of whoever logged the call.
@@ -1500,8 +1501,17 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
         return csv_response(self.filter_queryset(self.get_queryset()), request)
 
+    @action(detail=False, methods=['get'])
+    def branches(self, request):
+        """The branches this user can narrow the calls to: every one for the super admin, else none."""
+        from apps.branch.models import Branch
+
+        if not sees_every_branch(request.user):
+            return Response([])
+        return Response(list(Branch.objects.filter(is_active=True).values('id', 'name')))
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary', 'export']:
+        if self.action in ['list', 'retrieve', 'summary', 'export', 'branches']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
@@ -2307,7 +2317,11 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         outcome_status = serializer.validated_data.get('status')
         new_course = serializer.validated_data.get('switch_course')
         next_batch = serializer.validated_data.get('next_batch')
-        create_call = lambda: serializer.save(lead=lead, created_by=self.request.user)  # noqa: E731
+        create_call = lambda: serializer.save(  # noqa: E731
+            lead=lead, created_by=self.request.user,
+            # The branch the Calls page walls by (BranchFilterBackend).
+            branch=new_record_branch(self.request.user, lead),
+        )
         if serializer.validated_data.get('direction') == LeadCall.Direction.WHATSAPP:
             # A WhatsApp call uses no call minutes.
             instance = create_call()

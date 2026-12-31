@@ -280,21 +280,6 @@ class GlobalCallListTests(APITestCase):
         search_lead = self.client.get('/api/calls/?search=Call Person')
         self.assertEqual(search_lead.data['count'], 2)
 
-    def test_a_user_of_another_branch_sees_every_call(self):
-        from apps.branch.models import Branch
-        other_branch = Branch.objects.create(name='Dharan', code='DHR')
-        other_user = User.objects.create_user(
-            email='br@test.com', name='BR User', password='x',
-            branch=other_branch,
-        )
-        give_view_rights(other_user)
-        self.client.force_authenticate(other_user)
-        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
-        self.assertEqual(
-            [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
-        )
-        self.assertNotIn('branch_name', response.data['results'][0])
-
 
 class MoneyCannotBeDeletedTests(APITestCase):
     def setUp(self):

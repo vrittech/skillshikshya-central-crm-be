@@ -1,4 +1,4 @@
-"""The Calls page: the summary and the CSV export (GET /api/calls/...)."""
+"""The Calls page: the summary, the CSV export and the branch wall (GET /api/calls/...)."""
 import csv
 import io
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -9,8 +9,9 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, APITestCase
 
+from apps.branch.models import Branch
 from apps.callminutes.utils import format_hours
-from apps.global_config.testing import give_rights
+from apps.global_config.testing import give_rights, give_view_rights
 from apps.lead.call_export import BOM, HEADERS, Lines, plain
 from apps.lead.followup_time import NEPAL
 from apps.lead.models import Lead, LeadCall, VoiceNote
@@ -332,3 +333,100 @@ class CallsExportTests(CallsCase):
         _, rows = self.export()
         self.assertEqual({r[2] for r in rows[1:]}, {'Ram Bahadur'})
         self.assertEqual(len(rows) - 1, self.client.get('/api/calls/').data['count'])
+
+
+class CallsBranchTests(CallsCase):
+    """A branch user sees their branch's calls only, in the list, the summary and the export."""
+
+    def setUp(self):
+        super().setUp()
+        self.biratnagar = Branch.objects.create(name='Biratnagar', code='BRT')
+        self.dharan = Branch.objects.create(name='Dharan', code='DHR')
+        self.dharan_user = User.objects.create_user(
+            email='dharan@test.com', name='Dharan Counselor', password='pass', branch=self.dharan,
+        )
+        give_view_rights(self.dharan_user)
+        self.dharan_user = User.objects.get(pk=self.dharan_user.pk)
+        self.theirs = self.call(
+            nepal(2026, 10, 28), seconds=100, branch=self.biratnagar, phone_number='9800000001',
+            notes='Biratnagar secret',
+        )
+        self.ours = self.call(
+            nepal(2026, 10, 27), seconds=40, branch=self.dharan, by=self.dharan_user, phone_number='9800000002',
+        )
+        self.unfiled = self.call(nepal(2026, 10, 26), seconds=7, phone_number='9800000003')
+
+    def test_list_shows_only_the_users_branch(self):
+        self.client.force_authenticate(self.dharan_user)
+        rows = self.client.get('/api/calls/').data['results']
+        self.assertEqual([r['id'] for r in rows], [self.ours.id])
+
+    def test_one_call_of_another_branch_is_not_found(self):
+        self.client.force_authenticate(self.dharan_user)
+        self.assertEqual(self.client.get(f'/api/calls/{self.theirs.id}/').status_code, 404)
+        self.assertEqual(self.client.get(f'/api/calls/{self.ours.id}/').status_code, 200)
+
+    def test_summary_counts_only_the_users_branch(self):
+        self.client.force_authenticate(self.dharan_user)
+        data = self.client.get('/api/calls/summary/').data
+        self.assertEqual((data['total_calls'], data['total_seconds']), (1, 40))
+        self.assertEqual(data['by_day'], [{'date': '2026-10-27', 'calls': 1, 'seconds': 40}])
+        self.assertEqual([row['name'] for row in data['by_user']], ['Dharan Counselor'])
+
+    def test_export_holds_only_the_users_branch(self):
+        self.client.force_authenticate(self.dharan_user)
+        response, rows = self.export()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r[4] for r in rows[1:]], ['9800000002'])
+        self.assertNotIn('Biratnagar secret', str(rows))
+
+    def test_asking_for_another_branch_changes_nothing(self):
+        self.client.force_authenticate(self.dharan_user)
+        params = {'branch_id': self.biratnagar.id}
+        self.assertEqual([r['id'] for r in self.client.get('/api/calls/', params).data['results']], [self.ours.id])
+        self.assertEqual(self.client.get('/api/calls/summary/', params).data['total_calls'], 1)
+        self.assertEqual([r[4] for r in self.export(params)[1][1:]], ['9800000002'])
+        # Nor does a search or a filter reach over the wall.
+        self.assertEqual(self.client.get('/api/calls/', {'search': 'secret'}).data['count'], 0)
+        self.assertEqual(self.client.get('/api/calls/', {'created_by': self.shikhar.id}).data['count'], 0)
+
+    def test_the_admin_sees_every_branch_and_can_pick_one(self):
+        self.assertEqual(self.client.get('/api/calls/').data['count'], 3)
+        self.assertEqual(self.client.get('/api/calls/summary/').data['total_calls'], 3)
+        self.assertEqual(len(self.export()[1]) - 1, 3)
+        params = {'branch_id': self.biratnagar.id}
+        self.assertEqual([r['id'] for r in self.client.get('/api/calls/', params).data['results']], [self.theirs.id])
+        self.assertEqual(self.client.get('/api/calls/summary/', params).data['total_seconds'], 100)
+        self.assertEqual([r[4] for r in self.export(params)[1][1:]], ['9800000001'])
+
+    def test_branch_pick_list(self):
+        Branch.objects.create(name='Closed', code='CLS', is_active=False)
+        self.assertEqual(self.client.get('/api/calls/branches/').data, [
+            {'id': self.biratnagar.id, 'name': 'Biratnagar'}, {'id': self.dharan.id, 'name': 'Dharan'},
+        ])
+        self.client.force_authenticate(self.dharan_user)
+        self.assertEqual(self.client.get('/api/calls/branches/').data, [])
+
+    def test_a_logged_call_takes_its_branch(self):
+        from apps.callminutes.services import add_minutes
+
+        give_rights(self.dharan_user, 'lead.add_leadcall')
+        user = User.objects.get(pk=self.dharan_user.pk)
+        add_minutes(user.id, 10, created_by=self.admin)
+        self.lead.assigned_counselor = user
+        self.lead.save(update_fields=['assigned_counselor'])
+        self.client.force_authenticate(user)
+        response = self.client.post(f'/api/leads/{self.lead.id}/calls/', {
+            'call_timestamp': nepal(2026, 10, 29).isoformat(), 'caller': str(user.id), 'duration_input': '4:19',
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        call = LeadCall.objects.get(pk=response.data['id'])
+        self.assertEqual((call.branch, call.duration_seconds), (self.dharan, 259))
+        self.assertIn(call.id, [r['id'] for r in self.client.get('/api/calls/').data['results']])
+
+    def test_known_gap_a_user_with_no_branch_is_not_walled(self):
+        """Kept as it was on purpose; the pull request describes the risk and the fix."""
+        nobody = User.objects.create_user(email='nobranch@test.com', name='No Branch', password='pass')
+        give_view_rights(nobody)
+        self.client.force_authenticate(User.objects.get(pk=nobody.pk))
+        self.assertEqual(self.client.get('/api/calls/').data['count'], 3)
