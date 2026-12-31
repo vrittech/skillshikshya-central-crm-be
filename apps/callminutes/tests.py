@@ -15,7 +15,7 @@ User = get_user_model()
 class CallMinutesBase(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         set_balance(self.admin, 100 * 60)  # 100 minutes
         self.counselor = User.objects.create_user(
@@ -340,7 +340,7 @@ class CallBalanceListTests(APITestCase):
         from apps.lead.models import LeadCall
 
         self.staff = User.objects.create_user(
-            email='sb@test.com', name='Staff Boss', password='x', is_staff=True,
+            email='sb@test.com', name='Staff Boss', password='x', is_staff=True, is_superuser=True,
         )
         self.counselor = User.objects.create_user(
             email='cb@test.com', name='Counselor Bal', password='x',

@@ -6,10 +6,10 @@ QUIET_PATHS = ('/api/auth/', '/api/users/me/')
 
 
 def open_workspace_ids(user):
-    """The workspaces a user may open. Admins (staff) may open every one."""
+    """The workspaces a user may open: the super admin every one, others theirs."""
     from apps.workspace.models import Workspace
 
-    if user.is_staff or user.is_superuser:
+    if user.is_active and user.is_superuser:
         return list(Workspace.objects.values_list('id', flat=True))
     return list(user.workspaces.values_list('id', flat=True))
 
@@ -62,4 +62,4 @@ def can_open_q(workspace_id=None):
     from django.db.models import Q
 
     workspace_id = workspace_id or current_workspace_id() or default_workspace_id()
-    return Q(is_staff=True) | Q(is_superuser=True) | Q(workspaces=workspace_id)
+    return Q(is_superuser=True) | Q(workspaces=workspace_id)

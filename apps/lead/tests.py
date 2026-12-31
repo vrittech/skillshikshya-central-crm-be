@@ -31,7 +31,7 @@ User = get_user_model()
 class PrimaryCourseNestedTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python Advanced', full_amount=30000)
@@ -82,7 +82,7 @@ class LeadSourceDeletionTests(APITestCase):
     def setUp(self):
         from apps.lead.models import LeadSource
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.protected = LeadSource.objects.create(
@@ -207,11 +207,11 @@ class GlobalCallListTests(APITestCase):
         from apps.lead.models import LeadCall
 
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.counselor = User.objects.create_user(
             email='c9@test.com', name='Counselor Nine', password='pass',
-            is_staff=True,
+            is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.branch = Branch.objects.create(name='Biratnagar', code='BRT')
@@ -318,7 +318,7 @@ class GlobalCallListTests(APITestCase):
 class MoneyCannotBeDeletedTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='money@test.com', name='Admin', password='pass', is_staff=True,
+            email='money@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         course = Course.objects.create(name='Python', full_amount=30000)
@@ -350,7 +350,7 @@ class MoneyCannotBeDeletedTests(APITestCase):
 class EnrollmentHistoryTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='history@test.com', name='Admin', password='pass', is_staff=True,
+            email='history@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         course = Course.objects.create(name='Python', full_amount=30000)
         self.lead = Lead.objects.create(full_name='Ram', phone='9800000200')
@@ -450,7 +450,7 @@ class EnrollmentHistoryTests(APITestCase):
 class EnrollmentCancelTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='cancel@test.com', name='Admin', password='pass', is_staff=True,
+            email='cancel@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         course = Course.objects.create(name='Python', full_amount=30000)
@@ -539,7 +539,7 @@ class EnrollmentCancelTests(APITestCase):
 class PaymentActionTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='void@test.com', name='Admin', password='pass', is_staff=True,
+            email='void@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         course = Course.objects.create(name='Python', full_amount=30000)
@@ -692,7 +692,7 @@ class AdjustmentTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='adjust@test.com', name='Admin', password='pass', is_staff=True,
+            email='adjust@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         course = Course.objects.create(name='Python', full_amount=30000)
@@ -796,7 +796,7 @@ class MoneyIsNeverCascadedTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='protect@test.com', name='Admin', password='pass', is_staff=True,
+            email='protect@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)
@@ -857,7 +857,7 @@ class LeadActionRoutingTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='routes@test.com', name='Admin', password='pass', is_staff=True,
+            email='routes@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(full_name='Gita', phone='9800000800')
@@ -921,7 +921,7 @@ class ConfirmEnrollmentTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='confirm@test.com', name='Admin', password='pass', is_staff=True,
+            email='confirm@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)
@@ -1107,7 +1107,7 @@ class AmountTypoTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='typo@test.com', name='Admin', password='pass', is_staff=True,
+            email='typo@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Excel', full_amount=10000)
@@ -1244,7 +1244,7 @@ class SeatTestBase(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='seats@test.com', name='Admin', password='pass', is_staff=True,
+            email='seats@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)
@@ -2400,7 +2400,7 @@ class PaymentFollowUpApiTests(ReminderTestBase):
     def setUp(self):
         super().setUp()
         self.admin = User.objects.create_user(
-            email='followups@test.com', name='Admin', password='pass', is_staff=True,
+            email='followups@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
 
@@ -2450,7 +2450,7 @@ class TeamsLicenceTests(APITestCase):
         from apps.branch.models import Branch
 
         self.admin = User.objects.create_user(
-            email='teams@test.com', name='Admin', password='pass', is_staff=True,
+            email='teams@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.ktm = Branch.objects.create(name='Kathmandu', code='TKTM')
@@ -3145,7 +3145,7 @@ class PhoneMatchTests(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='phone@test.com', name='Admin', password='pass', is_staff=True,
+            email='phone@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)
@@ -3379,7 +3379,7 @@ class VoiceNoteFileDeleteJobTests(APITestCase):
         self.mock = mock
         self.task = delete_voice_note_file_task
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(full_name='Ram Thapa', phone='9800000950')
@@ -3690,7 +3690,7 @@ class VoiceNoteUploadJobTests(APITestCase):
         queue.start()
         self.addCleanup(queue.stop)
 
-        self.user = User.objects.create_user(email='rec@test.com', name='Sita', password='pass', is_staff=True)
+        self.user = User.objects.create_user(email='rec@test.com', name='Sita', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.user)
         self.course = Course.objects.create(name='Python', full_amount=30000)
         self.lead = Lead.objects.create(full_name='Ram Thapa', phone='9800000970')
@@ -3828,7 +3828,7 @@ class EnquiryDetailsTests(APITestCase):
         queue = mock.patch.object(upload_voice_note_file_task, 'delay')
         self.delay = queue.start()
         self.addCleanup(queue.stop)
-        self.user = User.objects.create_user(email='enq@test.com', name='Sita', password='pass', is_staff=True)
+        self.user = User.objects.create_user(email='enq@test.com', name='Sita', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.user)
         self.course = Course.objects.create(name='Python', full_amount=30000)
         self.lead = Lead.objects.create(full_name='Ram Thapa', phone='9800000980')
@@ -4014,7 +4014,7 @@ class LeadChangeTests(APITestCase):
         from apps.lead.models import LeadStatus
 
         self.admin = User.objects.create_user(
-            email='changes@test.com', name='Admin', password='pass', is_staff=True,
+            email='changes@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.new = LeadStatus.objects.create(name='New', sort_order=1)
@@ -4083,7 +4083,7 @@ class FollowUpLeadDatesTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='fu-dates@test.com', name='Admin', password='pass', is_staff=True,
+            email='fu-dates@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(full_name='Follow Up', phone='9800009001')
@@ -4191,7 +4191,7 @@ class OneHistoryTests(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='bh-admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='bh-admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.ktm_user = User.objects.create_user(
             email='bh-ktm@test.com', name='Ktm Counselor', password='pass', branch=self.ktm,
@@ -4566,7 +4566,7 @@ class LeadImportExportTests(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='import@test.com', name='Admin', password='pass', is_staff=True,
+            email='import@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.counselor = User.objects.create_user(
@@ -5132,7 +5132,7 @@ class LeadSummaryCardTests(APITestCase):
     """The lead list cards count every lead the user can see, not one page."""
 
     def setUp(self):
-        self.admin = User.objects.create_user(email='cards@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='cards@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
 
     def _lead(self, n, **fields):
@@ -5246,7 +5246,7 @@ class AnyPhoneNumberTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='phones@test.com', name='Admin', password='pass', is_staff=True,
+            email='phones@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.leads = {Lead.objects.create(full_name=f'Lead {n}', phone=p).id for n, p in enumerate(self.NUMBERS)}

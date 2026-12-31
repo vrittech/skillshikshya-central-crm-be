@@ -20,7 +20,7 @@ from apps.student.models import Student
 class ClearTestDataTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='clear@test.com', name='Admin', password='pass', is_staff=True,
+            email='clear@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.branch = Branch.objects.create(name='Sankhamul', code='KTM')

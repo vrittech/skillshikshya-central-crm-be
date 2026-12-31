@@ -26,7 +26,7 @@ SMS_SENT = {'cost': 0.6, 'pages': 1, 'batch_id': 'sbat_1', 'failed_numbers': []}
 
 class Base(APITestCase):
     def setUp(self):
-        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
 
     def put(self, data):

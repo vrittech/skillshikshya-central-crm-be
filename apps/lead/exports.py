@@ -91,7 +91,15 @@ def record(request, *, rows, file_type, ids, extra=None):
 
 
 def admins(exclude=None):
-    users = get_user_model().objects.filter(is_active=True, is_staff=True).exclude(email='')
+    """Who hears about an export: the super admin and everyone who may see the export log."""
+    from django.contrib.auth.models import Permission
+    from django.db.models import Q
+
+    perm = Permission.objects.filter(content_type__app_label='lead', codename='view_leadexport').first()
+    who = Q(is_superuser=True)
+    if perm is not None:
+        who |= Q(user_permissions=perm) | Q(groups__permissions=perm)
+    users = get_user_model().objects.filter(who, is_active=True).exclude(email='').distinct()
     if exclude is not None:
         users = users.exclude(pk=exclude)
     return users.order_by('id')

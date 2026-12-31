@@ -21,7 +21,7 @@ class LeadUsernameTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='username@test.com', name='Admin', password='pass', is_staff=True,
+            email='username@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
 
@@ -96,7 +96,7 @@ class DueDatesForWhatIsLeftTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='left@test.com', name='Admin', password='pass', is_staff=True,
+            email='left@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Java', full_amount=25000)
@@ -414,7 +414,7 @@ class TidyCalSettingsTests(APITestCase):
     def setUp(self):
         cache.clear()
         self.admin = User.objects.create_user(
-            email='tidyadmin@test.com', name='Admin', password='pass', is_staff=True,
+            email='tidyadmin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
 

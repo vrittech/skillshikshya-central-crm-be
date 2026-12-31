@@ -32,7 +32,7 @@ class B2BBase(APITestCase):
         self.addCleanup(patcher.stop)
         self.b2c = Workspace.objects.get(slug='b2c')
         self.ws = Workspace.objects.create(name='B2B', slug='b2b', position=9)
-        self.admin = User.objects.create_user(email='admin@b2b.test', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@b2b.test', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.pranav = self.user('Pranav', 'view_lead', 'change_lead', 'add_lead', 'send_email')
         with use_workspace(self.ws.id):
             self.college = Sector.objects.create(name='College', position=0)
@@ -540,7 +540,7 @@ class B2BSetupTests(APITestCase):
         self.assertEqual(len(outcomes), 8)
 
     def test_a_new_workspace_named_b2b_gets_the_setup(self):
-        admin = User.objects.create_user(email='admin@setup.test', name='Admin', password='x', is_staff=True)
+        admin = User.objects.create_user(email='admin@setup.test', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {AccessToken.for_user(admin)}')
         response = self.client.post('/api/workspaces/', {'name': 'B2B'}, format='json')
         self.assertEqual(response.status_code, 201, response.data)

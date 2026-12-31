@@ -250,7 +250,7 @@ def _agent_json(user):
     return {
         'id': user.id, 'name': user.name, 'email': user.email,
         'designation': user.designation, 'phone': user.phone,
-        'is_active': user.is_active, 'is_staff': user.is_staff or user.is_superuser,
+        'is_active': user.is_active, 'is_staff': user.is_superuser,
     }
 
 
@@ -347,7 +347,7 @@ def agent_sales_report(request):
     figures = _figures(scope)
     users = User.objects.filter(
         Q(pk__in=[a for a in figures if a is not None])
-        | (Q(is_active=True, is_staff=False, is_superuser=False) & can_open_q()),
+        | (Q(is_active=True, is_superuser=False) & can_open_q()),
     ).distinct()
     results = []
     totals = {}

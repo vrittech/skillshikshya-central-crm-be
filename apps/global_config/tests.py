@@ -81,7 +81,7 @@ class SettingsAccessTests(APITestCase):
 @override_settings(**NO_R2)
 class StorageSettingsTests(APITestCase):
     def setUp(self):
-        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
 
     def form(self, **overrides):
@@ -196,7 +196,7 @@ class StorageSettingsTests(APITestCase):
 @override_settings(**ENV_SMTP)
 class EmailSettingsTests(APITestCase):
     def setUp(self):
-        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
 
     def form(self, **overrides):
@@ -408,7 +408,7 @@ class FileAccessTests(APITestCase):
         self.assertEqual(self._get('uploads/pkr.pdf').status_code, 200)
 
     def test_voice_notes_and_missing_files_are_not_found(self):
-        admin = User.objects.create_user(email='s@test.com', name='S', password='pass', is_staff=True)
+        admin = User.objects.create_user(email='s@test.com', name='S', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(admin)
         self.assertEqual(self._get('uploads/pkr.pdf').status_code, 200)
         self.assertEqual(self._get('voice-notes/1/a.webm').status_code, 404)
@@ -537,7 +537,7 @@ class ReadRuleTests(APITestCase):
         self.assertGreater(checked, 25)
 
     def test_staff_read_everything(self):
-        staff = User.objects.create_user(email='s@test.com', name='S', password='pass', is_staff=True)
+        staff = User.objects.create_user(email='s@test.com', name='S', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(staff)
         for url in ('/api/payments/', '/api/reports/batch-profit/', '/api/settings/email/'):
             self.assertEqual(self.client.get(url).status_code, 200, url)

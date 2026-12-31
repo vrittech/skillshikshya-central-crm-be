@@ -7,7 +7,7 @@ check the request and call these functions.
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models import Exists, OuterRef, Q, Subquery, Sum
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
@@ -389,6 +389,8 @@ def batch_students(batch):
     kinds = dict(Placement.Kind.choices)
 
     def section(e):
+        # One section each, by SECTION_ORDER's priority: a repeat seat is a
+        # repeat whatever the join type. (Refund comes with requirement 22.)
         if e.is_repeat:
             return 'repeat'
         return {JoinType.JRP: 'jrp', JoinType.OTJ: 'otj'}.get(e.join_type, 'students')
@@ -475,11 +477,40 @@ def batch_students(batch):
         }
 
     return {
+        'sections': SECTION_ORDER,
         'seated': [row(e) for e in seated],
         'paused': [row(e, paused_row=True) for e in paused],
         'moved_out': [moved_out_row(e) for e in moved_out],
         'changed_course': [changed_row(e) for e in changed],
+        'jrp_waiting': jrp_waiting(batch),
     }
+
+
+# The batch sheet's sections of seated students, in the order the page shows
+# them (requirement 26). Each seated row has exactly one `section`.
+SECTION_ORDER = ['students', 'jrp', 'repeat', 'otj']
+
+
+def jrp_waiting(batch):
+    """JRP leads who picked this batch at Add student and are not enrolled in its
+    course yet: they show under JRP students as "Not enrolled yet"."""
+    live = Enrollment.objects.filter(
+        lead=OuterRef('pk'), course_id=batch.course_id,
+    ).exclude(status=Enrollment.Status.CANCELLED)
+    leads = Lead.objects.filter(
+        preferred_batch=batch, join_type=JoinType.JRP, is_deleted=False,
+    ).exclude(Exists(live)).select_related('assigned_counselor').order_by('full_name', 'id')
+    return [
+        {
+            'lead': lead.pk,
+            'name': lead.display_name,
+            'phone': lead.phone,
+            'counselor': lead.assigned_counselor_id,
+            'counselor_name': lead.assigned_counselor.name if lead.assigned_counselor_id else None,
+            'added_at': lead.created_at,
+        }
+        for lead in leads
+    ]
 
 
 @transaction.atomic

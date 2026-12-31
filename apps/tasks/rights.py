@@ -1,7 +1,7 @@
 """Who sees and who changes a task.
 
 - Sees it: the creator, an assignee, a watcher, or anyone with
-  tasks.view_all_tasks (or change_all_tasks). Staff hold every right.
+  tasks.view_all_tasks (or change_all_tasks). The super admin holds every right.
 - Changes everything (and deletes it): the creator, or change_all_tasks.
 - An assignee changes the status, progress, reminder and checklist, and
   adds watchers. A watcher can only take themselves off.
@@ -18,7 +18,7 @@ NOT_YOURS = 'Only the person who made the task can change that.'
 
 def is_manager(user):
     """Changes and deletes every task."""
-    return bool(user.is_staff or user.is_superuser or user.has_perm('tasks.change_all_tasks'))
+    return bool(user.has_perm('tasks.change_all_tasks'))
 
 
 def sees_all(user):

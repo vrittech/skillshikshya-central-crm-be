@@ -13,7 +13,7 @@ class MultiFilterTests(APITestCase):
         patcher = mock.patch('apps.live.events._group_send')
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.admin = User.objects.create_user(email='mf@test.com', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='mf@test.com', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
         self.python = Course.objects.create(name='Python')
         self.design = Course.objects.create(name='Design')

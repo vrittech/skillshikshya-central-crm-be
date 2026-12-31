@@ -46,7 +46,7 @@ class FlowTestCase(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='admin@flow.test', name='Admin', password='pass', is_staff=True,
+            email='admin@flow.test', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.python = Course.objects.create(name='Python', full_amount=30000)
         self.java = Course.objects.create(name='Java', full_amount=20000)
@@ -761,7 +761,7 @@ class IntakeFlowTests(APITestCase):
         lead = Lead.objects.get()
         self.assertEqual(lead.course_interests.count(), 1)
         self.assertEqual(lead.primary_course.name, 'Python')
-        admin = User.objects.create_user(email='intake@flow.test', name='A', password='pass', is_staff=True)
+        admin = User.objects.create_user(email='intake@flow.test', name='A', password='pass', is_staff=True, is_superuser=True)
         self.client.credentials()
         self.client.force_authenticate(admin)
         self.assertEqual(ids(self.client.get('/api/leads/')), [lead.id])
@@ -860,7 +860,8 @@ class UserAdminTests(FlowTestCase):
     """Editing users can't hand out admin rights or reach admins."""
 
     def test_user_edits_cannot_make_staff_or_superusers(self):
-        manager = give_rights(self._user(), 'account.view_user', 'account.add_user', 'account.change_user')
+        # The manager holds every right the clerk has, so they may edit the clerk.
+        manager = give_rights(self._user('Front Desk'), 'account.view_user', 'account.add_user', 'account.change_user')
         clerk = self._user('Front Desk')
         self._as(manager)
         response = self.client.patch(f'/api/users/{clerk.id}/', {

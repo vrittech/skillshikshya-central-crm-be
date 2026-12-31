@@ -54,7 +54,7 @@ class CatalogueTests(APITestCase):
         from apps.global_config.permissions import IsStaffOrHasPermission
 
         offered = rights.offered_names()
-        staff = User.objects.create_user(email='scan@test.com', name='Scan', password='x', is_staff=True)
+        staff = User.objects.create_user(email='scan@test.com', name='Scan', password='x', is_staff=True, is_superuser=True)
         missing = set()
 
         def walk(patterns):

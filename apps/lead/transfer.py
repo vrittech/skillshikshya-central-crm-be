@@ -197,6 +197,8 @@ def transfer(lead, workspace, *, user, note, counselor=KEEP, twins=None):
     lead.sector = twins.sector(lead.sector)
     lead.action = twins.action(lead.action)
     lead.primary_course = twins.course(lead.primary_course)
+    # A JRP batch picked at Add student is a batch of the old workspace.
+    lead.preferred_batch = None
     lead.assigned_counselor = counselor
     lead.updated_by = user
     lead._changed_by = user

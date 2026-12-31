@@ -15,7 +15,7 @@ class CallNotReceivedTests(APITestCase):
         patcher = mock.patch('apps.live.events._group_send')
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.admin = User.objects.create_user(email='cnr@test.com', name='Asha', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='cnr@test.com', name='Asha', password='x', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
         self.switched_off = LeadStatus.objects.create(name='Switched off')
         self.lead = Lead.objects.create(

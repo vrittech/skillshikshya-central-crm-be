@@ -486,6 +486,18 @@ class EnrollmentSerializer(serializers.ModelSerializer):
         join_type = Lead._base_manager.filter(pk=lead_pk).values_list('join_type', flat=True).first()
         attrs['join_type'] = join_type or JoinType.NORMAL
 
+    def _preferred_batch_of_lead(self, attrs):
+        """A new enrollment with no batch takes the batch a JRP lead picked at Add
+        student (Lead.preferred_batch), when it is of this course and has a seat."""
+        if self.instance is not None or attrs.get('batch') is not None or 'course' not in attrs:
+            return
+        view = self.context.get('view')
+        lead_pk = getattr(view, 'kwargs', {}).get('lead_pk') if view is not None else None
+        lead = Lead._base_manager.filter(pk=lead_pk).select_related('preferred_batch').first()
+        batch = lead.preferred_batch if lead is not None else None
+        if batch is not None and batch.course_id == attrs['course'].id and batch.seat_refusal() is None:
+            attrs['batch'] = batch
+
     def _listed_fee_from_course(self, attrs):
         """A new enrollment, or a new course or join type, takes the course's price for the join type.
 
@@ -596,6 +608,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(errors)
 
         self._join_type_of_lead(attrs)
+        self._preferred_batch_of_lead(attrs)
         self._listed_fee_from_course(attrs)
         if self.instance is None and 'agreed_amount' not in attrs:
             raise serializers.ValidationError({'agreed_amount': 'This field is required.'})
@@ -678,6 +691,12 @@ class PaymentSerializer(serializers.ModelSerializer):
         queryset=PaymentAccount.objects.filter(is_active=True), required=False, allow_null=True,
     )
     account_name = serializers.CharField(read_only=True)
+    # Record payment can give more discount at the same time, with a reason:
+    # a discount money entry added just before the payment (needs lead.add_adjustment).
+    discount = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True, write_only=True,
+    )
+    discount_reason = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -703,9 +722,21 @@ class PaymentSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_discount(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError('A discount must be more than 0.')
+        return value
+
     def validate(self, attrs):
         if not attrs.get('account') and not attrs.get('payment_method'):
             raise serializers.ValidationError({'account': ['Pick an account.']})
+        if attrs.get('discount'):
+            attrs['discount_reason'] = (attrs.get('discount_reason') or '').strip()
+            if not attrs['discount_reason']:
+                raise serializers.ValidationError({'discount_reason': ['Say why the discount is given.']})
+        else:
+            attrs.pop('discount', None)
+            attrs.pop('discount_reason', None)
         return attrs
 
 
@@ -1211,6 +1242,7 @@ class LeadSerializer(serializers.ModelSerializer):
     next_followup = serializers.SerializerMethodField()
     enrollment_summary = serializers.SerializerMethodField()
     join_type_display = serializers.CharField(source='get_join_type_display', read_only=True)
+    preferred_batch_name = serializers.CharField(source='preferred_batch.name', read_only=True, default=None)
     otj = serializers.SerializerMethodField()
     # Interested in next batch (requirement 21): the batch, start date and its follow-up, or null.
     next_batch = serializers.SerializerMethodField()
@@ -1270,7 +1302,33 @@ class LeadSerializer(serializers.ModelSerializer):
         counselor = attrs.get('assigned_counselor', getattr(lead, 'assigned_counselor', None))
         if lead is None or counselor != lead.assigned_counselor:
             check_assignee(counselor, 'assigned_counselor')
+        self._check_preferred_batch(attrs)
         return attrs
+
+    def _check_preferred_batch(self, attrs):
+        """Requirement 26: a JRP lead's batch, a batch of their course that isn't closed.
+        A batch picked here is refused when it doesn't fit; one kept from before is
+        cleared when the lead stops being JRP or changes course."""
+        lead = self.instance
+        picked = 'preferred_batch' in attrs
+        batch = attrs['preferred_batch'] if picked else getattr(lead, 'preferred_batch', None)
+        if batch is None:
+            return
+        join_type = attrs.get('join_type', getattr(lead, 'join_type', JoinType.NORMAL))
+        course = attrs['primary_course'] if 'primary_course' in attrs else getattr(lead, 'primary_course', None)
+        if join_type != JoinType.JRP:
+            problem = 'Only a JRP student picks a batch here. Set Joins as to JRP.'
+        elif course is None:
+            problem = 'Pick the course first.'
+        elif batch.course_id != course.id:
+            problem = 'This batch is for another course. Pick a batch of the chosen course.'
+        elif picked and batch.status == CourseBatch.Status.CLOSED and batch != getattr(lead, 'preferred_batch', None):
+            problem = 'This batch is closed. Pick an upcoming or running batch.'
+        else:
+            return
+        if picked:
+            raise ValidationError({'preferred_batch': [problem]})
+        attrs['preferred_batch'] = None
 
     def update(self, instance, validated_data):
         # The form sends only its own custom data: keep the file an import came from.

@@ -426,7 +426,7 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 
         user = request.user
         return Response(batch_sheet(
-            self.get_object(), sees_money=user.is_staff or user.has_perm('lead.view_payment'),
+            self.get_object(), sees_money=user.has_perm('lead.view_payment'),
         ))
 
 

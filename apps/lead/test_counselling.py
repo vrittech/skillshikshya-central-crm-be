@@ -18,7 +18,7 @@ class PhysicalCounsellingTests(ParkedLeadTests):
 
     def setUp(self):
         super().setUp()
-        self.admin = User.objects.create_user(email='pc-admin@test.com', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='pc-admin@test.com', name='Admin', password='x', is_staff=True, is_superuser=True)
         self._as(self.admin)
         self.url = f'/api/leads/{self.lead.id}/physical-counselling/'
 

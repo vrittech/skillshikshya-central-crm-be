@@ -18,7 +18,7 @@ class CourseBatchDetailsTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)
@@ -166,7 +166,7 @@ class BatchTestBase(APITestCase):
         from apps.branch.models import Branch
 
         self.admin = User.objects.create_user(
-            email='money@test.com', name='Admin', password='pass', is_staff=True,
+            email='money@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
@@ -677,7 +677,7 @@ class ShiftTests(APITestCase):
 
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='slots@test.com', name='Admin', password='pass', is_staff=True,
+            email='slots@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
 
@@ -770,7 +770,7 @@ class NoBranchScopingTests(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.ktm_user = User.objects.create_user(
             email='ktm@test.com', name='Ktm', password='pass', branch=self.ktm,

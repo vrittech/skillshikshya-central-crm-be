@@ -28,7 +28,7 @@ def send_invite_email_task(user_id, inviter_name=''):
     if user is None:
         return
     if user.is_superuser:
-        as_what = 'an administrator'
+        as_what = 'the super admin'
     else:
         roles = list(user.groups.order_by('name').values_list('name', flat=True))
         as_what = ' and '.join(filter(None, [', '.join(roles[:-1]), roles[-1]])) if roles else ''

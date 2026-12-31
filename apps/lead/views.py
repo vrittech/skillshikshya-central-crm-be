@@ -2058,6 +2058,21 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         enrollment = get_object_or_404(
             self._enrollments(Enrollment.objects.select_for_update().filter(lead=lead)),
         )
+        discount = serializer.validated_data.pop('discount', None)
+        discount_reason = serializer.validated_data.pop('discount_reason', '')
+        if discount:
+            # More discount with this payment: added first, so the payment is
+            # checked against what is left after it. All or nothing.
+            if not can(self.request.user, 'lead.add_adjustment'):
+                raise PermissionDenied('You can’t give discounts.')
+            try:
+                services.add_adjustment(
+                    enrollment, kind=Adjustment.Kind.DISCOUNT, amount=discount,
+                    reason=discount_reason, user=self.request.user,
+                )
+            except services.ActionRefused as refused:
+                raise ValidationError({'discount': [str(refused.detail)]})
+            enrollment.refresh_from_db()
         refusal = services.payment_refusal(enrollment, serializer.validated_data['amount'])
         if refusal:
             raise ValidationError({'amount': [refusal]})
@@ -2397,7 +2412,7 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         """GET plays the call's recording; POST (multipart `file`) saves or replaces it; DELETE removes it.
 
         Kept like a voice note (see voice_notes.py). Anyone who can log calls
-        adds one; only the person who added it, or staff, removes it.
+        adds one; only the person who added it, or someone with lead.delete_leadcall, removes it.
         """
         from apps.lead import voice_notes
 
@@ -2422,9 +2437,9 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         if request.method == 'DELETE':
             if current is None:
                 return Response(status=status.HTTP_204_NO_CONTENT)
-            if not (request.user.is_staff or current.created_by_id == request.user.id):
+            if not (current.created_by_id == request.user.id or request.user.has_perm('lead.delete_leadcall')):
                 return Response(
-                    {'detail': 'Only the person who added it or an admin can remove a recording.'},
+                    {'detail': 'Only the person who added it, or someone who can delete calls, can remove a recording.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             current.delete()
@@ -2764,9 +2779,9 @@ class VoiceNoteViewSet(ReadRights,
 
     def destroy(self, request, *args, **kwargs):
         note = self.get_object()
-        if not (request.user.is_staff or note.created_by_id == request.user.id):
+        if not (note.created_by_id == request.user.id or request.user.has_perm('lead.delete_voicenote')):
             return Response(
-                {'detail': 'Only the person who recorded it or an admin can delete a voice note.'},
+                {'detail': 'Only the person who recorded it, or someone who can delete voice notes, can delete it.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         note.delete()

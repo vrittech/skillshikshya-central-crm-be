@@ -19,9 +19,9 @@ def rights(user, *codenames):
 
 class LeadExportTests(APITestCase):
     def setUp(self):
-        self.admin = User.objects.create_user(email='boss@test.com', name='Boss', password='x', is_staff=True)
-        self.other_admin = User.objects.create_user(email='boss2@test.com', name='Boss Two', password='x', is_staff=True)
-        User.objects.create_user(email='gone@test.com', name='Gone', password='x', is_staff=True, is_active=False)
+        self.admin = User.objects.create_user(email='boss@test.com', name='Boss', password='x', is_staff=True, is_superuser=True)
+        self.other_admin = User.objects.create_user(email='boss2@test.com', name='Boss Two', password='x', is_staff=True, is_superuser=True)
+        User.objects.create_user(email='gone@test.com', name='Gone', password='x', is_staff=True, is_superuser=True, is_active=False)
         self.clerk = User.objects.create_user(email='clerk@test.com', name='Clerk', password='x')
         self.clerk = rights(self.clerk, 'view_lead')
         for i in range(3):

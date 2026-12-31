@@ -15,7 +15,7 @@ from apps.global_config.testing import give_rights, give_view_rights
 class LeadReportServiceTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
         self.source = LeadSource.objects.create(name='Website')
@@ -112,7 +112,7 @@ class LeadReportServiceTests(TestCase):
 class LeadReportViewTests(APITestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.user)
 
@@ -180,7 +180,7 @@ class OwedReportTests(APITestCase):
 
         self.timedelta = timedelta
         self.user = get_user_model().objects.create_user(
-            email='owed@test.com', name='Admin', password='pass', is_staff=True,
+            email='owed@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.user)
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
@@ -338,7 +338,7 @@ class EnquiryFunnelTests(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
         self.admin = User.objects.create_user(
-            email='funnel@test.com', name='Admin', password='pass', is_staff=True, branch=self.ktm,
+            email='funnel@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True, branch=self.ktm,
         )
         self.client.force_authenticate(self.admin)
         self.python = Course.objects.create(name='Python', full_amount=30000)

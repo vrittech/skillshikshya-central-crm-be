@@ -28,7 +28,7 @@ class TransferTests(APITestCase):
         self.b2c = Workspace.objects.get(slug='b2c')
         self.mc = Workspace.objects.get(slug='masterclass')
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
-        self.admin = User.objects.create_user(email='admin@move.test', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@move.test', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.mina = self._counselor('Mina', [self.b2c, self.mc])
         self.ram = self._counselor('Ram', [self.b2c])
         with use_workspace(self.b2c.id):

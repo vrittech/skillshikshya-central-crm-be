@@ -1,21 +1,22 @@
+"""Who may do what: role-based (requirement 18).
+
+There is one super admin (an active superuser: User.is_super_admin). They
+need no rights and can do everything. Everyone else is a user who can do
+exactly what the rights of their roles (Django groups) allow. `is_staff`
+gives nothing in the API.
+"""
 from rest_framework.permissions import SAFE_METHODS, AllowAny, BasePermission
 
 
-class IsStaffOrReadOnly(BasePermission):
-    def has_permission(self, request, view):
-        if request.method in SAFE_METHODS:
-            return request.user and request.user.is_authenticated
-        return request.user and request.user.is_staff
-
-
-class IsStaffOrSelf(BasePermission):
-    def has_object_permission(self, request, view, obj):
-        if request.user.is_staff:
-            return True
-        return obj == request.user
+def is_super_admin(user):
+    """The one user who needs no rights."""
+    return bool(user and user.is_authenticated and user.is_active and user.is_superuser)
 
 
 class IsStaffOrHasPermission(BasePermission):
+    """Saves need the model's add / change / delete right; reads are left to
+    ReadRights. The super admin passes. (The name is from before roles.)"""
+
     perms_map = {
         'GET': [],
         'OPTIONS': [],
@@ -35,10 +36,10 @@ class IsStaffOrHasPermission(BasePermission):
         } for perm in self.perms_map[method]]
 
     def has_permission(self, request, view):
-        if request.user.is_staff:
-            return True
         if not request.user.is_authenticated:
             return False
+        if is_super_admin(request.user):
+            return True
         if request.method in SAFE_METHODS:
             return True
         if hasattr(view, 'queryset') and view.queryset is not None:
@@ -52,25 +53,21 @@ class IsStaffOrHasPermission(BasePermission):
 
 
 def needs(perm):
-    """Permission class for one action: staff, or a user with this Django permission."""
+    """Permission class for one action: a user with this right (the super admin has every right)."""
 
     class Needs(BasePermission):
         def has_permission(self, request, view):
-            user = request.user
-            return bool(user and user.is_authenticated and (user.is_staff or user.has_perm(perm)))
+            return can(request.user, perm)
 
     return Needs
 
 
 def needs_any(*perms):
-    """Permission class for one action: staff, or a user with any of these permissions."""
+    """Permission class for one action: a user with any one of these rights."""
 
     class NeedsAny(BasePermission):
         def has_permission(self, request, view):
-            user = request.user
-            return bool(user and user.is_authenticated and (
-                user.is_staff or any(user.has_perm(perm) for perm in perms)
-            ))
+            return can(request.user, tuple(perms))
 
     return NeedsAny
 
@@ -81,18 +78,18 @@ def needs_any(*perms):
 # add, change or delete. These rules decide which kinds of record a user sees.
 
 OPEN = 'open'    # a pick list every signed-in user's forms need
-STAFF = 'staff'  # staff only
+STAFF = 'staff'  # the super admin only
 PUBLIC = 'public'  # anyone, signed in or not: the page an invite links to
 NO_READ_MESSAGE = "You don't have permission to see this."
 
 
 def can(user, right):
-    """True when the user holds this right. Staff hold every right.
+    """True when the user holds this right. The super admin holds every right.
 
     A tuple of rights means any one of them."""
     if not (user and user.is_authenticated):
         return False
-    if right == OPEN or user.is_staff:
+    if right == OPEN or is_super_admin(user):
         return True
     if right == STAFF:
         return False
@@ -103,7 +100,7 @@ def can(user, right):
 
 def screen(right):
     """Permission class for a function view whose reads and saves need the same
-    right, e.g. a Settings page: staff, or a user with `right` (a tuple: any one)."""
+    right, e.g. a Settings page: a user with `right` (a tuple: any one)."""
 
     class Screen(BasePermission):
         read_right = right

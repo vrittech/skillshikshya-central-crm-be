@@ -13,7 +13,7 @@ User = get_user_model()
 class LeadConversionTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(
@@ -61,7 +61,7 @@ class NoBranchStudentTests(APITestCase):
 
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='PKR')
-        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='x', is_staff=True, is_superuser=True)
         manager = Group.objects.get(name='Branch Manager')
         self.ktm_manager = User.objects.create_user(email='km@test.com', name='KTM M', password='x', branch=self.ktm)
         self.ktm_manager.groups.add(manager)
@@ -207,7 +207,7 @@ class OnePersonOneStudentTests(APITestCase):
         from datetime import date
 
         self.admin = User.objects.create_user(
-            email='admin@one.test', name='Admin', password='pass', is_staff=True,
+            email='admin@one.test', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)

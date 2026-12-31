@@ -77,7 +77,9 @@ class UserRightsTests(APITestCase):
         self.counselor_role.permissions.set(perms.filter(codename='view_user'))
         self.admin_role = Group.objects.create(name='Test admin')
         self.admin_role.permissions.set(Permission.objects.filter(codename__in=['delete_user', 'add_user']))
+        # An administrator by role: every user right, but not the super admin.
         self.staff = User.objects.create_user(email='s@test.com', name='Staff', password='pass', is_staff=True)
+        self.staff.user_permissions.set(Permission.objects.filter(content_type__app_label='account'))
         self.root = User.objects.create_superuser(email='r@test.com', name='Root', password='pass')
         self.client.force_authenticate(self.manager)
 
@@ -363,7 +365,7 @@ class RoleApiTests(APITestCase):
     """Adding, renaming and deleting roles."""
 
     def setUp(self):
-        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.member = User.objects.create_user(email='m@test.com', name='Member', password='x')
         self.client.force_authenticate(self.admin)
         self.counselor = Group.objects.get(name='Counselor')
@@ -518,7 +520,7 @@ class NoBranchSignInTests(APITestCase):
 
         cache.clear()  # sign-in attempts are rate limited
         self.ktm = Branch.objects.create(name='Kathmandu', code='KTM')
-        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='a@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.client.force_authenticate(self.admin)
 
     def _sign_in(self, email):
@@ -573,7 +575,7 @@ class NoBranchSignInTests(APITestCase):
 
 
 class AdministratorSwitchTests(APITestCase):
-    """An administrator can make and remove other administrators from the app."""
+    """The app can't make or remove the super admin: is_admin true is refused, false is ignored."""
 
     def setUp(self):
         from apps.branch.models import Branch
@@ -582,64 +584,37 @@ class AdministratorSwitchTests(APITestCase):
         self.admin = User.objects.create_superuser(email='root@test.com', name='Root', password='pass')
         self.client.force_authenticate(self.admin)
 
-    def test_add_an_administrator(self):
+    def test_adding_a_super_admin_is_refused(self):
         response = self.client.post('/api/auth/register/', {
             'email': 'boss@test.com', 'name': 'Boss', 'password': 'Secret123!', 'is_admin': True,
         }, format='json')
-        self.assertEqual(response.status_code, 201, response.data)
-        boss = User.objects.get(email='boss@test.com')
-        self.assertTrue(boss.is_staff and boss.is_superuser)
-        self.assertIsNone(boss.branch)
-        self.assertNotIn('is_admin', response.data['user'])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('one super admin', str(response.data['is_admin']))
+        self.assertFalse(User.objects.filter(email='boss@test.com').exists())
 
-    def test_make_and_remove_an_administrator(self):
+    def test_making_a_user_super_admin_is_refused(self):
         user = User.objects.create_user(email='u@test.com', name='U', password='pass', branch=self.ktm)
-        url = f'/api/users/{user.id}/'
-        self.assertEqual(self.client.patch(url, {'is_admin': True}, format='json').status_code, 200)
-        user.refresh_from_db()
-        self.assertTrue(user.is_staff and user.is_superuser)
-
-        self.assertEqual(self.client.patch(url, {'is_admin': False}, format='json').status_code, 200)
+        response = self.client.patch(f'/api/users/{user.id}/', {'is_admin': True}, format='json')
+        self.assertEqual(response.status_code, 400)
         user.refresh_from_db()
         self.assertFalse(user.is_staff or user.is_superuser)
 
-    def test_removing_needs_no_branch(self):
-        boss = User.objects.create_superuser(email='boss@test.com', name='Boss', password='pass')
-        response = self.client.patch(f'/api/users/{boss.id}/', {'is_admin': False}, format='json')
+    def test_is_admin_false_is_ignored(self):
+        response = self.client.patch(f'/api/users/{self.admin.id}/', {'is_admin': False, 'name': 'R'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        boss.refresh_from_db()
-        self.assertFalse(boss.is_staff or boss.is_superuser)
-
-    def test_not_your_own(self):
-        response = self.client.patch(f'/api/users/{self.admin.id}/', {'is_admin': False}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('your own administrator rights', str(response.data))
         self.admin.refresh_from_db()
-        self.assertTrue(self.admin.is_superuser)
-        # Saving yourself with the switch unchanged is fine.
-        response = self.client.patch(f'/api/users/{self.admin.id}/', {'is_admin': True, 'name': 'R'}, format='json')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual((self.admin.name, self.admin.is_superuser), ('R', True))
+        self.assertTrue(response.data['is_super_admin'])
 
-    def test_only_an_administrator(self):
-        staff = User.objects.create_user(email='s@test.com', name='Staff', password='pass', is_staff=True)
+    def test_a_manager_cannot_either(self):
         user = User.objects.create_user(email='u@test.com', name='U', password='pass', branch=self.ktm)
-        self.client.force_authenticate(staff)
-        response = self.client.patch(f'/api/users/{user.id}/', {'is_admin': True}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('Only an administrator', str(response.data))
-        # Staff saving a staff user without changing the switch doesn't make them a superuser.
-        response = self.client.patch(f'/api/users/{staff.id}/', {'is_admin': True, 'name': 'S'}, format='json')
-        self.assertEqual(response.status_code, 200)
-        staff.refresh_from_db()
-        self.assertFalse(staff.is_superuser)
-
         manager = User.objects.create_user(email='m@test.com', name='M', password='pass', branch=self.ktm)
         manager.user_permissions.add(*Permission.objects.filter(codename__in=['add_user', 'change_user', 'view_user']))
         self.client.force_authenticate(User.objects.get(pk=manager.pk))
         response = self.client.patch(f'/api/users/{user.id}/', {'is_admin': True}, format='json')
         self.assertEqual(response.status_code, 400)
         user.refresh_from_db()
-        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_staff or user.is_superuser)
 
 
 @override_settings(FRONTEND_URL='https://crm.test')
@@ -719,9 +694,11 @@ class InviteTests(APITestCase):
         self.assertEqual(set(user.groups.values_list('name', flat=True)), {self.role.name, 'Branch Manager'})
         self.assertIn(f'as Branch Manager and {self.role.name}', message.body)
 
-    def test_administrator_invite_says_so(self):
-        _, message = self._invite(is_admin=True)
-        self.assertIn('as an administrator', message.body)
+    def test_administrator_role_invite_names_the_role(self):
+        from apps.account.super_admin import admin_role
+
+        _, message = self._invite(groups=[admin_role().id])
+        self.assertIn('as Administrator', message.body)
 
     def test_cannot_sign_in_before_accepting(self):
         user, _ = self._invite()
@@ -870,7 +847,7 @@ class PasswordChangeSignOutTests(APITestCase):
         cache.clear()
         branch = Branch.objects.create(name='Kathmandu', code='KTM')
         self.user = User.objects.create_user(email='u@test.com', name='U', password='pass', branch=branch)
-        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True)
         self.other_device = self._signed_in_client('u@test.com')
 
     def _signed_in_client(self, email, password='pass'):
@@ -966,7 +943,11 @@ class EmailChangeTests(APITestCase):
         self.gone = User.objects.create_user(
             email='left@gmail.com', name='Left', password='pass', is_staff=True, is_superuser=True,
         )
+        # An administrator by role: approves email changes, but isn't the super admin.
         self.staff = User.objects.create_user(email='staff@test.com', name='Staff', password='pass', is_staff=True)
+        self.staff.user_permissions.add(*Permission.objects.filter(
+            codename__in=['change_user', 'view_user', 'approve_emailchangerequest'],
+        ))
         self.manager = User.objects.create_user(email='mgr@test.com', name='Manager', password='pass')
         self.manager.user_permissions.add(
             Permission.objects.get(codename='change_user'), Permission.objects.get(codename='view_user'),

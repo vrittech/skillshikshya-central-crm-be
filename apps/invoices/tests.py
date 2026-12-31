@@ -24,7 +24,7 @@ User = get_user_model()
 class InvoiceTestBase(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         set_balance(self.admin, 100 * 60)
         self.client.force_authenticate(self.admin)

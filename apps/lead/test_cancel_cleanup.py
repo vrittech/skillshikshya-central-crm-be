@@ -22,7 +22,7 @@ User = get_user_model()
 class CancelCleanupBase(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='cleanup@test.com', name='Admin', password='pass', is_staff=True,
+            email='cleanup@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.course = Course.objects.create(name='Python', full_amount=30000)

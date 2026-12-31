@@ -20,7 +20,7 @@ class WorkspaceBase(APITestCase):
         self.b2c = Workspace.objects.get(slug='b2c')
         self.mc = Workspace.objects.get(slug='masterclass')
         self.branch = Branch.objects.create(name='Kathmandu', code='KTM')
-        self.admin = User.objects.create_user(email='admin@ws.test', name='Admin', password='x', is_staff=True)
+        self.admin = User.objects.create_user(email='admin@ws.test', name='Admin', password='x', is_staff=True, is_superuser=True)
         self.counselor = User.objects.create_user(
             email='c@ws.test', name='Counselor', password='x', branch=self.branch,
         )

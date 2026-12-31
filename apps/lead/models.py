@@ -381,6 +381,11 @@ class Lead(models.Model):
     # Normal, JRP or OTJ: how the lead would join. A new enrollment takes it
     # unless one is picked. OTJ leads come from a partner's OTJ batch (apps.otj).
     join_type = models.CharField(max_length=10, choices=JoinType.choices, default=JoinType.NORMAL, db_index=True)
+    # A JRP lead's batch, picked at Add student (requirement 26): a batch of
+    # primary_course. Enrolling takes it when no batch is picked.
+    preferred_batch = models.ForeignKey(
+        'course.CourseBatch', on_delete=models.SET_NULL, null=True, blank=True, related_name='preferred_by',
+    )
     is_converted = models.BooleanField(default=False)
     is_archived = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)

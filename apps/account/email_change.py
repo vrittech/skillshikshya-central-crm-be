@@ -4,10 +4,13 @@ The email is how someone signs in and resets their password, so it isn't
 edited on the user form. It changes here, with a reason, and each change is
 kept (EmailChangeRequest):
 
-- An administrator (staff or superuser) changes it at once.
-- Someone else with the right to change users asks for it; it waits until an
-  administrator approves or rejects it.
-- Only a superuser changes a superuser's email, and only staff a staff user's.
+- Someone with account.approve_emailchangerequest (or the super admin)
+  changes it at once, and approves or rejects what others asked for.
+- Someone else with the right to change users (account.change_user) asks for
+  it; it waits for an approval.
+- Only the super admin changes the super admin's email, and nobody changes
+  the email of a user who has rights they don't have
+  (apps.account.super_admin).
 
 When it changes, the user is signed out everywhere (their old sessions and
 reset links stop working) and both the old and the new address get a notice.
@@ -17,27 +20,30 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.account.models import EmailChangeRequest, User
+from apps.account.super_admin import rights_beyond
 from apps.account.tokens import sign_out_everywhere
 
 Status = EmailChangeRequest.Status
+APPROVE = 'account.approve_emailchangerequest'
 
 
-def is_admin(user):
-    return bool(user and (user.is_staff or user.is_superuser))
+def can_approve(user):
+    """Changes emails at once and decides what others asked for."""
+    return bool(user and user.is_authenticated and user.has_perm(APPROVE))
 
 
 def can_ask(actor, target):
     if target.is_superuser and not actor.is_superuser:
-        raise PermissionDenied('Only a superuser can change a superuser’s email.')
-    if target.is_staff and not is_admin(actor):
-        raise PermissionDenied('Only staff can change a staff user’s email.')
-    if not (is_admin(actor) or actor.has_perm('account.change_user')):
+        raise PermissionDenied('Only the super admin can change the super admin’s email.')
+    if not (can_approve(actor) or actor.has_perm('account.change_user')):
         raise PermissionDenied('You can’t change users.')
+    if target.pk != actor.pk and rights_beyond(actor, target):
+        raise PermissionDenied(f'You can’t change {target.name}’s email: they have rights you don’t have.')
 
 
 def can_decide(actor, request):
-    if not is_admin(actor):
-        raise PermissionDenied('Only an administrator can approve or reject an email change.')
+    if not can_approve(actor):
+        raise PermissionDenied('You can’t approve or reject email changes.')
     can_ask(actor, request.user)
 
 
@@ -48,7 +54,7 @@ def _check_free(email, user):
 
 @transaction.atomic
 def ask(target, *, new_email, reason, actor):
-    """Ask to change the email; an administrator's change is approved straight away."""
+    """Ask to change the email; a change by someone who may approve is approved straight away."""
     can_ask(actor, target)
     target = User.objects.select_for_update().get(pk=target.pk)
     new_email = User.objects.normalize_email((new_email or '').strip()).lower()
@@ -60,7 +66,7 @@ def ask(target, *, new_email, reason, actor):
     change = EmailChangeRequest.objects.create(
         user=target, old_email=target.email, new_email=new_email, reason=reason.strip(), requested_by=actor,
     )
-    if is_admin(actor):
+    if can_approve(actor):
         _apply(change, target, actor)
     return change
 

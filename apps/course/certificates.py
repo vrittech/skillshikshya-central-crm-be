@@ -159,8 +159,8 @@ class Refused(Exception):
 
 
 def can_choose_chat(user):
-    """Admins, and users with course.choose_chat_notices, choose the Google Chat notices."""
-    return bool(user and user.is_authenticated and (user.is_staff or user.has_perm('course.choose_chat_notices')))
+    """Users with course.choose_chat_notices (and the super admin) choose the Google Chat notices."""
+    return bool(user and user.is_authenticated and user.has_perm('course.choose_chat_notices'))
 
 
 def chat_choice(user, triggers):
@@ -218,7 +218,7 @@ def give(enrollment_ids, course_batch, *, user, completed_on=None, email=True, e
     if completed_on and start and completed_on < start:
         raise Refused(f"The completion date can't be before the batch started ({start:%-d %b %Y}).")
     if completed_on and completed_on > nepal_today():
-        if not (user.is_staff or user.has_perm('course.issue_early')):
+        if not user.has_perm('course.issue_early'):
             raise Refused("You can't issue certificates early.")
         if not early_reason:
             raise Refused('Say why the certificate is issued early.')

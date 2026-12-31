@@ -225,7 +225,7 @@ class LiveUpdatesTests(APITestCase):
     def setUp(self):
         cache.clear()
         self.admin = User.objects.create_user(
-            email='live@test.com', name='Admin', password='pass', is_staff=True,
+            email='live@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         row = TidyCalSettings()

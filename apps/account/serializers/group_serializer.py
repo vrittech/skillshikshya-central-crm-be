@@ -2,6 +2,7 @@ from django.contrib.auth.models import Group, Permission
 from rest_framework import serializers
 
 from apps.account.rights import missing_rights, offered
+from apps.global_config.permissions import is_super_admin
 
 
 class GroupSerializer(serializers.ModelSerializer):
@@ -25,12 +26,12 @@ class GroupSerializer(serializers.ModelSerializer):
         return value
 
     def validate_permissions(self, value):
-        """Someone who isn't staff gives or takes away only rights the Roles
+        """Anyone but the super admin gives or takes away only rights the Roles
         screen offers and they hold themselves, so a role can't be made
         stronger than its editor."""
         request = self.context.get('request')
         actor = getattr(request, 'user', None)
-        if actor is None or not actor.is_authenticated or actor.is_staff or actor.is_superuser:
+        if actor is None or not actor.is_authenticated or is_super_admin(actor):
             return value
         before = set(self.instance.permissions.all()) if self.instance is not None else set()
         changed = before ^ set(value)

@@ -51,6 +51,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     exclude_from_enrollment = models.BooleanField(default=False)
 
     is_active = models.BooleanField(default=True)
+    # Only lets the super admin into Django's /admin/ pages. It gives nothing in
+    # the app: the super admin (is_superuser) has every right, everyone else
+    # the rights of their roles (requirement 18).
     is_staff = models.BooleanField(default=False)
     # False for someone added in the app until they open their invite and set a
     # password; they can't sign in before that.
@@ -71,6 +74,11 @@ class User(AbstractBaseUser, PermissionsMixin):
         return self.name
 
     @property
+    def is_super_admin(self):
+        """The one user who needs no rights (apps.account.super_admin)."""
+        return self.is_active and self.is_superuser
+
+    @property
     def call_seconds_balance(self):
         """Call seconds left in the current workspace (each workspace has its own)."""
         from apps.callminutes.balances import balance_of
@@ -81,8 +89,9 @@ class User(AbstractBaseUser, PermissionsMixin):
 class EmailChangeRequest(models.Model):
     """A change to a user's sign-in email (apps.account.email_change).
 
-    An administrator's change is approved at once; one asked for by someone
-    else with user rights waits for an administrator. Kept for the record.
+    A change by someone with the approve right (or the super admin) is
+    approved at once; one asked for by someone else with user rights waits for
+    them. Kept for the record.
     """
 
     class Status(models.TextChoices):
@@ -108,6 +117,7 @@ class EmailChangeRequest(models.Model):
     class Meta:
         db_table = 'email_change_requests'
         ordering = ['-created_at']
+        permissions = [('approve_emailchangerequest', 'Can change emails at once and approve email changes')]
 
     def __str__(self):
         return f'{self.old_email} → {self.new_email}'

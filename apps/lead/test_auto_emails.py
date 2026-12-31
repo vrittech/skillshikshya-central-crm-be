@@ -138,7 +138,7 @@ class AutoEmailTests(SeatTestBase):
 
     def test_send_syllabus_from_the_lead(self):
         counselor = User.objects.create_user(
-            email='gita@test.com', name='Gita', password='x', is_staff=True,
+            email='gita@test.com', name='Gita', password='x', is_staff=True, is_superuser=True,
         )
         lead = self._student_lead()
         url = f'/api/leads/{lead.id}/send-syllabus/'

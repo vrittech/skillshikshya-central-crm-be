@@ -4,7 +4,8 @@ Every right the server checks is here, in sections, each with a short label
 and, where the name says too little, a description. A test
 (apps.account.test_rights) fails when a view checks a right that is missing.
 
-Staff (administrators) need no rights: they can do everything.
+The super admin needs no rights: they can do everything. Everyone else can
+do only what their roles' rights allow (requirement 18).
 
 SECTIONS is the order of the Roles screen: (section, [(model, only)]).
 `model` is 'app_label.model'. `only` lists the codenames offered when not
@@ -12,6 +13,8 @@ all of that model's rights do something; None offers them all.
 """
 from django.contrib.auth.models import Permission
 from django.db.models import Q
+
+from apps.global_config.permissions import is_super_admin
 
 ALL = None
 
@@ -102,6 +105,7 @@ SECTIONS = [
     ]),
     ('Users, roles and workspaces', [
         ('account.user', ALL),
+        ('account.emailchangerequest', ['approve_emailchangerequest']),
         ('auth.group', ['add_group', 'change_group', 'delete_group']),
         ('workspace.workspace', ['add_workspace', 'change_workspace', 'delete_workspace']),
     ]),
@@ -143,6 +147,7 @@ TITLES = {
     'otj.otjpayment': 'OTJ payments',
     'callminutes.callminutestransaction': 'Call minutes',
     'account.user': 'Users',
+    'account.emailchangerequest': 'Email changes',
     'auth.group': 'Roles',
     'workspace.workspace': 'Workspaces',
     'global_config.organisationsettings': 'Settings › Organisation',
@@ -188,6 +193,13 @@ LABELS = {
     'callminutes.add_callminutestransaction': ('Add minutes', 'Top up a user’s call minutes.'),
     'callminutes.view_callminutestransaction': (
         'See everyone’s', 'Everyone’s balance and history. Everyone sees their own.'),
+    'account.view_user': ('See', 'The Users list and everyone’s details.'),
+    'account.add_user': ('Add', 'Invite users, with roles whose rights they all have themselves.'),
+    'account.change_user': (
+        'Edit', 'Change users whose rights they all have themselves, and ask to change their email.'),
+    'account.delete_user': ('Delete', 'Users whose rights they all have themselves.'),
+    'account.approve_emailchangerequest': (
+        'Change and approve', 'Change a user’s sign-in email at once, and approve or reject the changes others ask for.'),
     'auth.add_group': ('Add', 'Only with rights they have themselves.'),
     'auth.change_group': ('Edit', 'Give or take away only rights they have themselves.'),
     'auth.delete_group': ('Delete', 'Only a role whose rights they all have.'),
@@ -198,7 +210,8 @@ LABELS = {
     'global_config.change_emailsettings': ('Manage', 'The mail server emails go out from, and its password.'),
     'global_config.change_organisationsettings': ('Manage', 'Name, address and contact details on PDFs and emails.'),
     'global_config.change_certificatesettings': ('Manage', 'Certificate signatures and Google Chat notices.'),
-    'global_config.change_leadexportsettings': ('Manage', 'Whether admins get an email about each export.'),
+    'global_config.change_leadexportsettings': (
+        'Manage', 'Whether the super admin and those who see the export log get an email about each export.'),
     'global_config.change_tidycalsettings': ('Manage', 'The TidyCal account and its live updates.'),
     'global_config.change_fonepaysettings': ('Manage', 'The Fonepay merchant account for online payments.'),
     'global_config.change_messagingsettings': ('Manage', 'The Easy Service and Branding Beam accounts and keys.'),
@@ -305,8 +318,8 @@ def grouped():
 
 def missing_rights(user, permissions):
     """Names of the rights in `permissions` the user doesn't hold, '' when none.
-    Staff hold them all."""
-    if user.is_staff or user.is_superuser:
+    The super admin holds them all."""
+    if is_super_admin(user):
         return ''
     mine = user.get_all_permissions()
     missing = sorted(f'{title_of(p)}: {label_of(p)[0]}' for p in permissions if name_of(p) not in mine)

@@ -1,20 +1,21 @@
 from rest_framework import serializers
 from apps.account.models import User
+from apps.account.super_admin import rights_beyond
 from apps.account.tokens import sign_out_everywhere
 from apps.workspace.access import open_workspace_ids, open_workspaces
 from apps.workspace.models import Workspace
 from apps.workspace.serializers import WorkspaceSerializer
 
-
-def _is_admin(user):
-    return user is not None and (user.is_staff or user.is_superuser)
+NO_NEW_SUPER_ADMIN = 'There is one super admin, handed over only on the server. Give roles instead.'
 
 
 class UserSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False)
-    # Administrator: is_staff and is_superuser together, as createsuperuser makes them.
+    # Before roles this made an administrator. Now only false is taken (and
+    # ignored): there is one super admin, everyone else gets roles.
     is_admin = serializers.BooleanField(write_only=True, required=False)
     user_permissions = serializers.SerializerMethodField()
+    is_super_admin = serializers.BooleanField(read_only=True)
     call_seconds_balance = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -37,37 +38,34 @@ class UserSerializer(serializers.ModelSerializer):
         return self._check_rights(attrs)
 
     def _check_rights(self, attrs):
-        """Who may give which rights.
+        """Who may give which rights (requirement 18: one super admin, everyone else roles).
 
-        Staff may do anything, except that only a superuser edits a superuser.
-        Only an administrator (a superuser) makes or removes administrators,
-        and never their own rights, so there is always one left.
-        Other users with add/change user rights (e.g. a manager):
-        - can't edit staff, or change their own roles, workspaces or active state;
-        - can't give a role with a right they don't have themselves.
+        - Nobody is made super admin here (`set_super_admin` on the server does it).
+        - Only the super admin changes the super admin. The super admin may do
+          everything else.
+        - Anyone else with the user rights (account.change_user):
+          - changes only users whose rights they all have themselves;
+          - can't change their own roles, workspaces or active state;
+          - gives only roles whose rights they all have, and only workspaces
+            they can open.
         """
         request = self.context.get('request')
         actor = getattr(request, 'user', None)
         target = self.instance
-        admin = attrs.pop('is_admin', None)
+        if attrs.pop('is_admin', None):
+            raise serializers.ValidationError({'is_admin': [NO_NEW_SUPER_ADMIN]})
         if actor is None or not actor.is_authenticated:
             return attrs
         if target is not None and target.is_superuser and not actor.is_superuser:
-            raise serializers.ValidationError('Only a superuser can change a superuser.')
-        if admin is not None and admin != _is_admin(target):
-            # Only an administrator makes or removes one, never their own, so one always stays.
-            if not actor.is_superuser:
-                raise serializers.ValidationError(
-                    {'is_admin': ['Only an administrator can make or remove administrators.']})
-            if target is not None and target.pk == actor.pk:
-                raise serializers.ValidationError(
-                    {'is_admin': ['You can’t remove your own administrator rights.']})
-            attrs['is_staff'] = attrs['is_superuser'] = admin
-        if actor.is_staff or actor.is_superuser:
+            raise serializers.ValidationError('Only the super admin can change the super admin.')
+        if actor.is_active and actor.is_superuser:
+            if target is not None and target.pk == actor.pk and attrs.get('is_active') is False:
+                raise serializers.ValidationError({'is_active': ['The super admin can’t be switched off.']})
             return attrs
 
-        if target is not None and target.is_staff:
-            raise serializers.ValidationError('Only staff can change a staff user.')
+        if target is not None and target.pk != actor.pk and rights_beyond(actor, target):
+            raise serializers.ValidationError(
+                f'You can’t change {target.name}: they have rights you don’t have.')
         if target is not None and target.pk == actor.pk:
             for field in ('groups', 'is_active', 'workspaces'):
                 if field in attrs:
@@ -125,14 +123,16 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 class UserMiniSerializer(serializers.ModelSerializer):
+    # Every right the user holds ('app.codename'); the super admin holds them all.
     user_permissions = serializers.SerializerMethodField()
+    is_super_admin = serializers.BooleanField(read_only=True)
     # The workspaces this user may open, for the switcher.
     open_workspaces = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
-            'id', 'name', 'email', 'is_staff', 'is_superuser', 'groups',
+            'id', 'name', 'email', 'is_super_admin', 'is_staff', 'is_superuser', 'groups',
             'user_permissions', 'open_workspaces',
         ]
 

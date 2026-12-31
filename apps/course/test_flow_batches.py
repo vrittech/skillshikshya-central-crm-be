@@ -29,7 +29,7 @@ class FlowBase(APITestCase):
         self.ktm = Branch.objects.create(name='Kathmandu', code='FLKTM')
         self.pkr = Branch.objects.create(name='Pokhara', code='FLPKR')
         self.admin = User.objects.create_user(
-            email='flow-admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='flow-admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.python = Course.objects.create(name='Python', full_amount=30000)
