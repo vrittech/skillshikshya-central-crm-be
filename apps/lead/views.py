@@ -1423,7 +1423,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default.
 
-    The list, one call and the summary all read
+    The list, one call, the summary and the export all read
     `self.filter_queryset(self.get_queryset())`: the same filters and search,
     so their numbers agree.
     """
@@ -1433,9 +1433,11 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalCallFilter
+    # created_by__name: the Log call form saves the caller as the user's id,
+    # so a caller is found by the name of whoever logged the call.
     search_fields = [
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
-        'lead__reference_number',
+        'lead__reference_number', 'created_by__name',
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
     ordering = ['-call_timestamp']
@@ -1491,8 +1493,15 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         ]
         return Response(totals)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """The calls the list shows (same filters and order), every page, as a CSV file."""
+        from apps.lead.call_export import csv_response
+
+        return csv_response(self.filter_queryset(self.get_queryset()), request)
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 

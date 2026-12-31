@@ -1,14 +1,20 @@
-"""The Calls page: the summary (GET /api/calls/summary/)."""
-from datetime import datetime, timezone as dt_timezone
+"""The Calls page: the summary and the CSV export (GET /api/calls/...)."""
+import csv
+import io
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rest_framework.test import APITestCase
+from django.utils import timezone
+from rest_framework.test import APIRequestFactory, APITestCase
 
 from apps.callminutes.utils import format_hours
+from apps.global_config.testing import give_rights
+from apps.lead.call_export import BOM, HEADERS, Lines, plain
 from apps.lead.followup_time import NEPAL
-from apps.lead.models import Lead, LeadCall
+from apps.lead.models import Lead, LeadCall, VoiceNote
+from apps.workspace.models import Workspace
 
 User = get_user_model()
 
@@ -38,6 +44,12 @@ class CallsCase(APITestCase):
             lead=lead or self.lead, call_timestamp=when, direction=direction,
             duration_seconds=seconds, **fields,
         )
+
+    def export(self, params=None):
+        """The export's status, headers and rows (the header row first)."""
+        response = self.client.get('/api/calls/export/', params or {})
+        text = b''.join(response.streaming_content).decode('utf-8')
+        return response, list(csv.reader(io.StringIO(text.removeprefix(BOM))))
 
 
 class CallsSummaryTests(CallsCase):
@@ -144,3 +156,179 @@ class CallsSummaryTests(CallsCase):
         self.assertEqual(format_hours(0), '00:00:00')
         self.assertEqual(format_hours(360000), '100:00:00')
         self.assertEqual(format_hours(None), '00:00:00')
+
+
+class CallsListTests(CallsCase):
+    def test_rows_carry_the_formatted_duration_and_the_callers_name(self):
+        # The Log call form saves the user's id as the caller.
+        self.call(nepal(2026, 10, 28), seconds=259, caller=str(self.shikhar.id))
+        self.call(nepal(2026, 10, 27), seconds=5, caller='Front desk')
+        rows = self.client.get('/api/calls/').data['results']
+        self.assertEqual([r['duration_formatted'] for r in rows], ['04:19', '00:05'])
+        self.assertEqual([r['caller_name'] for r in rows], ['Shikhar', 'Front desk'])
+
+    def test_search_finds_a_caller_by_name(self):
+        # Saved the way the Log call form saves it: the caller is the user's id.
+        by_sita = self.call(nepal(2026, 10, 28), by=self.sita, caller=str(self.sita.id))
+        self.call(nepal(2026, 10, 27), caller=str(self.shikhar.id))
+        rows = self.client.get('/api/calls/', {'search': 'sita'}).data['results']
+        self.assertEqual([r['id'] for r in rows], [by_sita.id])
+        self.assertEqual(self.client.get('/api/calls/summary/', {'search': 'sita'}).data['total_calls'], 1)
+
+    def test_sorts_by_time_and_by_duration(self):
+        short = self.call(nepal(2026, 10, 28), seconds=5)
+        long = self.call(nepal(2026, 10, 27), seconds=500)
+
+        def ids(ordering):
+            return [r['id'] for r in self.client.get('/api/calls/', {'ordering': ordering}).data['results']]
+
+        self.assertEqual(ids('-call_timestamp'), [short.id, long.id])
+        self.assertEqual(ids('call_timestamp'), [long.id, short.id])
+        self.assertEqual(ids('-duration_seconds'), [long.id, short.id])
+        self.assertEqual(ids('duration_seconds'), [short.id, long.id])
+
+    def test_the_same_queries_however_many_calls(self):
+        def queries():
+            with CaptureQueriesContext(connection) as seen:
+                self.client.get('/api/calls/', {'page_size': 100})
+            return len(seen)
+
+        self.call(nepal(2026, 10, 28))
+        before = queries()
+        for n in range(30):
+            lead = Lead.objects.create(full_name=f'Lead {n}', phone=f'98000000{n:02d}')
+            self.call(nepal(2026, 10, 28, 1 + n % 20), lead=lead, by=self.sita if n % 2 else self.shikhar)
+        self.assertEqual(queries(), before)
+
+
+class CallsExportTests(CallsCase):
+    def setUp(self):
+        super().setUp()
+        self.newer = self.call(
+            nepal(2026, 10, 28, 23, 15), seconds=259, outcome='Interested', notes='Will visit on Sunday',
+            caller=str(self.shikhar.id), recording_url='https://example.com/rec.mp3',
+        )
+        self.older = self.call(nepal(2026, 10, 27, 9), seconds=0, by=self.sita, direction='inbound')
+
+    def test_is_a_csv_download_named_by_the_day(self):
+        response, _ = self.export()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'text/csv; charset=utf-8')
+        today = timezone.now().astimezone(NEPAL).strftime('%Y-%m-%d')
+        self.assertEqual(response['Content-Disposition'], f'attachment; filename="calls-{today}.csv"')
+
+    def test_starts_with_the_byte_order_mark_for_excel(self):
+        response = self.client.get('/api/calls/export/')
+        self.assertTrue(b''.join(response.streaming_content).startswith(b'\xef\xbb\xbf'))
+
+    def test_header_row_and_columns(self):
+        _, rows = self.export()
+        self.assertEqual(rows[0], HEADERS)
+        self.assertEqual(rows[0], [
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller', 'Logged by',
+            'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+        ])
+        self.assertEqual(rows[1], [
+            '2026-10-28 23:15:00', 'Outbound', 'Ram Bahadur', self.lead.reference_number, '9811111111',
+            'Shikhar', 'Shikhar', '04:19', '259', 'Interested', 'Will visit on Sunday',
+            'https://example.com/rec.mp3',
+        ])
+        self.assertEqual(rows[2][:2] + rows[2][5:10], ['2026-10-27 09:00:00', 'Inbound', 'Sita', 'Sita', '00:00', '0', ''])
+
+    def test_every_matching_call_not_one_page(self):
+        for n in range(120):
+            self.call(nepal(2026, 10, 1) + timedelta(minutes=n))
+        _, rows = self.export()
+        self.assertEqual(len(rows) - 1, 122)
+        self.assertEqual(len(rows) - 1, self.client.get('/api/calls/summary/').data['total_calls'])
+
+    def test_respects_the_filters_search_and_order(self):
+        _, rows = self.export({'direction': 'inbound'})
+        self.assertEqual([r[1] for r in rows[1:]], ['Inbound'])
+        _, rows = self.export({'created_by': self.shikhar.id})
+        self.assertEqual([r[6] for r in rows[1:]], ['Shikhar'])
+        _, rows = self.export({'date_from': '2026-10-28', 'date_to': '2026-10-28'})
+        self.assertEqual([r[0] for r in rows[1:]], ['2026-10-28 23:15:00'])
+        _, rows = self.export({'search': 'Sunday'})
+        self.assertEqual(len(rows) - 1, 1)
+        _, rows = self.export({'ordering': 'call_timestamp'})
+        self.assertEqual([r[0] for r in rows[1:]], ['2026-10-27 09:00:00', '2026-10-28 23:15:00'])
+
+    def test_no_calls_is_just_the_header(self):
+        _, rows = self.export({'search': 'nobody at all'})
+        self.assertEqual(rows, [HEADERS])
+
+    def test_a_formula_is_written_as_text(self):
+        self.call(nepal(2026, 10, 29), notes='=HYPERLINK("http://evil.example","Click")', outcome='+1 later')
+        self.call(nepal(2026, 10, 29, 13), notes='@SUM(A1)', phone_number='-977', caller='\tcmd')
+        _, rows = self.export({'date_from': '2026-10-29'})
+        by_notes = {r[10]: r for r in rows[1:]}
+        self.assertIn('\'=HYPERLINK("http://evil.example","Click")', by_notes)
+        self.assertEqual(by_notes['\'=HYPERLINK("http://evil.example","Click")'][9], "'+1 later")
+        risky = by_notes["'@SUM(A1)"]
+        self.assertEqual((risky[4], risky[5]), ("'-977", "'\tcmd"))
+        for cells in rows[1:]:
+            for cell in cells:
+                self.assertFalse(cell.startswith(('=', '+', '-', '@', '\t', '\r')), cell)
+
+    def test_plain_leaves_ordinary_text_alone(self):
+        self.assertEqual(plain('Call back at 5-6 pm'), 'Call back at 5-6 pm')
+        self.assertEqual(plain(None), '')
+        self.assertEqual(plain('=1+1'), "'=1+1")
+
+    def test_nepali_names_and_commas_survive(self):
+        lead = Lead.objects.create(full_name='सीता कुमारी', phone='9822222222')
+        self.call(nepal(2026, 10, 29), lead=lead, notes='Said "call later", busy\nSecond line')
+        _, rows = self.export({'date_from': '2026-10-29'})
+        self.assertEqual(rows[1][2], 'सीता कुमारी')
+        self.assertEqual(rows[1][10], 'Said "call later", busy\nSecond line')
+
+    def test_an_uploaded_recording_gives_its_address(self):
+        VoiceNote.objects.create(
+            lead=self.lead, call=self.older, file_key='calls/x.webm', content_type='audio/webm',
+            size_bytes=10, duration_seconds=3, created_by=self.sita,
+        )
+        _, rows = self.export({'direction': 'inbound'})
+        self.assertEqual(
+            rows[1][11], f'http://testserver/api/leads/{self.lead.id}/calls/{self.older.id}/recording/',
+        )
+
+    def test_one_query_for_the_rows_however_many(self):
+        def queries():
+            with CaptureQueriesContext(connection) as seen:
+                self.export()
+            return len(seen)
+
+        before = queries()
+        for n in range(40):
+            lead = Lead.objects.create(full_name=f'Lead {n}', phone=f'98000001{n:02d}')
+            self.call(nepal(2026, 10, 1, 1 + n % 20), lead=lead, by=self.sita if n % 2 else self.shikhar)
+        self.assertEqual(queries(), before)
+
+    def test_needs_the_right_to_see_calls(self):
+        self.client.force_authenticate(self.sita)
+        self.assertEqual(self.client.get('/api/calls/export/').status_code, 403)
+        self.assertEqual(self.client.get('/api/calls/summary/').status_code, 403)
+        give_rights(self.sita, 'lead.view_leadcall')
+        self.client.force_authenticate(User.objects.get(pk=self.sita.pk))
+        self.assertEqual(self.export()[0].status_code, 200)
+
+    def test_a_dropped_download_closes_its_cursor(self):
+        # A download that ends before any line is read must not leave its cursor open.
+        calls = LeadCall.objects.select_related('lead', 'created_by', 'recording')
+        lines = Lines(calls, APIRequestFactory().get('/api/calls/export/'))
+        lines.close()
+        self.assertEqual(list(lines.rows), [])
+        self.assertEqual(self.client.get('/api/calls/').data['count'], 2)
+
+    def test_keeps_to_the_open_workspace_while_streaming(self):
+        """The file is written after the view returns, when no workspace is set any more."""
+        other = Workspace.objects.create(name='Master class', slug='master-class-test')
+        elsewhere = Lead.objects.create(full_name='Other Workspace Lead', phone='9833333333')
+        Lead._base_manager.filter(pk=elsewhere.pk).update(workspace=other)
+        LeadCall.objects.create(
+            lead=elsewhere, call_timestamp=nepal(2026, 10, 29), caller='X', phone_number='9833333333',
+        )
+        _, rows = self.export()
+        self.assertEqual({r[2] for r in rows[1:]}, {'Ram Bahadur'})
+        self.assertEqual(len(rows) - 1, self.client.get('/api/calls/').data['count'])
