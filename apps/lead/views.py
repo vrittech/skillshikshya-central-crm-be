@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -64,6 +64,8 @@ from apps.lead.filters import (
     GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
 )
 from apps.global_config.pagination import CustomPagination
+from apps.callminutes.utils import format_hours
+from apps.lead.followup_time import NEPAL
 from apps.workspace.context import current_workspace_id
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
 from apps.lead.followup_owner import check_owner, record, snapshot
@@ -1419,7 +1421,12 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
 
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
-    """Flat, cross-lead call log. Newest calls first by default."""
+    """Flat, cross-lead call log. Newest calls first by default.
+
+    The list, one call and the summary all read
+    `self.filter_queryset(self.get_queryset())`: the same filters and search,
+    so their numbers agree.
+    """
     read_perm = 'lead.view_leadcall'
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
@@ -1432,6 +1439,8 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
     ordering = ['-call_timestamp']
+    # The summary's "top callers" list is this long.
+    TOP_CALLERS = 10
 
     def get_queryset(self):
         return LeadCall.objects.select_related(
@@ -1440,18 +1449,46 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick, with calls per day and the top callers.
+
+        Three queries however many calls match. Days are Nepal days. A call is
+        connected when it lasted more than 0 seconds.
+        """
         calls = self.filter_queryset(self.get_queryset()).order_by()
+        seconds = Coalesce(Sum('duration_seconds'), 0)
         totals = calls.aggregate(
-            calls=Count('id'),
-            talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            total_calls=Count('id'),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            whatsapp=Count('id', filter=Q(direction=LeadCall.Direction.WHATSAPP)),
+            total_seconds=seconds,
+            connected_calls=Count('id', filter=Q(duration_seconds__gt=0)),
             leads=Count('lead', distinct=True),
         )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+        count = totals['total_calls']
+        totals['total_formatted'] = format_hours(totals['total_seconds'])
+        totals['avg_seconds'] = round(totals['total_seconds'] / count) if count else 0
+        totals['connect_rate'] = round(totals['connected_calls'] / count, 3) if count else 0
+        by_day = (
+            calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+            .values('day').annotate(calls=Count('id'), seconds=seconds).order_by('day')
         )
+        totals['by_day'] = [
+            {'date': row['day'].isoformat(), 'calls': row['calls'], 'seconds': row['seconds']}
+            for row in by_day
+        ]
+        by_user = (
+            calls.values('created_by', 'created_by__name')
+            .annotate(calls=Count('id'), seconds=seconds)
+            .order_by('-calls', '-seconds', 'created_by__name', 'created_by')[:self.TOP_CALLERS]
+        )
+        totals['by_user'] = [
+            {
+                'user_id': row['created_by'], 'name': row['created_by__name'] or 'Unknown',
+                'calls': row['calls'], 'seconds': row['seconds'],
+            }
+            for row in by_user
+        ]
         return Response(totals)
 
     def get_permissions(self):
