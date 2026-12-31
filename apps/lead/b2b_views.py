@@ -10,7 +10,7 @@ from datetime import date as Date, timedelta
 
 import django_filters
 from django.db import transaction
-from django.db.models import Count, DecimalField, F, Prefetch, Q, Sum, Value
+from django.db.models import Count, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -31,7 +31,7 @@ from apps.lead.b2b_serializers import (
     ExpenseSerializer, MentorCostSerializer, MentorSerializer, TrainingPaymentSerializer, TrainingSerializer,
     VisitSerializer,
 )
-from apps.lead.models import Expense, Mentor, MentorCost, Training, TrainingPayment, Visit
+from apps.lead.models import Expense, Mentor, MentorCost, MentorPayment, Training, TrainingPayment, Visit
 
 MONTH = re.compile(r'^(\d{4})-(\d{2})$')
 MONEY = DecimalField(max_digits=14, decimal_places=2)
@@ -40,6 +40,15 @@ MONEY = DecimalField(max_digits=14, decimal_places=2)
 def _payable(prefix=''):
     """A mentor cost's fee plus fuel, as an expression."""
     return Coalesce(F(f'{prefix}amount'), Value(0), output_field=MONEY) + F(f'{prefix}fuel')
+
+
+def _batch_sum(total, status=None):
+    """A mentor's course batch payments, added up, as a subquery."""
+    rows = MentorPayment._base_manager.filter(mentor=OuterRef('pk'))
+    if status:
+        rows = rows.filter(status=status)
+    found = rows.order_by().values('mentor').annotate(total=total).values('total')
+    return Coalesce(Subquery(found), Value(0), output_field=MONEY)
 
 
 class B2BViewSet(ReadRights, viewsets.ModelViewSet):
@@ -60,7 +69,9 @@ class B2BViewSet(ReadRights, viewsets.ModelViewSet):
 
 
 class MentorViewSet(B2BViewSet):
-    """The people who teach trainings. One with payments can be switched off, not deleted."""
+    """The people who teach: B2B trainings and, in every workspace, course
+    batches (in_house = internal mentor). One with payments can be switched
+    off, not deleted."""
 
     read_perm = 'lead.view_mentor'
     queryset = Mentor.objects.all()
@@ -78,10 +89,16 @@ class MentorViewSet(B2BViewSet):
             to_pay_total=Coalesce(
                 Sum(_payable('costs__'), filter=Q(costs__status=MentorCost.Status.TO_PAY)), Value(0), output_field=MONEY,
             ),
+            # Course batches (apps.lead.mentor_payments), apart so the sums don't multiply.
+            batch_payments_count=_batch_sum(Count('id')),
+            **{f'batch_{status}_total': _batch_sum(Sum('amount'), status) for status in MentorPayment.Status.values},
         )
 
     def perform_destroy(self, instance):
-        used = MentorCost._base_manager.filter(mentor=instance).count()
+        used = (
+            MentorCost._base_manager.filter(mentor=instance).count()
+            + MentorPayment._base_manager.filter(mentor=instance).count()
+        )
         if used:
             what = '1 payment' if used == 1 else f'{used} payments'
             raise ValidationError({'detail': f'This mentor has {what}. Switch them off instead.'})

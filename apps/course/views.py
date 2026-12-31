@@ -223,12 +223,23 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
         now = batch_figures([batch.pk])[batch.pk]
         closing = services.last_close(batch)
         at_close = services.close_figures(closing) if closing else None
+        from apps.lead.mentor_payments import MentorPaymentSerializer, batch_totals, totals_json
+
         costs = batch.costs.select_related('created_by', 'voided_by')
         closings = batch.closings.select_related('created_by')
+        mentors = batch_totals([batch.pk])[batch.pk]
+        mentor_payments = batch.mentor_payments.select_related('mentor', 'course_batch__course', 'created_by')
         return Response({
             'batch': batch.pk,
             'status': batch.status,
             'figures': figures_json(now),
+            # figures.costs = batch costs + mentor payments.
+            'cost_split': {
+                'batch_costs': str(now['costs'] - mentors['total']),
+                'mentor_payments': str(mentors['total']),
+            },
+            'mentor_totals': totals_json(mentors),
+            'mentor_payments': MentorPaymentSerializer(mentor_payments, many=True).data,
             'at_close': figures_json(at_close) if at_close else None,
             'after_close': figures_json(services.after_close(now, at_close)) if at_close else None,
             'closed_at': closing.created_at if closing else None,
@@ -340,7 +351,7 @@ class CourseBatchViewSet(ReadRights, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def money(self, request, *args, **kwargs):
-        """Fees, collected, owed, costs and profit of the batch, with its costs."""
+        """Fees, collected, owed, costs and profit of the batch, with its costs and mentor payments."""
         return self._money_reply(self.get_object())
 
     @action(detail=True, methods=['post'], url_path='costs')

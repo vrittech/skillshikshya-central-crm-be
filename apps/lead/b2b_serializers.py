@@ -61,14 +61,38 @@ class MentorSerializer(serializers.ModelSerializer):
     costs_count = serializers.IntegerField(read_only=True, default=0)
     paid_total = serializers.SerializerMethodField()
     to_pay_total = serializers.SerializerMethodField()
+    kind = serializers.SerializerMethodField()
+    # Course batch payments (apps.lead.mentor_payments).
+    batch_payments_count = serializers.IntegerField(read_only=True, default=0)
+    batch_paid_total = serializers.SerializerMethodField()
+    batch_to_pay_total = serializers.SerializerMethodField()
+    batch_counted_total = serializers.SerializerMethodField()
 
     class Meta:
         model = Mentor
         fields = [
-            'id', 'name', 'phone', 'email', 'courses', 'in_house', 'user', 'user_name', 'hourly_rate',
-            'notes', 'is_active', 'created_at', 'costs_count', 'paid_total', 'to_pay_total',
+            'id', 'name', 'phone', 'email', 'courses', 'in_house', 'kind', 'user', 'user_name', 'hourly_rate',
+            'rate_per_session', 'notes', 'is_active', 'created_at', 'costs_count', 'paid_total', 'to_pay_total',
+            'batch_payments_count', 'batch_paid_total', 'batch_to_pay_total', 'batch_counted_total',
         ]
         read_only_fields = ['created_at']
+
+    def get_kind(self, obj):
+        return 'internal' if obj.in_house else 'external'
+
+    def validate_rate_per_session(self, value):
+        if value is not None and value < 0:
+            raise ValidationError("The rate can't be below 0.")
+        return value
+
+    def get_batch_paid_total(self, obj):
+        return b2b_money.text(getattr(obj, 'batch_paid_total', None))
+
+    def get_batch_to_pay_total(self, obj):
+        return b2b_money.text(getattr(obj, 'batch_to_pay_total', None))
+
+    def get_batch_counted_total(self, obj):
+        return b2b_money.text(getattr(obj, 'batch_counted_total', None))
 
     def validate_name(self, value):
         return _required_name(value)

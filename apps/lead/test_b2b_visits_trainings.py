@@ -101,7 +101,10 @@ class MentorTests(PartTwoBase):
         self.assertEqual(
             set(rows[0]),
             {'id', 'name', 'phone', 'email', 'courses', 'in_house', 'user', 'user_name', 'hourly_rate', 'notes',
-             'is_active', 'created_at', 'costs_count', 'paid_total', 'to_pay_total'},
+             'is_active', 'created_at', 'costs_count', 'paid_total', 'to_pay_total',
+             # Course batch payments (apps.lead.mentor_payments).
+             'kind', 'rate_per_session', 'batch_payments_count', 'batch_paid_total', 'batch_to_pay_total',
+             'batch_counted_total'},
         )
         self.assertEqual(self.client.post('/api/mentors/', {'name': 'X'}, format='json').status_code, 403)
 

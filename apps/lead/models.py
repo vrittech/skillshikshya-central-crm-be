@@ -11,8 +11,8 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import (
-    ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByTraining, WorkspaceManager,
-    workspace_field,
+    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByTraining,
+    WorkspaceManager, workspace_field,
 )
 
 
@@ -2229,6 +2229,9 @@ class Mentor(models.Model):
     )
     # Blank: apps.lead.b2b.IN_HOUSE_HOURLY_RATE for an in-house mentor.
     hourly_rate = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    # What a session of a course batch is paid (MentorPayment). For an
+    # internal mentor, blank means the average rate of the external mentors.
+    rate_per_session = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     notes = models.TextField(blank=True, default='')
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -2347,6 +2350,60 @@ class MentorCost(models.Model):
     class Meta:
         db_table = 'lead_mentor_costs'
         ordering = ['-created_at', '-id']
+
+
+class MentorPayment(models.Model):
+    """What a mentor gets for teaching a course batch (B2C, Master class or any
+    workspace; B2B trainings use MentorCost).
+
+    An external mentor is paid in parts (1st after 20 days, 2nd after 40, ...):
+    sessions x rate per session, to pay until marked paid. An internal mentor
+    (a team member, Mentor.in_house) is not paid per session; their sessions
+    are counted at a rate so the batch shows what it really cost: status
+    `counted`. Every row, whatever its status, is a cost of the batch and
+    counts in batch profit (apps.course.money).
+    """
+
+    objects = ByCourseBatch()
+
+    class Status(models.TextChoices):
+        TO_PAY = 'to_pay', 'To pay'
+        PAID = 'paid', 'Paid'
+        COUNTED = 'counted', 'Counted (internal)'
+
+    course_batch = models.ForeignKey('course.CourseBatch', on_delete=models.PROTECT, related_name='mentor_payments')
+    mentor = models.ForeignKey(Mentor, on_delete=models.PROTECT, related_name='batch_payments')
+    # The mentor's kind when the row was made.
+    internal = models.BooleanField(default=False)
+    # 1st, 2nd, 3rd... payment of this mentor for this batch; blank for one-off.
+    part = models.PositiveSmallIntegerField(null=True, blank=True)
+    sessions = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    rate = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    # When it is due; for an internal mentor, the month the sessions were in.
+    due_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.TO_PAY)
+    paid_on = models.DateField(null=True, blank=True)
+    note = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lead_mentor_payments'
+        ordering = ['course_batch_id', 'mentor_id', 'part', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['course_batch', 'mentor', 'part'], condition=models.Q(part__isnull=False),
+                name='mentor_payment_one_part',
+            ),
+            models.CheckConstraint(check=models.Q(amount__gte=0), name='mentor_payment_amount_not_negative'),
+        ]
+
+    def __str__(self):
+        return f'{self.mentor} for {self.course_batch_id}: {self.amount}'
 
 
 class Visit(models.Model):

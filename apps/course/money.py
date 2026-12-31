@@ -12,7 +12,8 @@ here.
 - collected: payments less refunds, from every enrollment of the batch
   (money kept from a cancelled enrollment still counts)
 - owed: what those students still owe
-- costs: the batch's costs that are not voided
+- costs: the batch's costs that are not voided, plus its mentor payments
+  (apps.lead.mentor_payments: to pay, paid and internal sessions counted)
 - profit: collected - costs
 """
 from decimal import Decimal
@@ -115,6 +116,10 @@ def batch_figures(batch_ids):
     )
     for row in costs:
         figures[row['course_batch_id']]['costs'] = row['total']
+    from apps.lead.mentor_payments import batch_totals
+
+    for pk, mentors in batch_totals(batch_ids).items():
+        figures[pk]['costs'] += mentors['total']
 
     for f in figures.values():
         f['profit'] = f['collected'] - f['costs']

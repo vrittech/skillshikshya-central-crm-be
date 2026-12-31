@@ -850,7 +850,7 @@ def due_in_month_report(request):
 # ---------------------------------------------------------------- batch profit
 
 
-def _batch_row(batch, figures, closing):
+def _batch_row(batch, figures, closing, mentor_costs):
     from apps.course.services import close_figures
 
     return {
@@ -865,6 +865,8 @@ def _batch_row(batch, figures, closing):
         'start_date': batch.start_date.isoformat() if batch.start_date else None,
         'end_date': batch.end_date.isoformat() if batch.end_date else None,
         **figures_json(figures),
+        # The part of `costs` that is mentor payments (apps.lead.mentor_payments).
+        'mentor_costs': str(mentor_costs),
         'margin': _margin(figures),
         'closed_at': closing.created_at.isoformat() if closing else None,
         'at_close': figures_json(close_figures(closing)) if closing else None,
@@ -903,10 +905,14 @@ def batch_profit_report(request):
         for name in MONEY_FIELDS:
             total[name] += f[name]
     closings = _last_closings(batches)
+    from apps.lead.mentor_payments import batch_totals
+
+    mentors = batch_totals([b.pk for b in batches])
+    mentor_costs = sum((m['total'] for m in mentors.values()), Decimal('0'))
     return {
-        'summary': {'batches': len(batches), **figures_json(total)},
+        'summary': {'batches': len(batches), **figures_json(total), 'mentor_costs': str(mentor_costs)},
         'courses': _by_course(batches, figures),
-        'results': [_batch_row(b, figures[b.pk], closings.get(b.pk)) for b in batches],
+        'results': [_batch_row(b, figures[b.pk], closings.get(b.pk), mentors[b.pk]['total']) for b in batches],
     }
 
 

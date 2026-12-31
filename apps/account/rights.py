@@ -78,10 +78,14 @@ SECTIONS = [
         ('invoices.invoice', ALL),
         ('lead.paymentaccount', ALL),
     ]),
+    ('Mentors', [
+        # Mentors teach B2B trainings and course batches in every workspace.
+        ('lead.mentor', ALL),
+        ('lead.mentorpayment', ALL),
+    ]),
     ('B2B', [
         ('lead.visit', ALL),
         ('lead.training', ALL),
-        ('lead.mentor', ALL),
         ('lead.expense', ALL),
     ]),
     ('OTJ', [
@@ -133,6 +137,7 @@ TITLES = {
     'course.coursebatch': 'Batches',
     'course.batch': 'Shifts',
     'lead.adjustment': 'Money entries',
+    'lead.mentorpayment': 'Mentor payments (batches)',
     'otj.otjbatch': 'OTJ batches',
     'otj.otjmember': 'OTJ members',
     'otj.otjpayment': 'OTJ payments',
@@ -174,6 +179,8 @@ LABELS = {
     'course.issue_early': ('Issue early', 'Give a certificate before the batch is complete.'),
     'course.choose_chat_notices': ('Choose Google Chat notices', 'When giving certificates.'),
     'lead.view_payment': ('See', 'Payments, and the money reports: revenue, who owes, batch profit.'),
+    'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
+    'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),
     'invoices.cancel_invoice': ('Cancel', 'Cancel an invoice. A cancelled invoice is never sent.'),
     'tasks.view_all_tasks': ('See everyone’s tasks', 'Everyone sees their own.'),

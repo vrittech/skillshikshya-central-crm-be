@@ -12,7 +12,8 @@ on purpose, in one transaction:
   unlinked.
 - Their students, when the student has no other enrollment left. A student
   who also takes another course stays, with that course.
-- The batch's own costs, close and reopen rows, certificates and shifts.
+- The batch's own costs, mentor payments, close and reopen rows, certificates
+  and shifts.
 
 Enrollments whose money is on another batch stay: a student who only moved
 through this batch, sits in it now or paused out of it keeps everything; only
@@ -40,7 +41,7 @@ def _batch_enrollment_ids(batch):
 def batch_delete_counts(batch):
     """What deleting the batch removes: enrollments, students, payments, certificates and more."""
     from apps.invoices.models import Invoice
-    from apps.lead.models import Adjustment, Enrollment, Payment, Placement
+    from apps.lead.models import Adjustment, Enrollment, MentorPayment, Payment, Placement
     from apps.student.models import Student
 
     ids = _batch_enrollment_ids(batch)
@@ -65,6 +66,7 @@ def batch_delete_counts(batch):
             Q(enrollment_id__in=ids) | Q(course_batch=batch),
         ).count(),
         'costs': BatchCost._base_manager.filter(course_batch=batch).count(),
+        'mentor_payments': MentorPayment._base_manager.filter(course_batch=batch).count(),
         # Students whose money is on another batch: they stay, only their seat here goes.
         'moved_through_kept': passing.count(),
     }
@@ -75,7 +77,7 @@ def delete_batch(batch, *, user=None):
     """Delete the batch and everything of it (see the module). Returns what was removed."""
     from apps.global_config.models import EmailLog
     from apps.lead.hard_delete import delete_enrollments, delete_students_without_enrollments, unconvert_leads
-    from apps.lead.models import Enrollment, Placement
+    from apps.lead.models import Enrollment, MentorPayment, Placement
 
     batch = CourseBatch._base_manager.select_for_update().get(pk=batch.pk)
     counts = batch_delete_counts(batch)
@@ -91,11 +93,12 @@ def delete_batch(batch, *, user=None):
     delete_students_without_enrollments(student_ids)
 
     # The batch itself: certificates given here (also to students whose money
-    # is elsewhere), costs, close rows; shifts go with it.
+    # is elsewhere), costs, mentor payments, close rows; shifts go with it.
     certificates = Certificate._base_manager.filter(course_batch=batch)
     EmailLog._base_manager.filter(certificate__in=certificates).update(certificate=None)
     certificates.delete()
     BatchCost._base_manager.filter(course_batch=batch).delete()
+    MentorPayment._base_manager.filter(course_batch=batch).delete()
     BatchClosing._base_manager.filter(course_batch=batch).delete()
     CourseBatch._base_manager.filter(pk=batch.pk).delete()
 
