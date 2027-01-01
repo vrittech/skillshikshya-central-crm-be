@@ -343,6 +343,7 @@ class LeadCallFilter(django_filters.FilterSet):
 
 
 class GlobalCallFilter(django_filters.FilterSet):
+    branch_id = django_filters.NumberFilter(method="filter_branch")
     caller = django_filters.CharFilter(lookup_expr='icontains')
     notes = django_filters.CharFilter(lookup_expr='icontains')
     call_timestamp__gte = django_filters.DateTimeFilter(field_name='call_timestamp', lookup_expr='gte')
@@ -352,6 +353,11 @@ class GlobalCallFilter(django_filters.FilterSet):
     date_to = django_filters.DateFilter(field_name='call_timestamp', lookup_expr='date__lte')
     created_by = django_filters.NumberFilter(field_name='created_by')
     student = django_filters.NumberFilter(field_name='lead__students')
+
+    def filter_branch(self, queryset, name, value):
+        if not self.request.user.is_staff:
+            return queryset
+        return queryset.filter(Q(branch_id=value) | Q(branch__isnull=True, lead__branch_id=value))
 
     class Meta:
         model = LeadCall
