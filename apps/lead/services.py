@@ -840,8 +840,8 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
 
     A payment can't be more than what is left to pay, so a typo (100000 for
     10000) is caught before a receipt goes to the student. With pending_too,
-    payments still pending count as on their way; leave_out is a pending
-    payment being confirmed now.
+    payments still pending count as on their way; leave_out is a payment being
+    confirmed or corrected now, so its own amount doesn't count against it.
     """
     if enrollment.ledger_repeat:
         return 'This is a repeat seat of someone who enrolled before the CRM: it takes no payments.'
@@ -854,6 +854,8 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     if enrollment.join_type == JoinType.OTJ:
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
+    if leave_out is not None and leave_out.status == Payment.Status.SUCCESSFUL:
+        left += leave_out.amount
     if pending_too:
         pending = enrollment.payments.filter(status=Payment.Status.PENDING)
         if leave_out is not None:
@@ -1080,6 +1082,14 @@ def reissue_receipt(payment, *, user):
     return invoice
 
 
+def cancel_receipts(payment, *, reason, user):
+    """Cancel the payment's active receipts: they no longer show the right money."""
+    from apps.invoices.services import cancel_invoice
+
+    for receipt in payment.invoices.filter(status='active'):
+        cancel_invoice(receipt, reason=reason, user=user)
+
+
 @transaction.atomic
 def confirm_payment(payment, *, user):
     """Pending -> successful (the money arrived). Issues the receipt."""
@@ -1097,7 +1107,9 @@ def confirm_payment(payment, *, user):
 
 @transaction.atomic
 def void_payment(payment, *, reason, user):
-    """A wrong payment is voided, never edited or deleted. Record a new one if needed."""
+    """Take a payment out. To fix a wrong one instead, ask for a correction (apps.lead.payment_edits)."""
+    from apps.lead.payment_edits import mark_outdated
+
     payment = _lock(payment)
     if payment.status not in (Payment.Status.PENDING, Payment.Status.SUCCESSFUL):
         raise ActionRefused(
@@ -1125,11 +1137,8 @@ def void_payment(payment, *, reason, user):
         before={'payment': payment.id, 'amount': str(payment.amount), 'status': old_status},
         after={'payment': payment.id, 'amount': str(payment.amount), 'status': payment.status},
     )
-    # Its receipt no longer stands for real money, so it is cancelled too.
-    from apps.invoices.services import cancel_invoice
-
-    for receipt in payment.invoices.filter(status='active'):
-        cancel_invoice(receipt, reason=f'Payment voided: {reason}', user=user)
+    cancel_receipts(payment, reason=f'Payment voided: {reason}', user=user)
+    mark_outdated(payment, why='The payment was voided.')
     return payment
 
 

@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import (
-    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPayment, ByPaymentPlan, ByRefundCase, ByTraining,
+    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByRefundCase, ByTraining,
     WorkspaceManager, workspace_field,
 )
 
@@ -1056,24 +1056,29 @@ class Payment(models.Model):
 
 
 class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
+    """A correction of a payment, kept for the record (apps.lead.payment_edits).
 
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    Someone with lead.change_payment asks for it. It waits until another
+    person, with lead.approve_paymentchangerequest, approves it (it is applied
+    then) or rejects it.
     """
-    objects = ByPayment()
+    objects = ByEnrollment()
 
     class Status(models.TextChoices):
         PENDING = 'pending', 'Waiting for approval'
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
-        CANCELLED = 'cancelled', 'Cancelled'
+        CANCELLED = 'cancelled', 'Withdrawn'
+        # The payment was changed, voided or deleted while this waited.
+        OUTDATED = 'outdated', 'Outdated'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
-    # The payment's values when it was asked, and the new ones. Only the fields
-    # that change: amount, payment_date, account, transaction_reference, notes.
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.CASCADE, related_name='payment_changes')
+    # Empty once the payment is deleted: the request stays, as outdated.
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, related_name='changes')
+    # Every field that can be corrected, as it was when this was asked.
+    snapshot = models.JSONField(default=dict)
+    # The old and new values of only the fields that change: amount,
+    # payment_date, account, transaction_reference, notes.
     before = models.JSONField(default=dict)
     after = models.JSONField(default=dict)
     reason = models.TextField()
@@ -1092,9 +1097,15 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve payment corrections')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['payment'], condition=models.Q(status='pending'), name='one_waiting_change_per_payment',
+            ),
+        ]
 
     def __str__(self):
-        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1240,7 +1251,8 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
-        EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        EDIT_PAYMENT = 'edit_payment', 'Payment edited'  # old rows, from before corrections needed approval
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
