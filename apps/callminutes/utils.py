@@ -2,6 +2,9 @@ import re
 
 from django.core.exceptions import ValidationError
 
+# Longer than any real call: it catches a typo before it reaches the totals.
+MAX_CALL_SECONDS = 24 * 60 * 60
+
 
 def parse_duration_to_seconds(duration_str):
     """
@@ -15,7 +18,7 @@ def parse_duration_to_seconds(duration_str):
     - "4m19s"     → explicit minutes/seconds
     - "259"       → 259 seconds
     - "4:19:30"   → hours:minutes:seconds
-    - "4.5"       → 4.5 minutes = 270s (decimal minutes fallback)
+    - "4.5"       → 4 min 5 sec = 245s (not half a minute)
     - "4m19s"     → explicit minutes/seconds
     
     Args:
@@ -25,8 +28,15 @@ def parse_duration_to_seconds(duration_str):
         int: Duration in seconds
         
     Raises:
-        ValidationError: If format is invalid
+        ValidationError: If format is invalid, negative or longer than a day
     """
+    seconds = _read_duration(duration_str)
+    if seconds > MAX_CALL_SECONDS:
+        raise ValidationError("A call can't be longer than 24 hours.")
+    return seconds
+
+
+def _read_duration(duration_str):
     if duration_str is None or duration_str == '':
         return 0
     
@@ -34,6 +44,9 @@ def parse_duration_to_seconds(duration_str):
     
     if not s:
         return 0
+
+    if '-' in s:
+        raise ValidationError(f'Duration cannot be negative: {duration_str}')
     
     # H:M:S or M:S format (overflow carries: "7:89" = 8min 29sec)
     if ':' in s:
@@ -84,10 +97,7 @@ def parse_duration_to_seconds(duration_str):
     
     # Raw seconds (integer)
     try:
-        seconds = int(s)
-        if seconds < 0:
-            raise ValidationError(f'Duration cannot be negative: {duration_str}')
-        return seconds
+        return int(s)
     except ValueError:
         pass
 
@@ -112,3 +122,10 @@ def format_duration(seconds):
     minutes = seconds // 60
     seconds = seconds % 60
     return f"{minutes:02d}:{seconds:02d}"
+
+
+def format_clock(seconds):
+    """Format seconds as HH:MM:SS, for totals longer than an hour (e.g. "08:23:35")."""
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"

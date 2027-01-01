@@ -20,6 +20,8 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.call_export import export_calls
+from apps.lead.call_summary import summarise
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -1436,13 +1438,15 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
+    # The file holds the leads' names and phones, so it needs the same right as exporting leads.
+    read_perms = {'export': 'lead.export_lead'}
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalCallFilter
     search_fields = [
-        'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
+        'caller', 'created_by__name', 'phone_number', 'outcome', 'notes', 'lead__full_name',
         'lead__reference_number',
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
@@ -1453,24 +1457,24 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'lead', 'created_by', 'recording',
         )
 
+    def filter_queryset(self, queryset):
+        # Calls that tie (the same duration) need a fixed order too, or a call
+        # could show on two pages and another on none.
+        calls = super().filter_queryset(queryset)
+        return calls.order_by(*calls.query.order_by, '-id')
+
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
-        calls = self.filter_queryset(self.get_queryset()).order_by()
-        totals = calls.aggregate(
-            calls=Count('id'),
-            talk_seconds=Coalesce(Sum('duration_seconds'), 0),
-            inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
-            outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
-            leads=Count('lead', distinct=True),
-        )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
-        )
-        return Response(totals)
+        """Totals, calls per day and top callers, for the calls the same filters pick."""
+        return Response(summarise(self.filter_queryset(self.get_queryset())))
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Every call the same filters pick, on all pages, as a CSV file."""
+        return export_calls(self.filter_queryset(self.get_queryset()))
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 

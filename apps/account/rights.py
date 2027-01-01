@@ -173,7 +173,7 @@ LABELS = {
     'lead.view_lead': ('See', 'Open the Leads list and lead pages. Also the overview reports.'),
     'lead.assign_self': ('Assign themselves', 'Take an unassigned lead.'),
     'lead.transfer_lead': ('Move to another workspace', 'Move leads that are not students.'),
-    'lead.export_lead': ('Export', 'Download the Leads list as Excel or CSV.'),
+    'lead.export_lead': ('Export', 'Download the Leads list as Excel or CSV, and the Calls list as CSV.'),
     'lead.purge_lead': ('Delete for good', 'Empty a lead out of the recycle bin. It can’t be brought back.'),
     'lead.view_leadexport': ('See the export log', 'Settings › Lead exports: who exported which leads.'),
     'lead.send_email': ('Send emails', 'Email one lead, or many at once.'),

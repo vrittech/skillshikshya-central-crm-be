@@ -12,7 +12,6 @@ from apps.lead.views import (
     LeadPriorityViewSet, LeadTagViewSet, LeadViewSet, PaymentAccountViewSet, LeadActionViewSet,
     LeadCourseInterestViewSet, EnrollmentViewSet, PaymentViewSet, EnrollmentHistoryViewSet,
     AdjustmentViewSet, EnrollmentReminderViewSet, TeamsLicenceViewSet, TeamsAccountViewSet,
-    GlobalCallViewSet,
     LeadCallViewSet, LeadActivityViewSet, FollowUpViewSet, LeadDocumentViewSet, VoiceNoteViewSet,
     NotificationViewSet, EmailTemplateViewSet, SectorViewSet, LeadContactViewSet,
     GlobalFollowUpViewSet, GlobalEnrollmentViewSet, GlobalPaymentViewSet,

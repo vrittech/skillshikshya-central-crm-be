@@ -8,7 +8,9 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
-| GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | `lead.view_leadcall` permission |
+| GET | `/api/calls/summary/` | Totals, calls per day and top callers for the same filters | `lead.view_leadcall` permission |
+| GET | `/api/calls/export/` | The same calls, on all pages, as a CSV file | `lead.export_lead` permission |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -18,18 +20,19 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 
 ## Global Call Log — `GET /api/calls/`
 
-Read-only list of every call across all leads, **branch-scoped** (staff see all / `?branch_id=X`; non-staff locked to their branch). Ordered by `call_timestamp` descending by default.
+Read-only list of every call across all leads of the **open workspace** (the `X-Workspace` header, else the user's default). Calls are not limited by branch. Ordered by `call_timestamp` descending by default.
 
 **Query params:**
 
 | Parameter | Description |
 |-----------|-------------|
-| `direction` | `inbound` or `outbound` |
+| `direction` | `inbound`, `outbound` or `whatsapp` |
 | `created_by` | User ID — calls logged by that user |
 | `student` | Student ID — calls on the lead linked to that student |
 | `lead` | Lead ID |
+| `date_from` / `date_to` | Whole Nepal days, both included (`YYYY-MM-DD`) |
 | `call_timestamp__gte` / `__lte` | Date/time range (ISO 8601) |
-| `search` | Matches caller, phone number, outcome, notes, lead name & reference number |
+| `search` | Matches caller, name of who logged the call, phone number, outcome, notes, lead name & reference number |
 | `ordering` | `call_timestamp`, `duration_seconds`, `created_at` (prefix `-` for desc) |
 | `page` / `page_size` | Standard pagination |
 
@@ -45,6 +48,7 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
     "caller": "Shikhar",
     "phone_number": "9877700111",
     "duration_seconds": 270,
+    "duration_formatted": "04:30",
     "outcome": "Interested",
     "notes": "",
     "branch": 1,
@@ -52,6 +56,59 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
     "created_by_name": "Shikhar"
 }
 ```
+
+## Calls Summary — `GET /api/calls/summary/`
+
+Takes the same query params as `GET /api/calls/` and covers the same calls, so `total_calls` always equals the list's `count`. Returns one object, not paginated.
+
+**Example response:**
+```json
+{
+    "total_calls": 128,
+    "inbound": 40,
+    "outbound": 80,
+    "whatsapp": 8,
+    "leads": 96,
+    "total_seconds": 30215,
+    "connected_calls": 110,
+    "total_formatted": "08:23:35",
+    "avg_seconds": 236,
+    "connect_rate": 0.859,
+    "calls": 128,
+    "talk_seconds": 30215,
+    "average_seconds": 236,
+    "by_day": [{ "date": "2026-10-28", "calls": 14, "seconds": 3310 }],
+    "by_user": [{ "user_id": 9, "name": "Shikhar", "calls": 40, "seconds": 9800 }]
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `leads` | Different leads called |
+| `total_formatted` | `total_seconds` as `HH:MM:SS` |
+| `avg_seconds` | Average over all calls, including those nobody answered |
+| `connected_calls` / `connect_rate` | Calls with a duration above 0, and their share of all calls (0 to 1) |
+| `by_day` | Calls per **Nepal** day, oldest first. Days with no calls are left out |
+| `by_user` | The 10 users who logged the most calls. Calls with no user have `user_id` `null` and the name `Unknown` |
+| `calls`, `talk_seconds`, `average_seconds` | Older names of `total_calls`, `total_seconds` and `avg_seconds`, kept for existing clients |
+
+With no matching calls, every number is `0` and both lists are empty.
+
+---
+
+## Export Calls — `GET /api/calls/export/`
+
+Takes the same query params as `GET /api/calls/` (`page` and `page_size` are ignored) and downloads every matching call, in the list's order, as `calls-YYYY-MM-DD.csv` (today's date in Nepal).
+
+**Columns, in order:** Date & time (NPT) · Direction · Lead · Reference · Phone · Caller · Logged by · Duration (MM:SS) · Seconds · Outcome · Notes · Recording
+
+- Needs `lead.export_lead`, the same right as the Leads export, because the file holds the leads' names and phone numbers.
+- UTF-8 with a byte order mark, so Excel shows Nepali text.
+- Text starting with `=`, `+`, `-` or `@` gets a leading `'`, so a spreadsheet never runs it as a formula. This includes phone numbers saved as `+977…`.
+- `Recording` is the recording's link, or `Uploaded in the CRM` for an uploaded file, which has no public link.
+- The file is streamed while it is made, with a fixed number of queries.
+
+---
 
 The `lead` field is auto-set from the URL. `created_by` is auto-set to the requesting user.
 
@@ -96,7 +153,7 @@ Send `duration_input` instead of `duration_seconds` — the backend parses these
     "outcome": "Interested"
 }
 ```
-Invalid formats return `400 {"duration_input": ["Invalid duration format: …"]}`. The plain integer `duration_seconds` field is still accepted unchanged.
+Invalid formats return `400 {"duration_input": ["Invalid duration format: …"]}`. A negative duration, or one over 24 hours, is refused too. The plain integer `duration_seconds` field is still accepted, with the same limits.
 
 ### Formatted duration in responses
 

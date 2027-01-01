@@ -187,6 +187,7 @@ class RoleRouteWalkTests(FlowTestCase):
             ('/api/leads/summary/', 'lead.view_lead'),
             (f'/api/leads/phone-match/?phone={self.lead.phone}', 'lead.view_lead'),
             ('/api/leads/export_csv/', 'lead.export_lead'),
+            ('/api/calls/export/', 'lead.export_lead'),
             ('/api/leads/import-template/', 'lead.view_lead'),
             ('/api/leads/recycle_bin/', 'lead.delete_lead'),
             (f'{lead}/calls/', 'lead.view_leadcall'),
