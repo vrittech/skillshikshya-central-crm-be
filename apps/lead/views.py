@@ -1446,7 +1446,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = GlobalCallFilter
     search_fields = [
-        'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
+        'caller', 'created_by__name', 'phone_number', 'outcome', 'notes', 'lead__full_name',
         'lead__reference_number',
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']

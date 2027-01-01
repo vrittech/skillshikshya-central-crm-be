@@ -61,6 +61,12 @@ class CallListTests(CallsBase):
                 pages = [self.get(LIST, ordering=ordering, page=page, page_size=2)['results'] for page in (1, 2, 3)]
                 self.assertEqual([row['id'] for page in pages for row in page], newest_first)
 
+    def test_search_finds_who_logged_the_call(self):
+        sita = User.objects.create_user(email='sita@ws.test', name='Sita Rai', password='x')
+        hers = self.call(created_by=sita, caller='12')  # older calls hold an id as the caller
+        self.call()
+        self.assertEqual(self.ids(search='sita'), {hers.id})
+
 
 class CallSummaryTests(CallsBase):
     def test_totals_count_a_call_nobody_answered(self):

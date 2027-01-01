@@ -32,7 +32,7 @@ Read-only list of every call across all leads of the **open workspace** (the `X-
 | `lead` | Lead ID |
 | `date_from` / `date_to` | Whole Nepal days, both included (`YYYY-MM-DD`) |
 | `call_timestamp__gte` / `__lte` | Date/time range (ISO 8601) |
-| `search` | Matches caller, phone number, outcome, notes, lead name & reference number |
+| `search` | Matches caller, name of who logged the call, phone number, outcome, notes, lead name & reference number |
 | `ordering` | `call_timestamp`, `duration_seconds`, `created_at` (prefix `-` for desc) |
 | `page` / `page_size` | Standard pagination |
 
