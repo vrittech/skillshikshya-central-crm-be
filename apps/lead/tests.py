@@ -284,14 +284,42 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
+        recent_day = self.recent_call.call_timestamp.astimezone(NEPAL).date().isoformat()
+        old_day = self.old_call.call_timestamp.astimezone(NEPAL).date().isoformat()
         self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
+            'calls': 3, 'talk_seconds': 330, 'connected': 2, 'inbound': 1,
+            'outbound': 2, 'leads': 2, 'average_seconds': 110,
+            'connection_rate': 66.7,
+            'daily': sorted(
+                [
+                    {'day': old_day, 'calls': 1},
+                    {'day': recent_day, 'calls': 2},
+                ],
+                key=lambda row: row['day'],
+            ),
         })
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
         self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
+        self.assertEqual((data['connected'], data['connection_rate'], data['daily']), (0, 0, []))
+
+    def test_summary_daily_uses_nepal_dates_not_utc(self):
+        before = datetime(2026, 6, 15, 23, 59, tzinfo=NEPAL)
+        after = datetime(2026, 6, 16, 0, 1, tzinfo=NEPAL)
+        for when in (before, after):
+            LeadCall.objects.create(
+                lead=self.lead, call_timestamp=when, direction='outbound',
+                caller='Counselor Nine', phone_number='9811111111',
+                duration_seconds=60, created_by=self.counselor, branch=self.branch,
+            )
+        daily = {
+            row['day']: row['calls']
+            for row in self.client.get('/api/calls/summary/').data['daily']
+        }
+        # The second call is 2026-06-15 18:31 UTC, so a UTC grouping would merge them.
+        self.assertEqual(daily['2026-06-15'], 1)
+        self.assertEqual(daily['2026-06-16'], 1)
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')

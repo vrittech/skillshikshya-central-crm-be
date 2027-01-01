@@ -6,7 +6,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -64,7 +64,7 @@ from apps.lead.filters import (
     LeadCourseInterestFilter, EnrollmentFilter, PaymentFilter,
     LeadCallFilter, LeadActivityFilter, FollowUpFilter, LeadDocumentFilter,
     NotificationFilter,
-    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
+    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter, NEPAL,
 )
 from apps.global_config.pagination import CustomPagination
 from apps.workspace.context import current_workspace_id
@@ -1571,11 +1571,12 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick: count, talk time, in/out, rate, daily."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
@@ -1583,6 +1584,19 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        totals['connection_rate'] = (
+            round(totals['connected'] / totals['calls'] * 100, 1) if totals['calls'] else 0
+        )
+        # Days are Nepal dates, not UTC dates.
+        totals['daily'] = [
+            {'day': row['day'].isoformat(), 'calls': row['calls']}
+            for row in (
+                calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+                .values('day')
+                .annotate(calls=Count('id'))
+                .order_by('day')
+            )
+        ]
         return Response(totals)
 
     def get_permissions(self):
