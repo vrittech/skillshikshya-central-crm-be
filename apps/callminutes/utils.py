@@ -112,3 +112,10 @@ def format_duration(seconds):
     minutes = seconds // 60
     seconds = seconds % 60
     return f"{minutes:02d}:{seconds:02d}"
+
+
+def format_clock(seconds):
+    """Format seconds as HH:MM:SS, for totals longer than an hour (e.g. "08:23:35")."""
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"

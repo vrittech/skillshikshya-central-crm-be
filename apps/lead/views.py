@@ -20,6 +20,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.call_summary import summarise
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -1440,19 +1441,8 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
-        calls = self.filter_queryset(self.get_queryset()).order_by()
-        totals = calls.aggregate(
-            calls=Count('id'),
-            talk_seconds=Coalesce(Sum('duration_seconds'), 0),
-            inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
-            outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
-            leads=Count('lead', distinct=True),
-        )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
-        )
-        return Response(totals)
+        """Totals, calls per day and top callers, for the calls the same filters pick."""
+        return Response(summarise(self.filter_queryset(self.get_queryset())))
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
