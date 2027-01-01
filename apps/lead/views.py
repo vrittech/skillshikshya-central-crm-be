@@ -1441,6 +1441,15 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'lead', 'created_by', 'recording',
         )
 
+    @action(detail=False, methods=['get'], url_path='branches')
+    def branches(self, request):
+        """Branch options for the staff branch filter on the Calls page."""
+        from apps.branch.models import Branch
+
+        if not (request.user.is_staff or request.user.is_superuser):
+            return Response([])
+        return Response(list(Branch.objects.filter(is_active=True).values('id', 'name')))
+
     @staticmethod
     def _csv_safe(value):
         """Neutralize spreadsheet formulas (= + - @) so exports are safe to open."""
@@ -1557,12 +1566,12 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
                 buffer.truncate(0)
 
         response = StreamingHttpResponse(rows(), content_type='text/csv; charset=utf-8')
-        filename = f"calls-{timezone.localdate().isoformat()}.csv"
+        filename = f"calls-{timezone.localdate(timezone=ZoneInfo('Asia/Kathmandu')).isoformat()}.csv"
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary', 'export']:
+        if self.action in ['list', 'retrieve', 'summary', 'export', 'branches']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 

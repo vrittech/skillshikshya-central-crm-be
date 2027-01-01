@@ -1,6 +1,8 @@
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+NEPAL = ZoneInfo('Asia/Kathmandu')
+
 import django_filters
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
@@ -347,11 +349,27 @@ class GlobalCallFilter(django_filters.FilterSet):
     notes = django_filters.CharFilter(lookup_expr='icontains')
     call_timestamp__gte = django_filters.DateTimeFilter(field_name='call_timestamp', lookup_expr='gte')
     call_timestamp__lte = django_filters.DateTimeFilter(field_name='call_timestamp', lookup_expr='lte')
-    # Whole days, in local time: date_from=2026-11-01&date_to=2026-11-30.
-    date_from = django_filters.DateFilter(field_name='call_timestamp', lookup_expr='date__gte')
-    date_to = django_filters.DateFilter(field_name='call_timestamp', lookup_expr='date__lte')
+    # Whole days in Nepal time (Asia/Kathmandu), including 23:59:59 of date_to.
+    date_from = django_filters.DateFilter(field_name='call_timestamp', method='filter_date_from')
+    date_to = django_filters.DateFilter(field_name='call_timestamp', method='filter_date_to')
     created_by = django_filters.NumberFilter(field_name='created_by')
     student = django_filters.NumberFilter(field_name='lead__students')
+    # Branch filter is offered to staff users only; branches are switched off for others.
+    branch_id = django_filters.NumberFilter(method='filter_branch_id')
+
+    def filter_branch_id(self, queryset, name, value):
+        user = getattr(self.request, 'user', None)
+        if user and (user.is_staff or user.is_superuser):
+            return queryset.filter(branch_id=value)
+        return queryset
+
+    def filter_date_from(self, queryset, name, value):
+        start = datetime.combine(value, time.min, tzinfo=NEPAL)
+        return queryset.filter(call_timestamp__gte=start)
+
+    def filter_date_to(self, queryset, name, value):
+        end = datetime.combine(value, time.max, tzinfo=NEPAL)
+        return queryset.filter(call_timestamp__lte=end)
 
     class Meta:
         model = LeadCall
@@ -364,9 +382,6 @@ class LeadActivityFilter(django_filters.FilterSet):
     class Meta:
         model = LeadActivity
         fields = ['lead', 'activity_type', 'performed_by']
-
-
-NEPAL = ZoneInfo('Asia/Kathmandu')
 
 
 def nepal_today_bounds(now=None):
