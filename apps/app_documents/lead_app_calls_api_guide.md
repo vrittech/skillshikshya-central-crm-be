@@ -9,6 +9,8 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/summary/` | Totals for the filtered calls | Authenticated |
+| GET | `/api/calls/export/` | Filtered calls as CSV | `lead.export_lead` |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -54,6 +56,29 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 ```
 
 The `lead` field is auto-set from the URL. `created_by` is auto-set to the requesting user.
+
+## Call totals — `GET /api/calls/summary/`
+
+Takes the same filters as the list (including `date_from` / `date_to`, whole Nepal days, and `outcome`).
+
+```json
+{
+    "calls": 3, "leads": 2, "talk_seconds": 330, "average_seconds": 110,
+    "inbound": 1, "outbound": 2, "connected_calls": 2, "connect_rate": 66.7,
+    "by_day": [{"date": "2026-10-29", "calls": 3}],
+    "by_user": [{"user_id": 9, "name": "Shikhar", "calls": 2, "talk_seconds": 270}]
+}
+```
+
+- A call is connected if it lasted more than 0 seconds. WhatsApp calls count too.
+- `by_day` holds only days with calls, by Nepal time.
+- `by_user` is the ten who logged the most calls; calls with no user are `"Unknown"`.
+
+## Call export — `GET /api/calls/export/`
+
+Every call matching the same filters and `ordering`, as `calls-YYYY-MM-DD.csv` (UTF-8 with BOM).
+Needs the **Can export leads** right (`lead.export_lead`). Text starting with `=`, `+`, `-` or `@`
+gets a leading `'`, so a spreadsheet never runs it as a formula.
 
 ## Call Minutes Deduction
 
