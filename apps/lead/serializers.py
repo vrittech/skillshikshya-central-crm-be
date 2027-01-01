@@ -360,6 +360,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     has_fee_invoice = serializers.SerializerMethodField()
     teams_licence = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     extra_charges_total = serializers.DecimalField(
         max_digits=12, decimal_places=2, read_only=True,
     )
@@ -395,7 +396,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             # the seat changes only through the seat actions.
             'lead', 'student', 'current_batch',
             'created_by', 'updated_by', 'created_at', 'updated_at',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'pending_total', 'remaining_amount', 'is_full_paid',
             # The listed fee is the price set on the course. It follows the course.
             'listed_fee',
             # The sale day is set by Confirm enrollment.
@@ -450,18 +451,27 @@ class EnrollmentSerializer(serializers.ModelSerializer):
         """Repeat seats of this enrollment that are live: [{id, batch, batch_name, status}]."""
         if not obj.pk:
             return []
+        repeats = (
+            obj.live_repeats
+            if hasattr(obj, 'live_repeats')
+            else obj.repeats.select_related('batch', 'current_batch').exclude(status='cancelled')
+        )
         return [
             {'id': r.id, 'batch': r.current_batch_id or r.batch_id,
              'batch_name': (r.current_batch or r.batch).name if (r.current_batch_id or r.batch_id) else None,
              'status': r.status}
-            for r in obj.repeats.select_related('batch', 'current_batch').exclude(status='cancelled')
+            for r in repeats
         ]
 
     def get_changed_to(self, obj):
         """The enrollment Change course made from this one: {id, course_name}, or None."""
         if not obj.pk:
             return None
-        new = obj.changed_to.select_related('course').order_by('-id').first()
+        if hasattr(obj, 'newest_changed_to'):
+            rows = obj.newest_changed_to
+            new = rows[0] if rows else None
+        else:
+            new = obj.changed_to.select_related('course').order_by('-id').first()
         return {'id': new.id, 'course': new.course_id, 'course_name': new.course.name} if new else None
 
     def get_otj(self, obj):

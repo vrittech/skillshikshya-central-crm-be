@@ -1636,11 +1636,25 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Enrollment.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
-            'course', 'student', 'batch', 'current_batch', 'shift__shift', 'created_by', 'updated_by', 'sold_by',
+            'lead', 'course', 'student', 'batch', 'current_batch', 'shift__shift',
+            'created_by', 'updated_by', 'sold_by',
+            'changed_from__course', 'repeat_of__batch',
         ).prefetch_related(
             'payments', 'adjustments', 'payment_plans__installments', 'invoices',
             'placements__course_batch', 'placements__from_batch', 'placements__created_by',
             'teams_licences',
+            Prefetch(
+                'repeats',
+                queryset=Enrollment.objects.select_related('batch', 'current_batch').exclude(
+                    status='cancelled',
+                ),
+                to_attr='live_repeats',
+            ),
+            Prefetch(
+                'changed_to',
+                queryset=Enrollment.objects.select_related('course').order_by('-id'),
+                to_attr='newest_changed_to',
+            ),
         )
 
     def perform_create(self, serializer):
