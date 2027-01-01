@@ -367,6 +367,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     write_offs_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     # Change course: paid on the earlier course and counted here, and the
     # part of this course's fee dropped when the student left it.
@@ -395,7 +396,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             # the seat changes only through the seat actions.
             'lead', 'student', 'current_batch',
             'created_by', 'updated_by', 'created_at', 'updated_at',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'remaining_amount','pending_total', 'is_full_paid',
             # The listed fee is the price set on the course. It follows the course.
             'listed_fee',
             # The sale day is set by Confirm enrollment.

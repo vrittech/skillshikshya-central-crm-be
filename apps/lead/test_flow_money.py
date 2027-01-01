@@ -812,3 +812,38 @@ class HistoryTests(MoneyFlowBase):
             (void['reason'], void['before']['amount'], void['after']['status']), ('Cheque bounced', '4000.00', 'voided'),
         )
         self.assertEqual(self.card(enrollment)['remaining_amount'], '20000.00')
+
+
+class PendingTotalTests(MoneyFlowBase):
+    """pending_total: payments recorded but not confirmed yet."""
+
+    def test_only_pending_payments_count(self):
+        enrollment = self.confirmed(paid='5000')
+        self.assertEqual(self.card(enrollment)['pending_total'], '0.00')
+
+        self.paid_id(enrollment, '4000', status='pending')
+        voided = self.paid_id(enrollment, '3000', status='pending')
+        self.assertEqual(self.card(enrollment)['pending_total'], '7000.00')
+
+        self.assertEqual(self.void(enrollment, voided).status_code, 200)
+        card = self.card(enrollment)
+        self.assertEqual(card['pending_total'], '4000.00')
+        # 30000 - 5000: a pending payment is not paid yet
+        self.assertEqual(card['remaining_amount'], '25000.00')
+
+    def test_what_is_left_less_pending_is_the_most_the_server_takes(self):
+        enrollment = self.confirmed(paid='20000')
+        self.paid_id(enrollment, '4000', status='pending')
+        card = self.card(enrollment)
+        most = money(card['remaining_amount']) - money(card['pending_total'])
+        self.assertEqual(most, 6000)
+
+        self.assertEqual(self.pay(enrollment, '6001').status_code, 400)
+        self.assertEqual(self.pay(enrollment, '6000').status_code, 201)
+
+    def test_it_adds_no_query_when_the_payments_are_loaded(self):
+        enrollment = self.confirmed(paid='5000')
+        self.paid_id(enrollment, '4000', status='pending')
+        loaded = Enrollment.objects.prefetch_related('payments').get(pk=enrollment.pk)
+        with self.assertNumQueries(0):
+            self.assertEqual(loaded.pending_total, 4000)

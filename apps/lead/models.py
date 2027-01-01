@@ -896,6 +896,15 @@ class Enrollment(models.Model):
         result = self.payments.filter(status='successful').aggregate(Sum('amount'))
         return result['amount__sum'] or 0
 
+    @property
+    def pending_total(self):
+        """Sum of the payments not confirmed yet. Uses the prefetch cache when the view loaded it."""
+        total = Decimal('0')
+        for payment in self.payments.all():
+            if payment.status == Payment.Status.PENDING:
+                total += payment.amount
+        return total
+
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
         totals = {kind: Decimal('0') for kind in Adjustment.Kind.values}
