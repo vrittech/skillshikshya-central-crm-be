@@ -284,14 +284,31 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
+        self.assertEqual(data['total_calls'], 3)
+        self.assertEqual(data['inbound'], 1)
+        self.assertEqual(data['outbound'], 2)
+        self.assertEqual(data['total_seconds'], 330)
+        self.assertEqual(data['total_formatted'], '05:30')
+        self.assertEqual(data['avg_seconds'], 110)
+        self.assertEqual(data['connected_calls'], 2)  # 0-second call is not connected
+        self.assertEqual(data['connect_rate'], 0.667)
+        self.assertEqual(data['by_user'], [
+            {'user_id': self.counselor.id, 'name': 'Counselor Nine', 'calls': 2, 'seconds': 270},
+            {'user_id': self.admin.id, 'name': 'Admin', 'calls': 1, 'seconds': 60},
+        ])
+        self.assertEqual(len(data['by_day']), 2)
+        self.assertEqual(sum(d['calls'] for d in data['by_day']), 3)
+        self.assertEqual(sum(d['seconds'] for d in data['by_day']), 330)
+
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
-        self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
+        self.assertEqual((data['total_calls'], data['total_seconds'], data['connected_calls']), (1, 60, 1))
+        self.assertEqual(data['by_user'], [
+            {'user_id': self.admin.id, 'name': 'Admin', 'calls': 1, 'seconds': 60},
+        ])
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
-        self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
+        self.assertEqual((data['total_calls'], data['avg_seconds'], data['connect_rate']), (0, 0, 0))
+        self.assertEqual(data['by_user'], [])
+        self.assertEqual(data['by_day'], [])
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')
