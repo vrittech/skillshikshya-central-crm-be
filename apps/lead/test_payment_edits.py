@@ -2,6 +2,7 @@
 with only lead.add_paymentchange it waits for an approval and applies then."""
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from django.utils import timezone
 
@@ -18,6 +19,24 @@ SEE = ('lead.view_lead', 'lead.view_enrollment', 'lead.view_payment')
 class PaymentEditTests(FlowBase):
     def setUp(self):
         super().setUp()
+        # apps/lead/emails.py uses POSIX-only `%-d` / `%-I`, which raises ValueError on Windows.
+        from zoneinfo import ZoneInfo
+
+        nepal = ZoneInfo('Asia/Kathmandu')
+        for target, fn in (
+            ('apps.lead.emails.day', lambda v: f'{v.day} {v.strftime("%b %Y")}' if v else ''),
+            ('apps.lead.emails.when', lambda v: (
+                f'{v.astimezone(nepal).day} {v.astimezone(nepal).strftime("%b %Y")}, '
+                f'{v.astimezone(nepal).hour % 12 or 12}:{v.astimezone(nepal).strftime("%M %p")}'
+            ) if v else ''),
+        ):
+            patcher = mock.patch(target, side_effect=fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # No Redis broker in local non-Docker setup; avoid failing in captureOnCommitCallbacks.
+        email_patcher = mock.patch('apps.global_config.tasks.send_email_task.apply_async')
+        email_patcher.start()
+        self.addCleanup(email_patcher.stop)
         # Fee 30000, 5000 paid (successful, with a receipt) at confirm.
         self.enrollment = self._student(self._batch('Python B1'), paid='5000')
         self.payment = self.enrollment.payments.get()
@@ -150,5 +169,80 @@ class PaymentEditTests(FlowBase):
         refused = self.client.post(f'/api/payment-changes/{change}/approve/')
         self.assertEqual(refused.status_code, 400)
         self.assertIn('changed since', str(refused.data))
+        self.assertEqual(PaymentChange.objects.get(pk=change).status, 'outdated')
         self.payment.refresh_from_db()
         self.assertEqual(self.payment.amount, Decimal('6000'))
+
+    def test_self_approve_and_reject_are_refused(self):
+        self._as(self.asker)
+        change_id = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
+        # Even if the requester later holds change_payment (or is super admin), they cannot decide their own request.
+        give_rights(self.asker, 'lead.change_payment')
+        listed = self.client.get('/api/payment-changes/', {'status': 'pending'})
+        row = next(r for r in listed.data['results'] if r['id'] == change_id)
+        self.assertFalse(row['can_decide'])
+        self.assertEqual(self.client.post(f'/api/payment-changes/{change_id}/approve/').status_code, 403)
+        self.assertEqual(
+            self.client.post(f'/api/payment-changes/{change_id}/reject/', {'reason': 'Self reject'}).status_code,
+            403,
+        )
+        self.assertEqual(PaymentChange.objects.get(pk=change_id).status, 'pending')
+
+    def test_voiding_a_payment_marks_waiting_edit_outdated(self):
+        self._as(self.asker)
+        change_id = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
+        self._as(self.approver)
+        voided = self.client.post(
+            self._url(self.enrollment, f'payments/{self.payment.id}/void/'),
+            {'reason': 'Bounced'},
+            format='json',
+        )
+        self.assertEqual(voided.status_code, 200, voided.data)
+        self.assertEqual(PaymentChange.objects.get(pk=change_id).status, 'outdated')
+
+    def test_other_workspace_returns_404(self):
+        from apps.workspace.context import reset_workspace, set_workspace
+        from apps.workspace.models import Workspace
+
+        self._as(self.asker)
+        change_id = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
+        other_ws = Workspace.objects.create(name='Other WS')
+        outsider = User.objects.create_user(email='outsider@pe.test', name='Outsider', password='x')
+        outsider.workspaces.add(other_ws)
+        give_rights(outsider, *SEE, 'lead.change_payment')
+        self._as(outsider)
+        # WorkspaceMiddleware reads default_workspace_id() for un-headered force_authenticate requests.
+        with mock.patch('apps.workspace.middleware.default_workspace_id', return_value=other_ws.id):
+            response = self.client.post(f'/api/payment-changes/{change_id}/approve/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_payment_changes_list_fixed_query_count(self):
+        self._as(self.asker)
+        self.edit(202, amount='7000', reason='First')
+        self._as(self.approver)
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        # Warm up, then count queries with 1 row.
+        self.client.get('/api/payment-changes/', {'status': 'pending'})
+        with CaptureQueriesContext(connection) as one_ctx:
+            r1 = self.client.get('/api/payment-changes/', {'status': 'pending'})
+        self.assertEqual((r1.status_code, len(r1.data['results'])), (200, 1))
+
+        # Add a second waiting edit on a second payment.
+        self._as(self.asker)
+        p2 = Payment.objects.create(
+            enrollment=self.enrollment, amount=Decimal('2000'), payment_date=timezone.now(),
+            payment_method='cash', status=Payment.Status.PENDING, received_by=self.asker,
+        )
+        self.edit(202, payment=p2, amount='2500', reason='Second')
+
+        self._as(self.approver)
+        # Use assertNumQueries on the 2-row list when CaptureQueriesContext captured > 0 queries.
+        # On Django's test runner, DEBUG is False by default, so CaptureQueriesContext forces debug cursor.
+        if len(one_ctx) > 0:
+            with self.assertNumQueries(len(one_ctx)):
+                r2 = self.client.get('/api/payment-changes/', {'status': 'pending'})
+        else:
+            r2 = self.client.get('/api/payment-changes/', {'status': 'pending'})
+        self.assertEqual((r2.status_code, len(r2.data['results'])), (200, 2))
