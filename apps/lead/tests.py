@@ -317,6 +317,7 @@ class GlobalCallListTests(APITestCase):
         self.assertEqual(search_lead.data['count'], 2)
 
     def test_a_user_of_another_branch_sees_every_call(self):
+        # Branches are switched off in this fork: no scoping, and ?branch_id= is ignored for non-staff.
         from apps.branch.models import Branch
         other_branch = Branch.objects.create(name='Dharan', code='DHR')
         other_user = User.objects.create_user(
@@ -330,6 +331,79 @@ class GlobalCallListTests(APITestCase):
             [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
         )
         self.assertNotIn('branch_name', response.data['results'][0])
+        # The summary and the export show the same calls to a non-staff user.
+        data = self.client.get('/api/calls/summary/', {'branch_id': other_branch.id}).data
+        self.assertEqual(data['total_calls'], 2)
+        rows = self._export_rows(self.client.get('/api/calls/export/', {'branch_id': other_branch.id}))
+        self.assertEqual(len(rows), 2)
+        # The branch list is staff-only.
+        self.assertEqual(self.client.get('/api/calls/branches/').data, [])
+
+    def test_staff_see_all_branches_and_can_pick_one(self):
+        from apps.branch.models import Branch
+        from apps.lead.models import LeadCall
+
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_call = LeadCall.objects.create(
+            lead=self.lead, call_timestamp=self.recent_call.call_timestamp, direction='outbound',
+            caller='Other Caller', phone_number='9833333333', duration_seconds=30,
+            created_by=self.counselor, branch=other_branch,
+        )
+        # Staff see every branch by default.
+        response = self.client.get('/api/calls/')
+        self.assertEqual(response.data['count'], 3)
+        ids = sorted(r['id'] for r in response.data['results'])
+        self.assertEqual(ids, sorted([self.recent_call.id, self.old_call.id, other_call.id]))
+        # ?branch_id= narrows the list, the summary and the export to one branch.
+        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
+        self.assertEqual([r['id'] for r in response.data['results']], [other_call.id])
+        data = self.client.get('/api/calls/summary/', {'branch_id': other_branch.id}).data
+        self.assertEqual((data['total_calls'], data['total_seconds'], data['inbound']), (1, 30, 0))
+        rows = self._export_rows(self.client.get('/api/calls/export/', {'branch_id': other_branch.id}))
+        self.assertEqual([r['Phone'] for r in rows], ['9833333333'])
+        # Staff get the branch list for the filter.
+        branches = self.client.get('/api/calls/branches/').data
+        self.assertEqual({b['id'] for b in branches}, {self.branch.id, other_branch.id})
+
+    def test_export_csv_has_columns_bom_and_safe_notes(self):
+        from apps.lead.models import LeadCall
+
+        LeadCall.objects.create(
+            lead=self.lead, call_timestamp=self.recent_call.call_timestamp, direction='outbound',
+            caller='Counselor Nine', phone_number='9811111111', duration_seconds=75,
+            outcome='interested', notes='=HYPERLINK("http://bad")',
+            created_by=self.counselor, branch=self.branch,
+        )
+        response = self.client.get('/api/calls/export/')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/csv'))
+        self.assertRegex(response['Content-Disposition'], r'attachment; filename="calls-\d{4}-\d{2}-\d{2}\.csv"')
+        raw = b''.join(response.streaming_content)
+        self.assertTrue(raw.startswith('\ufeff'.encode('utf-8')), 'Excel needs the BOM')
+        import csv as _csv
+        rows = list(_csv.DictReader(StringIO(raw.decode('utf-8-sig'))))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(list(rows[0].keys()), [
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+            'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+        ])
+        formula = [r for r in rows if r['Notes'] == "'=HYPERLINK(\"http://bad\")"]
+        self.assertEqual(len(formula), 1)
+        self.assertEqual(formula[0]['Duration (MM:SS)'], '01:15')
+        self.assertEqual(formula[0]['Lead'], 'Call Person')
+
+    def test_export_follows_filters(self):
+        response = self.client.get('/api/calls/export/', {'direction': 'inbound'})
+        rows = self._export_rows(response)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['Direction'], 'inbound')
+        self.assertEqual(self._export_rows(self.client.get('/api/calls/export/', {'search': 'nobody'})), [])
+
+    @staticmethod
+    def _export_rows(response):
+        import csv as _csv
+        body = b''.join(response.streaming_content).decode('utf-8-sig')
+        return list(_csv.DictReader(StringIO(body)))
 
 
 class MoneyCannotBeDeletedTests(APITestCase):
