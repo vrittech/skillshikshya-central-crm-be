@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import (
-    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByTraining,
+    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPayment, ByPaymentPlan, ByRefundCase, ByTraining,
     WorkspaceManager, workspace_field,
 )
 
@@ -1047,6 +1047,48 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
+class PaymentChange(models.Model):
+    """An edit of a payment, kept for the record (apps.lead.payment_edits).
+
+    Someone with lead.change_payment edits a payment at once (approved
+    straight away). Someone with only lead.add_paymentchange asks for the
+    edit: it waits until someone with lead.change_payment approves it, and is
+    applied then, or rejects it.
+    """
+    objects = ByPayment()
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting for approval'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
+    # The payment's values when it was asked, and the new ones. Only the fields
+    # that change: amount, payment_date, account, transaction_reference, notes.
+    before = models.JSONField(default=dict)
+    after = models.JSONField(default=dict)
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='payment_changes_requested',
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='payment_changes_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'payment_changes'
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+
+
 class OnlinePayment(models.Model):
     """A fee payment a student started on the fee page, through Fonepay.
 
@@ -1190,6 +1232,7 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
+        EDIT_PAYMENT = 'edit_payment', 'Payment edited'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
@@ -1587,6 +1630,15 @@ class LeadCall(models.Model):
         null=True, blank=True, related_name='lead_calls',
     )
     recording_url = models.URLField(max_length=500, null=True, blank=True)
+    # A call about a refund case (requirement 22): it shows on the case and on
+    # the lead. `contact` says who was called: the student, a parent or other.
+    refund_case = models.ForeignKey(
+        'RefundCase', on_delete=models.SET_NULL, null=True, blank=True, related_name='calls',
+    )
+    contact = models.CharField(
+        max_length=10, blank=True, default='',
+        choices=[('student', 'Student'), ('parent', 'Parent'), ('other', 'Other')],
+    )
     next_followup_at = models.DateTimeField(null=True, blank=True)
     next_action = models.TextField(null=True, blank=True)
     # The action picked when logging it; it is the lead's action too.
@@ -1660,6 +1712,13 @@ class LeadSheetRow(models.Model):
     # [[column, value], ...] as in the sheet.
     columns = models.JSONField(default=list)
     imported_at = models.DateTimeField(auto_now_add=True)
+    # Changed on Ledger › Edit (apps.lead.ledger.edit_sheet_row): the last
+    # change, and every change as [{at, by, by_name, changes: {field: [old, new]}}].
+    edited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    edited_at = models.DateTimeField(null=True, blank=True)
+    edits = models.JSONField(default=list, blank=True)
 
     class Meta:
         db_table = 'lead_sheet_rows'
@@ -2808,3 +2867,93 @@ class AutomationRun(models.Model):
 
     def __str__(self):
         return f'{self.automation_name} for lead {self.lead_id}'
+
+
+class RefundCase(models.Model):
+    """A student's refund request (requirement 22, apps.lead.refunds).
+
+    Opened by someone with lead.add_refundcase for one enrollment, with the
+    amount asked for, a reason and optional files, and given to a counselor
+    (assigned_to) who calls the student or a parent. Someone with
+    lead.decide_refundcase then approves it, with the amount refunded (it
+    can differ from the amount asked) and a reason, or rejects it with a
+    reason. Approving adds a refund money entry to the enrollment, so paid,
+    left to pay and batch money follow, and the student shows in the batch's
+    Refund section.
+    """
+    objects = ByEnrollment()
+
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Open'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+
+    reference = models.CharField(max_length=20, unique=True, null=True, blank=True, editable=False)
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT, related_name='refund_cases')
+    # The batch the student sat in when the case was opened, for the batch's
+    # Refund section and the report by batch.
+    batch = models.ForeignKey(
+        'course.CourseBatch', on_delete=models.SET_NULL, null=True, blank=True, related_name='refund_cases',
+    )
+    requested_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.TextField()
+    # A number the student gave for a parent or guardian: calls can go there too.
+    parent_name = models.CharField(max_length=255, blank=True, default='')
+    parent_phone = models.CharField(max_length=20, blank=True, default='')
+    parent_relation = models.CharField(max_length=100, blank=True, default='')
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='refund_cases_assigned',
+    )
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)
+    approved_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    decision_reason = models.TextField(blank=True, default='')
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='refund_cases_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    # The refund money entry an approval added.
+    adjustment = models.OneToOneField(
+        'Adjustment', on_delete=models.SET_NULL, null=True, blank=True, related_name='refund_case',
+    )
+    # What happened to the case, oldest first: [{at, by, by_name, what, detail}].
+    history = models.JSONField(default=list, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='refund_cases_created',
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'refund_cases'
+        ordering = ['-created_at', '-id']
+        permissions = [('decide_refundcase', 'Can approve or reject refund cases')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['enrollment'], condition=models.Q(status='open'), name='one_open_refund_case_per_enrollment',
+            ),
+        ]
+
+    def __str__(self):
+        return self.reference or f'Refund case {self.pk}'
+
+
+class RefundCaseFile(models.Model):
+    """A file attached to a refund case: the address /api/upload/ gave."""
+    objects = ByRefundCase()
+
+    case = models.ForeignKey(RefundCase, on_delete=models.CASCADE, related_name='files')
+    name = models.CharField(max_length=255, blank=True, default='')
+    file = models.CharField(max_length=500, validators=[validate_file_address])
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    uploaded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'refund_case_files'
+        ordering = ['uploaded_at', 'id']
+
+    def __str__(self):
+        return self.name or self.file

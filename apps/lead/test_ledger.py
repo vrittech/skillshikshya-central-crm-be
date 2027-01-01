@@ -334,3 +334,71 @@ class CourseMatchTests(LedgerTestCase):
         marketing = Course.objects.create(name='Digital Marketing Course In Nepal', full_amount=25000)
         self.bring_in(row('06/03/2023 10:00:00', 'B', '9800000031', course='Digital Marketing Diploma Course'))
         self.assertEqual(Lead.objects.get(full_name='B').primary_course, marketing)
+
+
+class EditSheetRowTests(LedgerTestCase):
+    """Ledger › Edit changes a lead's sheet row: PATCH leads/{lead}/sheet-rows/{row}/."""
+
+    def setUp(self):
+        super().setUp()
+        self.bring_in(
+            row('06/03/2023 10:00:00', 'Old', '9800000020', call='Direct Visit', highlight='Enrolled', enrolled='Enrolled'),
+            row('06/03/2026 10:00:00', 'New', '9800000022', call='Called', course='Digital Marketing',
+                **{'Skill Shikshya team Remarks': 'Asked about fees'}),
+        )
+        self.old, self.new = (Lead.objects.get(full_name=n) for n in ('Old', 'New'))
+        self.row = self.new.sheet_rows.get()
+
+    def patch(self, body, expect=200, lead=None, row_=None):
+        lead, row_ = lead or self.new, row_ or self.row
+        response = self.client.patch(f'/api/leads/{lead.id}/sheet-rows/{row_.id}/', body, format='json')
+        self.assertEqual(response.status_code, expect, getattr(response, 'data', None))
+        return response.data
+
+    def test_edit_sets_the_fields_and_columns_and_the_ledger_follows(self):
+        self.assertFalse(self.client.get('/api/leads/ledger/', {'search': 'New'}).data['results'][0]['can_repeat'])
+        data = self.patch({
+            'course_name': 'Demo Java', 'call_status': 'Called twice', 'enrollment_status': 'enrolled',
+            'remarks': 'Joined in 2024',
+        })
+        self.assertEqual((data['course_name'], data['call_status'], data['enrollment_status']),
+                         ('Demo Java', 'Called twice', 'Enrolled'))
+        columns = dict(data['columns'])
+        self.assertEqual(columns['Interested Course'], 'Demo Java')
+        self.assertEqual(columns['Call Status'], 'Called twice')
+        self.assertEqual(columns['Enrollment Status'], 'Enrolled')
+        self.assertEqual(columns['Skill Shikshya team Remarks'], 'Joined in 2024')
+        self.assertEqual(data['edited_by_name'], 'Mina')
+        self.assertEqual(data['edits'][0]['changes']['remarks'], ['Asked about fees', 'Joined in 2024'])
+        self.assertEqual(data['edits'][0]['changes']['enrollment_status'], ['Not Enrolled', 'Enrolled'])
+
+        # Repeat batch, the Enrolled filter and the counts follow.
+        listed = self.client.get('/api/leads/ledger/', {'search': 'New'}).data['results'][0]
+        self.assertTrue(listed['can_repeat'])
+        self.assertEqual(listed['sheet']['course_name'], 'Demo Java')
+        self.assertEqual(self.ledger_ids(sheet_enrolled='true'), [self.new.id, self.old.id])
+        self.assertEqual(self.client.get('/api/leads/ledger-options/').data['enrolled'], 2)
+
+        # Clearing it takes the column out, as the import leaves blanks out.
+        data = self.patch({'enrollment_status': '', 'call_status': 'Called twice'})
+        self.assertEqual(data['enrollment_status'], '')
+        self.assertNotIn('Enrollment Status', dict(data['columns']))
+        self.assertEqual(len(data['edits']), 2)
+        self.assertEqual(self.ledger_ids(sheet_enrolled='true'), [self.old.id])
+
+    def test_a_missing_remarks_column_is_added(self):
+        old_row = self.old.sheet_rows.get()
+        data = self.patch({'remarks': 'Came back in 2026'}, lead=self.old, row_=old_row)
+        self.assertEqual(data['columns'][-1], ['Remarks', 'Came back in 2026'])
+
+    def test_refusals(self):
+        self.assertIn('Pick Enrolled', str(self.patch({'enrollment_status': 'Maybe'}, 400)['enrollment_status']))
+        # The row must be the lead's.
+        self.patch({'remarks': 'x'}, 404, lead=self.old)
+        # Nothing changed: no edit is noted.
+        self.assertEqual(self.patch({'call_status': 'Called'})['edits'], [])
+        from apps.global_config.testing import give_rights
+
+        viewer = give_rights(self._user(None, name='Viewer'), 'lead.view_lead')
+        self._as(viewer)
+        self.patch({'remarks': 'x'}, 403)

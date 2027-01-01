@@ -37,8 +37,16 @@ from apps.workspace.models import Workspace
 
 
 def _course_names(data):
+    """The course names sent: a list, or one text with names split by commas.
+    A text that is exactly one course's name stays whole, even with commas in it
+    ("Public Speaking Masterclass: Speak, Connect & Influence")."""
+    from apps.course.models import Course
+
     courses_raw = data.get('course_interests') or data.get('course') or data.get('courses', '')
     if isinstance(courses_raw, str):
+        whole = courses_raw.strip()
+        if ',' in whole and Course.objects.filter(name__iexact=whole).exists():
+            return [whole]
         return [c.strip() for c in courses_raw.split(',') if c.strip()]
     if isinstance(courses_raw, list):
         return [str(c).strip() for c in courses_raw if str(c).strip()]

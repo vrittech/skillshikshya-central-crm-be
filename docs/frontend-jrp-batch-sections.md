@@ -4,7 +4,7 @@ Backend branch: `feat/requirements-unblocked`.
 
 1. When someone adds a student whose **Joins as = JRP**, they can pick the **batch** right there (Add student / lead form / quick add).
 2. That student appears under **JRP students** on the batch sheet. Before they enroll, they appear there as **"Not enrolled yet"**.
-3. The batch sheet shows its sections in this order: **Students → JRP students → Batch repeat → OTJ**, and each student is in **exactly one** section. (A **Refund** section comes later with requirement 22.)
+3. The batch sheet shows its sections in this order: **Students → JRP students → Batch repeat → OTJ**, and each student is in **exactly one** section. A **Refund** section now comes last (requirement 22, see `frontend-refunds.md` §9).
 
 ---
 
@@ -82,7 +82,7 @@ In this order, each section shown **only when it has rows**:
 Then the other blocks as today: **Moved in** (a state of seated rows: `moved_in: true`, still in their section), **Paused** (`paused`), **Moved out** (`moved_out`), **Changed course** (`changed_course`).
 
 - "Moved in" is a **marker**, not a section: a moved-in JRP student stays under JRP students with a "Moved in from B2" tag.
-- The **Refund** section will be added with requirement 22 (it will come first in `sections` when it exists). Build the sections from `sections` so it appears without a change.
+- The **Refund** section (requirement 22) is last in `sections`: `["students", "jrp", "repeat", "otj", "refund"]`. A refunded student's `section` is `"refund"`, whatever their join type. See `frontend-refunds.md` §9.
 
 ### 2.3 Counts
 

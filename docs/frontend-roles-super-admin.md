@@ -430,14 +430,25 @@ How to read it:
 | `course.change_certificatetemplate` | Certificate template: Edit | Shows Edit / Save for certificate template. |
 | `course.delete_certificatetemplate` | Certificate template: Delete | Shows Delete for certificate template. |
 
+### Refunds
+
+| Right | Roles screen | What it allows in the UI |
+|---|---|---|
+| `lead.view_refundcase` | Refund cases: See all | The Refunds section with every case, and the refund report. Without it, a user sees only the cases given to them or that they opened. |
+| `lead.add_refundcase` | Refund cases: Open a case | Pick a student and open a refund case: amount asked, reason, files, and the counselor who calls them. |
+| `lead.change_refundcase` | Refund cases: Edit | Change an open case (amount asked, reason, parent’s number, who it is given to, files) and log calls on any open case. |
+| `lead.delete_refundcase` | Refund cases: Delete | Delete a case that wasn’t approved. |
+| `lead.decide_refundcase` | Refund cases: Approve or reject | Approve a case with the amount refunded (it adds a refund to the enrollment), or reject it, each with a reason. |
+
 ### Money
 
 | Right | Roles screen | What it allows in the UI |
 |---|---|---|
 | `lead.view_payment` | Payment: See | Payments, and the money reports: revenue, who owes, batch profit. |
 | `lead.add_payment` | Payment: Add | Shows the Add / New buttons for payment. |
-| `lead.change_payment` | Payment: Edit | Shows Edit / Save for payment. |
+| `lead.change_payment` | Payment: Edit | Edit a payment at once (amount, date, account, reference, note) and approve or reject the edits others ask for. Also confirm, void, move to another account and make a new receipt. |
 | `lead.delete_payment` | Payment: Delete | Shows Delete for payment. |
+| `lead.add_paymentchange` | Payment edits: Ask for an edit | Ask to change a payment’s amount, date, account, reference or note. It is applied when someone who can edit payments approves it. |
 | `lead.view_paymentplan` | Payment plan: See | Shows payment plan: the page or tab, its nav item and the lists. |
 | `lead.add_paymentplan` | Payment plan: Add | Shows the Add / New buttons for payment plan. |
 | `lead.change_paymentplan` | Payment plan: Edit | Shows Edit / Save for payment plan. |

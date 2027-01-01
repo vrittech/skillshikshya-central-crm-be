@@ -366,6 +366,67 @@ def import_rows(rows, *, sheet, dry_run=False):
     return counts
 
 
+# --------------------------------------------------------------- edit
+
+# What Ledger › Edit sets as the enrollment status ('' clears it). "Enrolled"
+# lets the lead repeat a batch with no payment (services.ledger_enrolled).
+ENROLLMENT_STATUSES = ('Enrolled', 'Not Enrolled', '')
+# Each editable field, the header it is kept under in `columns`, and how a
+# sheet header for it starts (FIELDS) or what it contains (remarks).
+EDITABLE = {
+    'course_name': ('Interested Course', lambda name: name.startswith(FIELDS['course'])),
+    'call_status': ('Call Status', lambda name: name.startswith(FIELDS['call_status'])),
+    'enrollment_status': ('Enrollment Status', lambda name: name.startswith(FIELDS['enrollment'])),
+    'remarks': ('Remarks', lambda name: 'remarks' in name),
+}
+
+
+def _set_column(columns, field, value):
+    """The row's columns with the field's column set to value: changed in place,
+    added at the end when missing, left out when blank (as the import keeps them)."""
+    label, matches = EDITABLE[field]
+    out, found = [], False
+    for name, old in columns:
+        if not found and matches((name or '').strip().lower()):
+            found = True
+            if value:
+                out.append([name, value])
+            continue
+        out.append([name, old])
+    if not found and value:
+        out.append([label, value])
+    return out
+
+
+def edit_sheet_row(row, *, data, user):
+    """Change a sheet row's course, call status, enrollment status or remarks.
+
+    The Ledger filters, counts and Repeat batch read these fields, so they
+    follow. Each change is kept in `edits` with who and when.
+    """
+    with transaction.atomic():
+        row = LeadSheetRow._base_manager.select_for_update().get(pk=row.pk)
+        changes = {}
+        for field, value in data.items():
+            value = (value or '').strip()
+            old = _remarks(row) if field == 'remarks' else getattr(row, field)
+            if value == (old or ''):
+                continue
+            changes[field] = [old or '', value]
+            if field != 'remarks':
+                setattr(row, field, value)
+            row.columns = _set_column(row.columns, field, value)
+        if not changes:
+            return row
+        now = timezone.now()
+        row.edited_by, row.edited_at = user, now
+        row.edits = [*row.edits, {
+            'at': now.isoformat(), 'by': user.pk, 'by_name': user.name, 'changes': changes,
+        }]
+        row.save()
+    return row
+
+
 # --------------------------------------------------------------- export
 
 EXPORT_HEADERS = (

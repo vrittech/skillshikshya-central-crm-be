@@ -79,7 +79,7 @@ class JrpBatchTests(FlowBase):
     def test_the_sheet_lists_jrp_leads_waiting_and_the_sections_in_order(self):
         lead = self._jrp_lead()
         roster = self._roster(self.b1)
-        self.assertEqual(roster['sections'], ['students', 'jrp', 'repeat', 'otj'])
+        self.assertEqual(roster['sections'], ['students', 'jrp', 'repeat', 'otj', 'refund'])
         self.assertEqual([w['lead'] for w in roster['jrp_waiting']], [lead.id])
         self.assertEqual(self._roster(self.b2)['jrp_waiting'], [])
         self._enroll_jrp(lead)

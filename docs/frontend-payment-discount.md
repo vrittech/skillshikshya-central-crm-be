@@ -41,9 +41,9 @@ The reply is the payment, as before. Fetch the enrollment again to show the new 
 | Field | Message |
 |---|---|
 | `discount` | "A discount must be more than 0." |
-| `discount` | "A discount can't be more than the fee (Rs 25,000 after earlier discounts and write-offs)." |
+| `discount` | "A discount can't be more than the fee (NPR 25,000 after earlier discounts and write-offs)." |
 | `discount_reason` | "Say why the discount is given." |
-| `amount` | "This is more than what is left to pay (Rs 20,000). Check the amount." (counted after the discount) |
+| `amount` | "This is more than what is left to pay (NPR 20,000). Check the amount." (counted after the discount) |
 | `amount` | "Nothing is left to pay on this enrollment." (e.g. the discount covers everything; then use Add discount alone) |
 
 ## 5. The Record payment dialog

@@ -345,7 +345,8 @@ def batch_students(batch):
     who moved out keeps their money on their money batch.
 
     Each row also has its section on the batch page: 'students' (normal),
-    'jrp', 'otj' or 'repeat' (a repeat seat, whatever the join type), and the
+    'jrp', 'otj', 'repeat' (a repeat seat, whatever the join type) or
+    'refund' (an approved refund case, apps.lead.refunds), and the
     money of the enrollment that holds the fee: the row's own, or for a repeat
     seat the first enrollment's ('money', with 'home_*'). 'changed_course'
     lists who left this money batch through Change course: their payments
@@ -388,9 +389,15 @@ def batch_students(batch):
     )
     kinds = dict(Placement.Kind.choices)
 
+    from apps.lead.refunds import approved_enrollment_ids, batch_rows
+
+    refunded_ids = approved_enrollment_ids([e.id for e in seated + paused])
+
     def section(e):
-        # One section each, by SECTION_ORDER's priority: a repeat seat is a
-        # repeat whatever the join type. (Refund comes with requirement 22.)
+        # One section each: a refunded student is a refund, then a repeat seat
+        # is a repeat whatever the join type.
+        if e.id in refunded_ids:
+            return 'refund'
         if e.is_repeat:
             return 'repeat'
         return {JoinType.JRP: 'jrp', JoinType.OTJ: 'otj'}.get(e.join_type, 'students')
@@ -483,12 +490,14 @@ def batch_students(batch):
         'moved_out': [moved_out_row(e) for e in moved_out],
         'changed_course': [changed_row(e) for e in changed],
         'jrp_waiting': jrp_waiting(batch),
+        # Refund cases of this batch (requirement 22): approved, and still open.
+        **batch_rows(batch),
     }
 
 
 # The batch sheet's sections of seated students, in the order the page shows
 # them (requirement 26). Each seated row has exactly one `section`.
-SECTION_ORDER = ['students', 'jrp', 'repeat', 'otj']
+SECTION_ORDER = ['students', 'jrp', 'repeat', 'otj', 'refund']
 
 
 def jrp_waiting(batch):

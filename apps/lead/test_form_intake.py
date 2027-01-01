@@ -13,6 +13,16 @@ from apps.lead.models import Lead
 URL = '/api/public/lead-intake/'
 
 
+def no_public_catalog(test):
+    """No public course catalog in tests: course matching must not call the real site."""
+    from apps.course import matching
+
+    before = matching._CACHE.get('public', 'unset')
+    matching._CACHE['public'] = []
+    test.addCleanup(lambda: matching._CACHE.pop('public', None) if before == 'unset'
+                    else matching._CACHE.__setitem__('public', before))
+
+
 @override_settings(LEAD_INTAKE_TOKEN='site-key', FORM_INTAKE_TOKEN='form-key')
 class FormIntakeTests(APITestCase):
     def setUp(self):
@@ -20,6 +30,7 @@ class FormIntakeTests(APITestCase):
 
         cache.clear()
         self.addCleanup(cache.clear)
+        no_public_catalog(self)
         self.course = Course.objects.create(name='Content Creation Masterclass', full_amount=5000)
 
     def _post(self, token='form-key', **body):
@@ -105,6 +116,9 @@ class FormIntakeTests(APITestCase):
 @override_settings(LEAD_INTAKE_TOKEN='site-key', FORM_INTAKE_TOKEN='form-key')
 class ScriptPayloadTests(APITestCase):
     """Exactly what integrations/google-forms/masterclass-forms.gs sends."""
+
+    def setUp(self):
+        no_public_catalog(self)
 
     def test_lands_in_master_class_with_its_course_source_and_answers(self):
         from apps.workspace.context import use_workspace

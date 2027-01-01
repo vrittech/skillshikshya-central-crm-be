@@ -24,6 +24,8 @@ from apps.lead.messaging_views import MessageBatchViewSet, MessageTemplateViewSe
 from apps.lead.automation_views import AutomationRunViewSet, AutomationViewSet
 from apps.lead import message_reports
 from apps.lead.mentor_payments import MentorPaymentViewSet
+from apps.lead.payment_edits import PaymentChangeViewSet
+from apps.lead.refunds import RefundCaseViewSet
 from apps.lead.send_history import EmailBatchViewSet
 from apps.lead.b2b_views import (
     ExpenseViewSet, MentorCostViewSet, MentorViewSet, MoneySummaryView, TrainingPaymentViewSet, TrainingViewSet,
@@ -58,6 +60,8 @@ router.register(r'visits', VisitViewSet)
 router.register(r'trainings', TrainingViewSet)
 router.register(r'mentor-costs', MentorCostViewSet)
 router.register(r'mentor-payments', MentorPaymentViewSet, basename='mentor-payment')
+router.register(r'payment-changes', PaymentChangeViewSet, basename='payment-change')
+router.register(r'refund-cases', RefundCaseViewSet, basename='refund-case')
 router.register(r'expenses', ExpenseViewSet)
 router.register(r'physical-counselling', PhysicalCounsellingViewSet, basename='physical-counselling')
 router.register(r'messages', MessageViewSet, basename='message')

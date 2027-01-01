@@ -743,6 +743,8 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs_any('lead.transfer_lead', 'student.transfer_student')()]
         if self.action == 'purge':
             return [IsAuthenticated(), needs('lead.purge_lead')()]
+        if self.action == 'edit_sheet_row':
+            return [IsAuthenticated(), needs('lead.change_lead')()]
         if self.action == 'ledger_repeat':
             # A new enrollment that takes a seat: the same rights as Enroll.
             return [IsAuthenticated(), needs('lead.add_enrollment')(), needs('lead.change_enrollment')()]
@@ -922,6 +924,19 @@ class LeadViewSet(ReadRights, viewsets.ModelViewSet):
         lead = self.get_object()
         rows = lead.sheet_rows.order_by('-submitted_at', '-id')
         return Response(LeadSheetRowSerializer(rows, many=True).data)
+
+    @action(detail=True, methods=['patch'], url_path=r'sheet-rows/(?P<row_id>\d+)')
+    def edit_sheet_row(self, request, pk=None, row_id=None):
+        """Change a row from the old sheet (Ledger › Edit). Needs lead.change_lead."""
+        from apps.lead.ledger import edit_sheet_row
+        from apps.lead.serializers import EditSheetRowSerializer, LeadSheetRowSerializer
+
+        lead = self.get_object()
+        row = get_object_or_404(LeadSheetRow._base_manager, lead=lead, pk=row_id)
+        body = EditSheetRowSerializer(data=request.data, partial=True)
+        body.is_valid(raise_exception=True)
+        row = edit_sheet_row(row, data=body.validated_data, user=request.user)
+        return Response(LeadSheetRowSerializer(row).data)
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
@@ -1401,7 +1416,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Payment.objects.select_related(
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices')
+        ).prefetch_related('invoices', 'changes__requested_by')
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
@@ -2032,7 +2047,11 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 
 
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
-    """Payments are added, and never edited. Fix a wrong one with void (reason) and record a new one.
+    """Payments of one enrollment.
+
+    POST {id}/edit/ changes the amount, date, account, reference or note, with
+    a reason: at once with lead.change_payment, else as an edit that waits for
+    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2054,7 +2073,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
             'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices')
+        ).prefetch_related('invoices', 'changes__requested_by')
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -2102,7 +2121,20 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
+        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
         return [IsAuthenticated()]
+
+    @action(detail=True, methods=['post'])
+    def edit(self, request, *args, **kwargs):
+        from apps.lead import payment_edits
+
+        body = payment_edits.EditPaymentSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = dict(body.validated_data)
+        reason = data.pop('reason')
+        change = payment_edits.ask(self.get_object(), data=data, reason=reason, actor=request.user)
+        payment = self.get_queryset().get(pk=change.payment_id)
+        return payment_edits.edit_reply(change, self.get_serializer(payment).data, request)
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, *args, **kwargs):
