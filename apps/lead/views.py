@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -63,7 +63,10 @@ from apps.lead.filters import (
     NotificationFilter,
     GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
 )
+from apps.global_config.filters import BranchFilterBackend, new_record_branch, sees_every_branch
 from apps.global_config.pagination import CustomPagination
+from apps.callminutes.utils import format_hours
+from apps.lead.followup_time import NEPAL
 from apps.workspace.context import current_workspace_id
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
 from apps.lead.followup_owner import check_owner, record, snapshot
@@ -1434,19 +1437,28 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
 
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
-    """Flat, cross-lead call log. Newest calls first by default."""
+    """Flat, cross-lead call log. Newest calls first by default.
+
+    The list, one call, the summary and the export all read
+    `self.filter_queryset(self.get_queryset())`: the same filters, search and
+    branch wall (BranchFilterBackend), so their numbers agree.
+    """
     read_perm = 'lead.view_leadcall'
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter, BranchFilterBackend]
     filterset_class = GlobalCallFilter
+    # created_by__name: the Log call form saves the caller as the user's id,
+    # so a caller is found by the name of whoever logged the call.
     search_fields = [
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
-        'lead__reference_number',
+        'lead__reference_number', 'created_by__name',
     ]
     ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
     ordering = ['-call_timestamp']
+    # The summary's "top callers" list is this long.
+    TOP_CALLERS = 10
 
     def get_queryset(self):
         return LeadCall.objects.select_related(
@@ -1455,22 +1467,66 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick, with calls per day and the top callers.
+
+        Three queries however many calls match. Days are Nepal days. A call is
+        connected when it lasted more than 0 seconds.
+        """
         calls = self.filter_queryset(self.get_queryset()).order_by()
+        seconds = Coalesce(Sum('duration_seconds'), 0)
         totals = calls.aggregate(
-            calls=Count('id'),
-            talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            total_calls=Count('id'),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            whatsapp=Count('id', filter=Q(direction=LeadCall.Direction.WHATSAPP)),
+            total_seconds=seconds,
+            connected_calls=Count('id', filter=Q(duration_seconds__gt=0)),
             leads=Count('lead', distinct=True),
         )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+        count = totals['total_calls']
+        totals['total_formatted'] = format_hours(totals['total_seconds'])
+        totals['avg_seconds'] = round(totals['total_seconds'] / count) if count else 0
+        totals['connect_rate'] = round(totals['connected_calls'] / count, 3) if count else 0
+        by_day = (
+            calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+            .values('day').annotate(calls=Count('id'), seconds=seconds).order_by('day')
         )
+        totals['by_day'] = [
+            {'date': row['day'].isoformat(), 'calls': row['calls'], 'seconds': row['seconds']}
+            for row in by_day
+        ]
+        by_user = (
+            calls.values('created_by', 'created_by__name')
+            .annotate(calls=Count('id'), seconds=seconds)
+            .order_by('-calls', '-seconds', 'created_by__name', 'created_by')[:self.TOP_CALLERS]
+        )
+        totals['by_user'] = [
+            {
+                'user_id': row['created_by'], 'name': row['created_by__name'] or 'Unknown',
+                'calls': row['calls'], 'seconds': row['seconds'],
+            }
+            for row in by_user
+        ]
         return Response(totals)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """The calls the list shows (same filters and order), every page, as a CSV file."""
+        from apps.lead.call_export import csv_response
+
+        return csv_response(self.filter_queryset(self.get_queryset()), request)
+
+    @action(detail=False, methods=['get'])
+    def branches(self, request):
+        """The branches this user can narrow the calls to: every one for the super admin, else none."""
+        from apps.branch.models import Branch
+
+        if not sees_every_branch(request.user):
+            return Response([])
+        return Response(list(Branch.objects.filter(is_active=True).values('id', 'name')))
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export', 'branches']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
@@ -2293,7 +2349,11 @@ class LeadCallViewSet(ReadRights, viewsets.ModelViewSet):
         outcome_status = serializer.validated_data.get('status')
         new_course = serializer.validated_data.get('switch_course')
         next_batch = serializer.validated_data.get('next_batch')
-        create_call = lambda: serializer.save(lead=lead, created_by=self.request.user)  # noqa: E731
+        create_call = lambda: serializer.save(  # noqa: E731
+            lead=lead, created_by=self.request.user,
+            # The branch the Calls page walls by (BranchFilterBackend).
+            branch=new_record_branch(self.request.user, lead),
+        )
         if serializer.validated_data.get('direction') == LeadCall.Direction.WHATSAPP:
             # A WhatsApp call uses no call minutes.
             instance = create_call()

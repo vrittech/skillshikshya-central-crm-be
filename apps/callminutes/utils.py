@@ -112,3 +112,20 @@ def format_duration(seconds):
     minutes = seconds // 60
     seconds = seconds % 60
     return f"{minutes:02d}:{seconds:02d}"
+
+
+def format_hours(seconds):
+    """
+    Format seconds as HH:MM:SS, for totals that run past an hour.
+
+    Args:
+        seconds: Integer seconds
+
+    Returns:
+        String in HH:MM:SS format (e.g., "08:23:30"); hours keep growing past 99.
+    """
+    if seconds is None or seconds < 0:
+        return "00:00:00"
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"

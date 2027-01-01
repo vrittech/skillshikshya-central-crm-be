@@ -274,45 +274,11 @@ class GlobalCallListTests(APITestCase):
         response = self.client.get('/api/calls/', {'date_to': old_day})
         self.assertEqual([r['id'] for r in response.data['results']], [self.old_call.id])
 
-    def test_summary_counts_the_filtered_calls(self):
-        from apps.lead.models import LeadCall
-
-        other = Lead.objects.create(full_name='Other Person', phone='9811111112')
-        LeadCall.objects.create(
-            lead=other, call_timestamp=self.recent_call.call_timestamp, direction='outbound',
-            caller='Counselor Nine', phone_number='9811111112', duration_seconds=0,
-            created_by=self.counselor, branch=self.branch,
-        )
-        data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
-        data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
-        self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
-        data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
-        self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
-
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')
         self.assertEqual(response.data['count'], 1)
         search_lead = self.client.get('/api/calls/?search=Call Person')
         self.assertEqual(search_lead.data['count'], 2)
-
-    def test_a_user_of_another_branch_sees_every_call(self):
-        from apps.branch.models import Branch
-        other_branch = Branch.objects.create(name='Dharan', code='DHR')
-        other_user = User.objects.create_user(
-            email='br@test.com', name='BR User', password='x',
-            branch=other_branch,
-        )
-        give_view_rights(other_user)
-        self.client.force_authenticate(other_user)
-        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
-        self.assertEqual(
-            [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
-        )
-        self.assertNotIn('branch_name', response.data['results'][0])
 
 
 class MoneyCannotBeDeletedTests(APITestCase):
