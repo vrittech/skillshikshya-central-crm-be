@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from apps.account.models import User
 from apps.workspace.models import Workspace
-from apps.callminutes.utils import format_duration, parse_duration_to_seconds
+from apps.callminutes.utils import MAX_CALL_SECONDS, format_duration, parse_duration_to_seconds
 from apps.course.models import BatchShift, Course, CourseBatch
 from apps.lead.followup_remarks import RemarksMixin
 from apps.lead.followup_complete import NEXT_CHOICES
@@ -1475,6 +1475,8 @@ class LeadCallSerializer(serializers.ModelSerializer):
     def validate_duration_seconds(self, value):
         if value is not None and value < 0:
             raise serializers.ValidationError("The duration can't be below 0.")
+        if value is not None and value > MAX_CALL_SECONDS:
+            raise serializers.ValidationError("A call can't be longer than 24 hours.")
         return value
 
     def to_internal_value(self, data):

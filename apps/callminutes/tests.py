@@ -257,6 +257,17 @@ class DurationParserTests(APITestCase):
             with self.assertRaises(ValidationError, msg=bad):
                 parse_duration_to_seconds(bad)
 
+    def test_negative_parts_are_refused(self):
+        for bad in ('-5', '4:-19', '-4:19', '1:-2:30', '4.-5', '4m-19s'):
+            with self.subTest(bad), self.assertRaises(ValidationError):
+                parse_duration_to_seconds(bad)
+
+    def test_longer_than_a_day_is_refused(self):
+        self.assertEqual(parse_duration_to_seconds('24:00:00'), 86400)
+        for bad in ('86401', '24:00:01', '999999999'):
+            with self.subTest(bad), self.assertRaises(ValidationError):
+                parse_duration_to_seconds(bad)
+
     def test_overflow_carries(self):
         # 7.89 => 7min 89sec => 8min 29sec = 509s
         self.assertEqual(parse_duration_to_seconds('7.89'), 509)

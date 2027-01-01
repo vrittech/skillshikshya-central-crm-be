@@ -153,7 +153,7 @@ Send `duration_input` instead of `duration_seconds` — the backend parses these
     "outcome": "Interested"
 }
 ```
-Invalid formats return `400 {"duration_input": ["Invalid duration format: …"]}`. The plain integer `duration_seconds` field is still accepted unchanged.
+Invalid formats return `400 {"duration_input": ["Invalid duration format: …"]}`. A negative duration, or one over 24 hours, is refused too. The plain integer `duration_seconds` field is still accepted, with the same limits.
 
 ### Formatted duration in responses
 

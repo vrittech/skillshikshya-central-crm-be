@@ -6,6 +6,7 @@ from unittest import mock
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from apps.account.models import User
 from apps.branch.models import Branch
@@ -66,6 +67,21 @@ class CallListTests(CallsBase):
         hers = self.call(created_by=sita, caller='12')  # older calls hold an id as the caller
         self.call()
         self.assertEqual(self.ids(search='sita'), {hers.id})
+
+
+class LogCallTests(CallsBase):
+    def log(self, **fields):
+        return self.client.post(f'/api/leads/{self.b2c_lead.id}/calls/', {
+            'call_timestamp': timezone.now().isoformat(), 'caller': 'Admin', 'direction': 'whatsapp', **fields,
+        }, format='json')
+
+    def test_a_length_that_cannot_be_real_is_refused(self):
+        for fields in ({'duration_input': '4:-19'}, {'duration_input': '999999999'}, {'duration_seconds': 86401}):
+            with self.subTest(fields):
+                response = self.log(**fields)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(set(response.data), set(fields))
+        self.assertEqual(self.ids(), set())
 
 
 class CallSummaryTests(CallsBase):
