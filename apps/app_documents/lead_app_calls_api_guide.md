@@ -10,6 +10,7 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | `lead.view_leadcall` permission |
 | GET | `/api/calls/summary/` | Totals, calls per day and top callers for the same filters | `lead.view_leadcall` permission |
+| GET | `/api/calls/export/` | The same calls, on all pages, as a CSV file | `lead.export_lead` permission |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -91,6 +92,20 @@ Takes the same query params as `GET /api/calls/` and covers the same calls, so `
 | `calls`, `talk_seconds`, `average_seconds` | Older names of `total_calls`, `total_seconds` and `avg_seconds`, kept for existing clients |
 
 With no matching calls, every number is `0` and both lists are empty.
+
+---
+
+## Export Calls — `GET /api/calls/export/`
+
+Takes the same query params as `GET /api/calls/` (`page` and `page_size` are ignored) and downloads every matching call, in the list's order, as `calls-YYYY-MM-DD.csv` (today's date in Nepal).
+
+**Columns, in order:** Date & time (NPT) · Direction · Lead · Reference · Phone · Caller · Logged by · Duration (MM:SS) · Seconds · Outcome · Notes · Recording
+
+- Needs `lead.export_lead`, the same right as the Leads export, because the file holds the leads' names and phone numbers.
+- UTF-8 with a byte order mark, so Excel shows Nepali text.
+- Text starting with `=`, `+`, `-` or `@` gets a leading `'`, so a spreadsheet never runs it as a formula. This includes phone numbers saved as `+977…`.
+- `Recording` is the recording's link, or `Uploaded in the CRM` for an uploaded file, which has no public link.
+- The file is streamed while it is made, with a fixed number of queries.
 
 ---
 

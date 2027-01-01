@@ -20,6 +20,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.call_export import export_calls
 from apps.lead.call_summary import summarise
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
@@ -1422,6 +1423,8 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
+    # The file holds the leads' names and phones, so it needs the same right as exporting leads.
+    read_perms = {'export': 'lead.export_lead'}
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
@@ -1444,8 +1447,13 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         """Totals, calls per day and top callers, for the calls the same filters pick."""
         return Response(summarise(self.filter_queryset(self.get_queryset())))
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Every call the same filters pick, on all pages, as a CSV file."""
+        return export_calls(self.filter_queryset(self.get_queryset()))
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
