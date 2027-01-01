@@ -56,6 +56,13 @@ def pending_change_id(payment):
     ).order_by('id').values_list('id', flat=True).first()
 
 
+def pending_change_of(payment):
+    """Id of the waiting request, using the queryset annotation when present."""
+    if hasattr(payment, 'pending_change_id'):
+        return payment.pending_change_id
+    return pending_change_id(payment)
+
+
 def with_pending_change(queryset):
     """Annotate each payment with its waiting request id (no query per row)."""
     waiting = PaymentChangeRequest.objects.filter(

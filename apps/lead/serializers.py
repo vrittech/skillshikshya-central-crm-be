@@ -711,12 +711,10 @@ class PaymentSerializer(serializers.ModelSerializer):
         return active_receipt_number(payment)
 
     def get_pending_change(self, payment):
-        from apps.lead.payment_changes import pending_change_id
+        from apps.lead.payment_changes import pending_change_of
 
         # Annotated by the list view, so listing payments stays a fixed number of queries.
-        if hasattr(payment, 'pending_change_id'):
-            return payment.pending_change_id
-        return pending_change_id(payment)
+        return pending_change_of(payment)
 
     class Meta:
         model = Payment
@@ -1794,9 +1792,15 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
+    pending_change = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
+
+    def get_pending_change(self, payment):
+        from apps.lead.payment_changes import pending_change_of
+
+        return pending_change_of(payment)
 
     class Meta:
         model = Payment
@@ -1806,9 +1810,9 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'course_name',
             'amount', 'payment_date',
             'account', 'account_name', 'payment_method', 'transaction_reference',
-            'status', 'void_reason', 'voided_at',
+            'notes', 'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
-            'receipt_number',
+            'receipt_number', 'pending_change',
         ]
         read_only_fields = fields
 

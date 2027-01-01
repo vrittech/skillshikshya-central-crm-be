@@ -269,3 +269,18 @@ class PaymentChangeAskTests(MoneyFlowBase):
                 self.assertIsNone(pending)
             else:
                 self.assertIsNotNone(pending)
+
+    def test_global_payments_list_includes_notes_and_the_waiting_request(self):
+        enrollment = self.confirmed(paid='10000', agreed='30000')
+        payment = self.first_payment(enrollment)
+        payment.notes = 'Original note'
+        payment.save(update_fields=['notes'])
+        asked = self.ask(
+            enrollment, payment.id, transaction_reference='REF-1', reason='Wrong reference',
+        )
+        self.assertEqual(asked.status_code, 201, asked.data)
+        response = self.client.get('/api/payments/')
+        self.assertEqual(response.status_code, 200, response.data)
+        row = next(p for p in response.data['results'] if p['id'] == payment.id)
+        self.assertEqual(row['notes'], 'Original note')
+        self.assertEqual(row['pending_change'], asked.data['id'])

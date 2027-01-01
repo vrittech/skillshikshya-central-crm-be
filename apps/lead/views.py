@@ -1398,9 +1398,11 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ordering = ['-payment_date']
 
     def get_queryset(self):
-        return Payment.objects.select_related(
-            'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices')
+        return payment_changes.with_pending_change(
+            Payment.objects.select_related(
+                'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
+            ).prefetch_related('invoices')
+        )
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
