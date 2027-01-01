@@ -1,6 +1,9 @@
+import csv
+import io
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, Greatest
@@ -65,7 +68,9 @@ from apps.lead.filters import (
 )
 from apps.global_config.pagination import CustomPagination
 from apps.workspace.context import current_workspace_id
-from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
+from apps.global_config.permissions import (
+    IsStaffOrHasPermission, OPEN, ReadRights, can, is_super_admin, needs, needs_any,
+)
 from apps.lead.followup_owner import check_owner, record, snapshot
 from apps.lead.followup_time import reminder_for
 
@@ -1418,6 +1423,77 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         return Response({'count': totals['count'], 'successful_total': str(totals['successful'])})
 
 
+CALLS_EXPORT_HEADERS = [
+    'ID', 'Lead', 'Reference', 'Call time', 'Direction', 'Caller', 'Phone',
+    'Duration (sec)', 'Outcome', 'Notes', 'Recording', 'Next follow-up',
+    'Next action', 'Recorded by', 'Created at',
+]
+
+
+def _calls_export_rows(queryset):
+    yield CALLS_EXPORT_HEADERS
+    for call in queryset.iterator(chunk_size=500):
+        yield [
+            call.id,
+            call.lead.display_name,
+            call.lead.reference_number or '',
+            call.call_timestamp.isoformat(),
+            call.get_direction_display(),
+            call.caller,
+            call.phone_number,
+            call.duration_seconds,
+            call.outcome or '',
+            call.notes or '',
+            call.recording_url or '',
+            call.next_followup_at.isoformat() if call.next_followup_at else '',
+            call.next_action or '',
+            call.created_by.name if call.created_by_id else '',
+            call.created_at.isoformat(),
+        ]
+
+
+def _calls_csv_response(rows, filename):
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    # The byte order mark tells Excel the file is UTF-8, so Nepali text shows.
+    response.write('﻿')
+    writer = csv.writer(response)
+    for row in rows:
+        writer.writerow(row)
+    return response
+
+
+def _calls_xlsx_response(rows, filename):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet('Calls')
+    sheet.freeze_panes = 'A2'
+    for i, header in enumerate(CALLS_EXPORT_HEADERS, start=1):
+        sheet.column_dimensions[get_column_letter(i)].width = max(12, min(40, len(header) + 6))
+    for n, row in enumerate(rows):
+        if n == 0:
+            cells = []
+            for value in row:
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.font = Font(bold=True)
+                cells.append(cell)
+            sheet.append(cells)
+        else:
+            sheet.append([float(v) if isinstance(v, Decimal) else v for v in row])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    response = HttpResponse(
+        buffer.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
+
+
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
@@ -1434,9 +1510,64 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ordering = ['-call_timestamp']
 
     def get_queryset(self):
-        return LeadCall.objects.select_related(
+        queryset = LeadCall.objects.select_related(
             'lead', 'created_by', 'recording',
         )
+        if is_super_admin(self.request.user):
+            return queryset
+        # A regular user only sees calls logged in their own branch. Someone
+        # without a branch sees nothing, so the default is the narrower one.
+        branch_id = getattr(self.request.user, 'branch_id', None)
+        if branch_id is None:
+            return queryset.none()
+        return queryset.filter(branch_id=branch_id)
+
+    @action(detail=False, methods=['get'])
+    def team(self, request):
+        """Callers behind the visible calls: count, talk time and average."""
+        calls = self.filter_queryset(self.get_queryset()).order_by()
+        rows = list(
+            calls.values('created_by')
+            .annotate(
+                calls=Count('id'),
+                talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            )
+            .order_by('-calls', '-talk_seconds')
+        )
+        user_model = get_user_model()
+        users = {
+            user.id: user
+            for user in user_model.objects.filter(
+                pk__in=[row['created_by'] for row in rows if row['created_by']]
+            )
+        }
+        result = []
+        for row in rows:
+            user = users.get(row['created_by']) if row['created_by'] else None
+            result.append({
+                'created_by': row['created_by'],
+                'user_name': (
+                    user.name if user
+                    else ('Unassigned' if row['created_by'] is None else str(row['created_by']))
+                ),
+                'calls': row['calls'],
+                'talk_seconds': row['talk_seconds'] or 0,
+                'average_seconds': round(row['talk_seconds'] / row['calls']) if row['calls'] else 0,
+            })
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='export_csv')
+    def export_csv(self, request):
+        """The visible calls (same filters), as CSV, or Excel with ?file_type=xlsx."""
+        queryset = self.filter_queryset(self.get_queryset())
+        file_type = request.query_params.get('file_type', 'csv')
+        if file_type not in ('csv', 'xlsx'):
+            file_type = 'csv'
+        filename = f"calls-{timezone.now().strftime('%Y-%m-%d')}.{file_type}"
+        rows = _calls_export_rows(queryset)
+        if file_type == 'xlsx':
+            return _calls_xlsx_response(rows, filename)
+        return _calls_csv_response(rows, filename)
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
