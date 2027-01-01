@@ -1056,27 +1056,28 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
-class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
-
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+class PaymentChangeRequest(models.Model):
+    """A correction of a payment that one person asks for and another approves
+    (apps.lead.payment_changes). Kept for the record, like EmailChangeRequest.
     """
-    objects = ByPayment()
+    objects = ByEnrollment()
 
     class Status(models.TextChoices):
-        PENDING = 'pending', 'Waiting for approval'
+        PENDING = 'pending', 'Waiting'
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
-        CANCELLED = 'cancelled', 'Cancelled'
+        # Taken back by the person who asked.
+        CANCELLED = 'cancelled', 'Withdrawn'
+        # The payment was changed, voided or deleted while the request waited.
+        OUTDATED = 'outdated', 'Outdated'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
-    # The payment's values when it was asked, and the new ones. Only the fields
-    # that change: amount, payment_date, account, transaction_reference, notes.
-    before = models.JSONField(default=dict)
-    after = models.JSONField(default=dict)
+    # Kept beside the payment, so the request still has its student and
+    # workspace after the payment is deleted.
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.CASCADE, related_name='payment_change_requests')
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, related_name='change_requests')
+    # The payment's fields when it was asked, and only the ones to change.
+    snapshot = models.JSONField(default=dict)
+    changes = models.JSONField(default=dict)
     reason = models.TextField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     requested_by = models.ForeignKey(
@@ -1093,9 +1094,10 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve payment corrections others ask for')]
 
     def __str__(self):
-        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1241,6 +1243,9 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
+        # Applied from an approved request (apps.lead.payment_changes). Rows
+        # from before that were edits by one person, and keep their name.
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         EDIT_PAYMENT = 'edit_payment', 'Payment edited'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
