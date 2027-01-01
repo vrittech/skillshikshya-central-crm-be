@@ -24,6 +24,7 @@ from apps.invoices.models import Invoice
 from apps.lead.emails import day as day_text
 from apps.lead.models import Enrollment, Lead, Payment, PaymentPlan, ReminderConfig
 from apps.lead.reminders import send_payment_reminders
+from apps.lead.services import payment_refusal
 from apps.student.models import Student
 
 User = get_user_model()
@@ -671,6 +672,66 @@ class PaymentAmountTests(MoneyFlowBase):
         self.client.raise_request_exception = False
         self.assertEqual(self.client.get(self.url(enrollment)).status_code, 200)
         self.assertEqual(self.client.get('/api/enrollments/').status_code, 200)
+
+
+class PaymentRefusalLeaveOutTests(MoneyFlowBase):
+    """The payment being confirmed or replaced (leave_out) counts as room."""
+
+    def test_correcting_a_successful_payment_counts_its_own_amount(self):
+        # Agreed 20,000, paid 10,000 successful: 10,000 left to pay.
+        enrollment = self.confirmed(paid='10000', agreed='20000')
+        payment = self.first_payment(enrollment)
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('15000')),
+            'This is more than what is left to pay (NPR 10,000). Check the amount.',
+        )
+        # Being replaced, the payment's own 10,000 is free again: up to 20,000 fits.
+        self.assertIsNone(payment_refusal(enrollment, Decimal('15000'), leave_out=payment))
+        self.assertIsNone(payment_refusal(enrollment, Decimal('20000'), leave_out=payment))
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('20000.01'), leave_out=payment),
+            'This is more than what is left to pay (NPR 20,000). Check the amount.',
+        )
+        enrollment.refresh_from_db()
+        self.assertEqual(self.card(enrollment)['remaining_amount'], '10000.00')
+
+    def test_confirming_a_pending_payment_still_leaves_it_out(self):
+        enrollment = self.confirmed(paid='10000', agreed='20000')
+        pending = Payment.objects.get(pk=self.paid_id(enrollment, '10000', status='pending'))
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('10000')),
+            'Nothing is left to pay on this enrollment.',
+        )
+        self.assertIsNone(payment_refusal(enrollment, Decimal('10000'), leave_out=pending))
+        response = self.client.post(self.url(enrollment, f'payments/{pending.id}/confirm/'))
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_other_pending_payments_still_reduce_the_room_when_correcting(self):
+        enrollment = self.confirmed(paid='10000', agreed='20000')
+        payment = self.first_payment(enrollment)
+        self.paid_id(enrollment, '3000', status='pending')
+        # Room: 10,000 left + this payment's 10,000 - 3,000 pending = 17,000.
+        self.assertIsNone(payment_refusal(enrollment, Decimal('17000'), leave_out=payment))
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('17000.01'), leave_out=payment),
+            'This is more than what is left to pay (NPR 17,000). Check the amount.',
+        )
+
+    def test_correcting_a_pending_payment_leaves_only_itself_out(self):
+        enrollment = self.confirmed(paid='10000', agreed='20000')
+        mine = Payment.objects.get(pk=self.paid_id(enrollment, '4000', status='pending'))
+        self.paid_id(enrollment, '2000', status='pending')
+        # Room: 10,000 left - the other 2,000 pending = 8,000.
+        self.assertIsNone(payment_refusal(enrollment, Decimal('8000'), leave_out=mine))
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('8000.01'), leave_out=mine),
+            'This is more than what is left to pay (NPR 8,000). Check the amount.',
+        )
+        # Counted with every pending payment, 4,000 can be taken.
+        self.assertEqual(
+            payment_refusal(enrollment, Decimal('4000.01')),
+            'This is more than what is left to pay (NPR 4,000). Check the amount.',
+        )
 
 
 class MoneyEntryFlowTests(MoneyFlowBase):

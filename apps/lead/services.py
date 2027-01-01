@@ -831,8 +831,11 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
 
     A payment can't be more than what is left to pay, so a typo (100000 for
     10000) is caught before a receipt goes to the student. With pending_too,
-    payments still pending count as on their way; leave_out is a pending
-    payment being confirmed now.
+    payments still pending count as on their way.
+
+    leave_out is the payment being confirmed or replaced now: a pending one is
+    left out of the pending sum, and a successful one has its amount added back
+    (it is about to be replaced, so its old amount is no longer paid).
     """
     if enrollment.ledger_repeat:
         return 'This is a repeat seat of someone who enrolled before the CRM: it takes no payments.'
@@ -845,6 +848,8 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     if enrollment.join_type == JoinType.OTJ:
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
+    if leave_out is not None and leave_out.status == Payment.Status.SUCCESSFUL:
+        left += Decimal(leave_out.amount)
     if pending_too:
         pending = enrollment.payments.filter(status=Payment.Status.PENDING)
         if leave_out is not None:
