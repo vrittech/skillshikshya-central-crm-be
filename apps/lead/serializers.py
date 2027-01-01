@@ -1506,6 +1506,10 @@ class GlobalCallSerializer(serializers.ModelSerializer):
     )
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     recording = serializers.SerializerMethodField()
+    duration_formatted = serializers.SerializerMethodField()
+
+    def get_duration_formatted(self, obj):
+        return format_duration(obj.duration_seconds)
 
     def get_recording(self, obj):
         return call_recording(obj)
@@ -1515,7 +1519,7 @@ class GlobalCallSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'lead', 'lead_name', 'lead_reference_number',
             'call_timestamp', 'direction', 'caller', 'phone_number',
-            'duration_seconds', 'outcome', 'notes', 'recording_url', 'recording',
+            'duration_seconds', 'duration_formatted', 'outcome', 'notes', 'recording_url', 'recording',
             'next_followup_at', 'next_action',
             'created_by', 'created_by_name', 'created_at',
         ]

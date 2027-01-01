@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import chain
 
 from django.db import transaction
-from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models import Avg, Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,6 +19,7 @@ from rest_framework.response import Response
 
 from django_filters.rest_framework import DjangoFilterBackend
 
+from apps.callminutes.utils import format_duration
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
 from apps.lead.students import student_q, wants_students
@@ -61,11 +63,11 @@ from apps.lead.filters import (
     LeadCourseInterestFilter, EnrollmentFilter, PaymentFilter,
     LeadCallFilter, LeadActivityFilter, FollowUpFilter, LeadDocumentFilter,
     NotificationFilter,
-    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
+    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter, NEPAL,
 )
 from apps.global_config.pagination import CustomPagination
 from apps.workspace.context import current_workspace_id
-from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
+from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, STAFF, ReadRights, can, needs, needs_any
 from apps.lead.followup_owner import check_owner, record, snapshot
 from apps.lead.followup_time import reminder_for
 
@@ -1421,6 +1423,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
+    read_perms = {'branches': STAFF}
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
@@ -1430,17 +1433,22 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
         'lead__reference_number',
     ]
-    ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at']
-    ordering = ['-call_timestamp']
+    ordering_fields = ['call_timestamp', 'duration_seconds', 'created_at', 'id']
+    ordering = ['-call_timestamp', '-id']
 
     def get_queryset(self):
-        return LeadCall.objects.select_related(
-            'lead', 'created_by', 'recording',
-        )
+        calls = LeadCall.objects.select_related('lead', 'created_by', 'recording')
+        user = self.request.user
+        if not user.is_staff and user.branch_id is not None:
+            branch_id = user.branch_id
+            calls = calls.filter(
+                Q(branch_id=branch_id) | Q(branch__isnull=True, lead__branch_id=branch_id),
+            ).filter(Q(lead__branch_id=branch_id) | Q(lead__branch__isnull=True))
+        return calls
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Summarize the same filtered calls as the list, before pagination."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
@@ -1448,14 +1456,90 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
+            average=Coalesce(Avg('duration_seconds'), 0.0),
+            connected_calls=Count('id', filter=Q(duration_seconds__gt=0)),
         )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+        average_seconds = round(totals.pop('average'))
+        total = totals['calls']
+        seconds = totals['talk_seconds']
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds_in_minute = divmod(remainder, 60)
+        by_day = list(
+            calls.annotate(date=TruncDate('call_timestamp', tzinfo=NEPAL))
+            .values('date')
+            .annotate(calls=Count('id'), seconds=Sum('duration_seconds'))
+            .order_by('date')
         )
-        return Response(totals)
+        by_user = list(
+            calls.values(user_id=F('created_by_id'), name=Coalesce('created_by__name', Value('Unknown')))
+            .annotate(calls=Count('id'), seconds=Sum('duration_seconds'))
+            .order_by('-calls', 'user_id')[:10]
+        )
+        return Response({
+            **totals,
+            'total_calls': total,
+            'total_seconds': seconds,
+            'total_formatted': f'{hours:02d}:{minutes:02d}:{seconds_in_minute:02d}',
+            'average_seconds': average_seconds,
+            'avg_seconds': average_seconds,
+            'connect_rate': round(totals['connected_calls'] / total, 3) if total else 0,
+            'by_day': by_day,
+            'by_user': by_user,
+        })
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Export all filtered rows in the current workspace."""
+        from apps.lead.imports import _csv_response
+        from django.urls import reverse
+
+        calls = self.filter_queryset(self.get_queryset())
+
+        def safe_cell(value):
+            if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')):
+                return "'" + value
+            return value
+
+        def rows():
+            for call in calls.iterator(chunk_size=2000):
+                recording = call.recording_url
+                if not recording and getattr(call, 'recording', None) is not None:
+                    recording = request.build_absolute_uri(reverse(
+                        'lead-call-recording', kwargs={'lead_pk': call.lead_id, 'pk': call.pk},
+                    ))
+                yield [safe_cell(value) for value in (
+                    timezone.localtime(call.call_timestamp, NEPAL).strftime('%Y-%m-%d %H:%M:%S'),
+                    call.direction, call.lead.display_name, call.lead.reference_number,
+                    call.phone_number, call.caller, call.created_by.name if call.created_by else '',
+                    format_duration(call.duration_seconds), call.duration_seconds, call.outcome,
+                    call.notes, recording,
+                )]
+
+        headers = (
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+            'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+        )
+        today = timezone.localdate(timezone=NEPAL)
+        return _csv_response(chain((headers,), rows()), f'calls-{today}.csv')
+
+    @action(detail=False, methods=['get'])
+    def branches(self, request):
+        """List branch filter options for staff."""
+        from apps.branch.models import Branch
+
+        return Response(list(Branch.objects.values('id', 'name')))
+
+    @action(detail=False, methods=['get'])
+    def loggers(self, request):
+        """Return filter options only for users shown in the scoped call log."""
+        calls = self.get_queryset().filter(created_by__isnull=False)
+        return Response(list(
+            calls.values(user_id=F('created_by_id'), name=F('created_by__name'))
+            .order_by('name', 'user_id').distinct()
+        ))
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export', 'branches', 'loggers']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
