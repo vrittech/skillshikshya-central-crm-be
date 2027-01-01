@@ -18,7 +18,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact, JoinType,
+    PaymentChangeRequest, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact, JoinType,
 )
 
 
@@ -699,6 +699,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         queryset=PaymentAccount.objects.filter(is_active=True), required=False, allow_null=True,
     )
     account_name = serializers.CharField(read_only=True)
+    pending_change = serializers.SerializerMethodField()
     # Record payment can give more discount at the same time, with a reason:
     # a discount money entry added just before the payment (needs lead.add_adjustment).
     discount = serializers.DecimalField(
@@ -708,6 +709,14 @@ class PaymentSerializer(serializers.ModelSerializer):
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
+
+    def get_pending_change(self, payment):
+        from apps.lead.payment_changes import pending_change_id
+
+        # Annotated by the list view, so listing payments stays a fixed number of queries.
+        if hasattr(payment, 'pending_change_id'):
+            return payment.pending_change_id
+        return pending_change_id(payment)
 
     class Meta:
         model = Payment
@@ -754,6 +763,54 @@ class PaymentSerializer(serializers.ModelSerializer):
             attrs.pop('discount', None)
             attrs.pop('discount_reason', None)
         return attrs
+
+
+class PaymentChangeAskSerializer(serializers.Serializer):
+    """Body of Request correction on a payment: the proposed values and why.
+
+    Any of the five fields may be left out: it stays as it is on the payment.
+    The rules for what may change live in apps.lead.payment_changes.
+    """
+
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    payment_date = serializers.DateTimeField(required=False)
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(), required=False, allow_null=True,
+    )
+    transaction_reference = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=255,
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    reason = serializers.CharField()
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Amount must be more than 0.')
+        return value
+
+    def validate_payment_date(self, value):
+        from apps.lead.services import payment_date_refusal
+
+        refusal = payment_date_refusal(value)
+        if refusal:
+            raise serializers.ValidationError(refusal)
+        return value
+
+
+class PaymentChangeRequestSerializer(serializers.ModelSerializer):
+    requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
+    decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+
+    class Meta:
+        model = PaymentChangeRequest
+        fields = [
+            'id', 'enrollment', 'payment', 'changes', 'snapshot', 'reason',
+            'status', 'status_display',
+            'requested_by', 'requested_by_name', 'decided_by', 'decided_by_name',
+            'decided_at', 'reject_reason', 'created_at',
+        ]
+        read_only_fields = fields
 
 
 class PaymentAccountSerializer(serializers.ModelSerializer):

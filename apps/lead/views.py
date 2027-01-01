@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
-from apps.lead import dead, services
+from apps.lead import dead, payment_changes, services
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -37,6 +37,7 @@ from apps.lead.serializers import (
     LeadSourceSerializer, CampaignSerializer, LeadStatusSerializer,
     LeadPrioritySerializer, LeadTagSerializer, LeadSerializer, LeadActionSerializer,
     LeadCourseInterestSerializer, EnrollmentSerializer, PaymentSerializer, PaymentAccountSerializer,
+    PaymentChangeAskSerializer, PaymentChangeRequestSerializer,
     EnrollmentHistorySerializer, ReasonSerializer, AgentChangeSerializer, AdjustmentSerializer,
     ChangeAccountSerializer, MovePaymentsSerializer, MarkDeadSerializer, EnquiredAgainSerializer,
     SeatActionSerializer,
@@ -2048,9 +2049,11 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         return enrollments.filter(lead_id=self.kwargs['lead_pk'], pk=self.kwargs['enrollment_pk'])
 
     def get_queryset(self):
-        return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
-            'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices')
+        return payment_changes.with_pending_change(
+            Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
+                'received_by', 'voided_by', 'account',
+            ).prefetch_related('invoices')
+        )
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -2094,7 +2097,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'destroy':
             return [IsAuthenticated(), needs('lead.delete_payment')()]
-        if self.action in ['confirm', 'void', 'receipt', 'account']:
+        if self.action in ['confirm', 'void', 'receipt', 'account', 'request_change']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
@@ -2134,6 +2137,18 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
 
         receipt = services.reissue_receipt(self.get_object(), user=request.user)
         return Response(InvoiceSerializer(receipt).data, status=201)
+
+    @action(detail=True, methods=['post'], url_path='request-change')
+    def request_change(self, request, *args, **kwargs):
+        """Ask for this payment to be corrected; someone else approves or rejects it."""
+        body = PaymentChangeAskSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = dict(body.validated_data)
+        reason = data.pop('reason')
+        change = payment_changes.ask(
+            self.get_object(), reason=reason, actor=request.user, **data,
+        )
+        return Response(PaymentChangeRequestSerializer(change).data, status=status.HTTP_201_CREATED)
 
 
 class AdjustmentViewSet(ReadRights, 
