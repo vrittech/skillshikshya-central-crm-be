@@ -1,10 +1,11 @@
-"""The calls log (/api/calls/) and its summary."""
+"""The calls log (/api/calls/): its summary, and who sees which calls."""
 from datetime import date, datetime, timezone as dt_timezone
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
 from apps.account.models import User
+from apps.branch.models import Branch
 from apps.global_config.testing import give_rights
 from apps.lead.followup_time import NEPAL
 from apps.lead.models import Lead, LeadCall
@@ -130,3 +131,59 @@ class CallQueryCountTests(CallsBase):
         for url in (LIST, SUMMARY):
             with self.subTest(url):
                 self.assertEqual(self.queries(url), before[url])
+
+
+class CallAccessTests(CallsBase):
+    """Calls are kept apart by workspace. A user's branch does not limit them."""
+
+    def setUp(self):
+        super().setUp()
+        self.b2c_call = self.call(branch=self.branch)
+        self.mc_call = self.call(self.mc_lead, branch=self.branch, created_by=self.admin, duration_seconds=500)
+
+    def test_list_shows_only_the_open_workspace(self):
+        self.assertEqual(self.ids(), {self.b2c_call.id})
+        self.sign_in(self.admin, 'masterclass')
+        self.assertEqual(self.ids(), {self.mc_call.id})
+
+    def test_filters_do_not_reach_the_other_workspace(self):
+        self.assertEqual(self.ids(lead=self.b2c_lead.id), {self.b2c_call.id})
+        # A lead of another workspace is not a valid choice.
+        self.assertEqual(self.client.get(LIST, {'lead': self.mc_lead.id}).status_code, 400)
+        self.assertEqual(self.ids(search='Master Lead'), set())
+        self.assertEqual(self.ids(created_by=self.admin.id), set())
+
+    def test_a_call_of_the_other_workspace_is_not_found(self):
+        self.assertEqual(self.client.get(f'{LIST}{self.b2c_call.id}/').status_code, 200)
+        self.assertEqual(self.client.get(f'{LIST}{self.mc_call.id}/').status_code, 404)
+
+    def test_summary_counts_only_the_open_workspace(self):
+        data = self.get(SUMMARY)
+        self.assertEqual((data['total_calls'], data['total_seconds']), (1, 60))
+        self.assertEqual([day['seconds'] for day in data['by_day']], [60])
+        self.assertEqual([row['user_id'] for row in data['by_user']], [self.counselor.id])
+
+    def test_a_workspace_the_user_was_not_given_is_refused(self):
+        self.sign_in(self.counselor, 'masterclass')
+        for url in (LIST, SUMMARY):
+            with self.subTest(url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_a_user_without_the_right_is_refused(self):
+        user = User.objects.create_user(email='none@ws.test', name='None', password='x')
+        user.workspaces.set([self.b2c])
+        self.sign_in(user)
+        for url in (LIST, SUMMARY):
+            with self.subTest(url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_every_branch_sees_every_call_of_the_workspace(self):
+        """Today's behaviour, for a user of another branch and for one with no branch."""
+        other = Branch.objects.create(name='Dharan', code='DHR')
+        for branch in (other, None):
+            self.counselor.branch = branch
+            self.counselor.save()
+            self.sign_in(self.counselor)
+            with self.subTest(branch=branch):
+                self.assertEqual(self.ids(), {self.b2c_call.id})
+                self.assertEqual(self.get(SUMMARY)['total_calls'], 1)
