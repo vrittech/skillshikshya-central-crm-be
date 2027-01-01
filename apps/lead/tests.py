@@ -1,3 +1,4 @@
+import csv
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -284,14 +285,88 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
+        expected = {
             'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
+            'leads': 2, 'average_seconds': 110, 'total_calls': 3,
+            'total_seconds': 330, 'total_formatted': '00:05:30',
+            'avg_seconds': 110, 'connected_calls': 2, 'connect_rate': 0.667,
+        }
+        self.assertEqual({key: data[key] for key in expected}, expected)
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
         self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
+        self.assertEqual((data['connect_rate'], data['by_day'], data['by_user']), (0, [], []))
+
+    def test_summary_day_bucket_and_unknown_logger(self):
+        self.recent_call.call_timestamp = datetime.fromisoformat('2026-10-28T20:00:00+00:00')
+        self.recent_call.created_by = None
+        self.recent_call.save(update_fields=['call_timestamp', 'created_by'])
+        data = self.client.get('/api/calls/summary/', {'direction': 'outbound'}).data
+        self.assertEqual(str(data['by_day'][0]['date']), '2026-10-29')
+        self.assertEqual(data['by_user'], [
+            {'user_id': None, 'name': 'Unknown', 'calls': 1, 'seconds': 270},
+        ])
+
+    def test_export_filters_and_neutralizes_spreadsheet_formulas(self):
+        note = '=HYPERLINK("https://example.com", "link")'
+        self.recent_call.notes = note
+        self.recent_call.save(update_fields=['notes'])
+        self.lead.full_name = 'सीता'
+        self.lead.save(update_fields=['full_name'])
+        response = self.client.get('/api/calls/export/', {'direction': 'outbound', 'page': 2})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/csv'))
+        self.assertTrue(response.content.startswith(b'\xef\xbb\xbf'))
+        rows = list(csv.reader(StringIO(response.content.decode('utf-8-sig'))))
+        self.assertEqual(rows[0], [
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+            'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+        ])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][2], 'सीता')
+        self.assertEqual(rows[1][7:9], ['04:30', '270'])
+        self.assertEqual(rows[1][10], "'" + note)
+
+    def test_nepal_range_includes_the_final_microsecond(self):
+        self.recent_call.call_timestamp = datetime.fromisoformat('2026-10-28T18:14:59.999999+00:00')
+        self.recent_call.save(update_fields=['call_timestamp'])
+        self.old_call.call_timestamp = datetime.fromisoformat('2026-10-28T18:15:00+00:00')
+        self.old_call.save(update_fields=['call_timestamp'])
+        params = {'date_from': '2026-10-28', 'date_to': '2026-10-28'}
+        result = self.client.get('/api/calls/', params).data
+        self.assertEqual([row['id'] for row in result['results']], [self.recent_call.id])
+        self.assertEqual(self.client.get('/api/calls/summary/', params).data['total_calls'], 1)
+
+    def test_call_queries_do_not_grow_with_export_size(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from apps.lead.models import LeadCall
+
+        endpoints = ('/api/calls/', '/api/calls/summary/', '/api/calls/export/')
+
+        def fetch():
+            counts = []
+            for url in endpoints:
+                with CaptureQueriesContext(connection) as queries:
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.content)
+                counts.append(len(queries))
+            return counts, response
+
+        small, _ = fetch()
+        LeadCall.objects.bulk_create([
+            LeadCall(
+                lead=self.lead, call_timestamp=self.recent_call.call_timestamp,
+                direction='outbound', caller='Synthetic caller', duration_seconds=30,
+                phone_number='9800000000', created_by=self.counselor, branch=self.branch,
+            ) for _ in range(19_998)
+        ], batch_size=1000)
+        large, csv_response = fetch()
+        self.assertEqual(large, small)
+        rows = csv.reader(StringIO(csv_response.content.decode('utf-8-sig')))
+        self.assertEqual(sum(1 for _ in rows), 20_001)
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')
@@ -299,20 +374,37 @@ class GlobalCallListTests(APITestCase):
         search_lead = self.client.get('/api/calls/?search=Call Person')
         self.assertEqual(search_lead.data['count'], 2)
 
-    def test_a_user_of_another_branch_sees_every_call(self):
+    def test_branch_scope_applies_to_list_summary_and_export(self):
         from apps.branch.models import Branch
+
         other_branch = Branch.objects.create(name='Dharan', code='DHR')
-        other_user = User.objects.create_user(
-            email='br@test.com', name='BR User', password='x',
-            branch=other_branch,
+        self.old_call.branch = other_branch
+        self.old_call.save(update_fields=['branch'])
+        user = User.objects.create_user(
+            email='br@test.com', name='BR User', password='x', branch=self.branch,
         )
-        give_view_rights(other_user)
-        self.client.force_authenticate(other_user)
-        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
-        self.assertEqual(
-            [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
-        )
-        self.assertNotIn('branch_name', response.data['results'][0])
+        give_view_rights(user)
+        self.client.force_authenticate(user)
+        # A non-staff branch override cannot widen the authorized results.
+        filters = {'branch_id': other_branch.id}
+        result = self.client.get('/api/calls/', filters).data
+        self.assertEqual([row['id'] for row in result['results']], [self.recent_call.id])
+        self.assertEqual(self.client.get('/api/calls/summary/', filters).data['total_calls'], 1)
+        response = self.client.get('/api/calls/export/', filters)
+        self.assertEqual(response.status_code, 200)
+        rows = list(csv.reader(StringIO(response.content.decode('utf-8-sig'))))
+        self.assertEqual([row[1] for row in rows[1:]], ['outbound'])
+        self.assertEqual(self.client.get('/api/calls/branches/').status_code, 403)
+        self.assertEqual(self.client.get('/api/calls/loggers/').data, [
+            {'user_id': self.counselor.id, 'name': self.counselor.name},
+        ])
+
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get('/api/calls/').data['count'], 2)
+        self.assertEqual(len(self.client.get('/api/calls/branches/').data), 2)
+        self.assertEqual(self.client.get('/api/calls/summary/', filters).data['total_calls'], 1)
+        filtered = self.client.get('/api/calls/', filters).data
+        self.assertEqual([row['id'] for row in filtered['results']], [self.old_call.id])
 
 
 class MoneyCannotBeDeletedTests(APITestCase):
