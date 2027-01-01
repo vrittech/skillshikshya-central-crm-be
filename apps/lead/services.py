@@ -1116,6 +1116,10 @@ def void_payment(payment, *, reason, user):
         before={'payment': payment.id, 'amount': str(payment.amount), 'status': old_status},
         after={'payment': payment.id, 'amount': str(payment.amount), 'status': payment.status},
     )
+    # Any waiting edit request for this payment can no longer apply.
+    from apps.lead.payment_edits import mark_outdated
+
+    mark_outdated(payment, reason=f'Payment voided: {reason}', actor=user)
     # Its receipt no longer stands for real money, so it is cancelled too.
     from apps.invoices.services import cancel_invoice
 

@@ -1070,6 +1070,7 @@ class PaymentChange(models.Model):
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
         CANCELLED = 'cancelled', 'Cancelled'
+        OUTDATED = 'outdated', 'Outdated'
 
     payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
     # The payment's values when it was asked, and the new ones. Only the fields
