@@ -111,7 +111,10 @@ def _date_text(value):
     from django.utils.dateparse import parse_datetime
 
     moment = parse_datetime(value) if value else None
-    return timezone.localtime(moment).strftime('%-d %b %Y') if moment else '–'
+    if not moment:
+        return '–'
+    local = timezone.localtime(moment)
+    return f'{local.day} {local.strftime("%b %Y")}'
 
 
 def summary(before, after):
@@ -255,18 +258,42 @@ def _pending(change):
     return change
 
 
-@transaction.atomic
+def mark_outdated(payment, *, reason='', actor=None):
+    """Mark any waiting edit on this payment as outdated (e.g. after a void)."""
+    PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).update(
+        status=Status.OUTDATED,
+        decided_by=actor,
+        decided_at=timezone.now(),
+        reject_reason=(reason or '').strip(),
+    )
+
+
 def approve(change, *, actor):
     if not can_edit(actor):
         raise PermissionDenied('You can’t approve payment edits.')
-    change = _pending(change)
-    payment = _lock(change.payment)
-    for field, old in change.before.items():
-        if field != 'account_name' and _value(payment, field) != old:
-            raise ValidationError('The payment changed since this was asked. Reject it and ask again.')
-    check(payment, change.after)
-    _apply(change, payment, actor)
-    transaction.on_commit(lambda: _notify_requester(change))
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied('You can’t approve your own payment edit.')
+    outdated = False
+    with transaction.atomic():
+        change = _pending(change)
+        if change.requested_by_id == actor.pk:
+            raise PermissionDenied('You can’t approve your own payment edit.')
+        payment = _lock(change.payment)
+        for field, old in change.before.items():
+            if field != 'account_name' and _value(payment, field) != old:
+                change.status = Status.OUTDATED
+                change.decided_by = actor
+                change.decided_at = timezone.now()
+                change.reject_reason = 'The payment changed since this was asked.'
+                change.save(update_fields=['status', 'decided_by', 'decided_at', 'reject_reason'])
+                outdated = True
+                break
+        if not outdated:
+            check(payment, change.after)
+            _apply(change, payment, actor)
+            transaction.on_commit(lambda: _notify_requester(change))
+    if outdated:
+        raise ValidationError('The payment changed since this was asked. This request is now outdated.')
     return change
 
 
@@ -275,6 +302,8 @@ def reject(change, *, reason, actor):
     if not can_edit(actor):
         raise PermissionDenied('You can’t reject payment edits.')
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied('You can’t reject your own payment edit.')
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -412,7 +441,13 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_edit(self._user())
+        user = self._user()
+        return (
+            change.status == Status.PENDING
+            and user is not None
+            and change.requested_by_id != user.pk
+            and can_edit(user)
+        )
 
     def get_can_cancel(self, change):
         user = self._user()

@@ -210,27 +210,44 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/edit/` | Edit a payment (applies at once with `lead.change_payment`, or waits for approval with `lead.add_paymentchange`) | `lead.change_payment` or `lead.add_paymentchange` |
+| GET | `/api/payment-changes/` | List payment edit requests (`?status=pending\|approved\|rejected\|cancelled\|outdated&mine=true&lead=&enrollment=&payment=`) | `lead.view_payment` |
+| POST | `/api/payment-changes/{id}/approve/` | Approve and apply a waiting edit (never your own) | `lead.change_payment` |
+| POST | `/api/payment-changes/{id}/reject/` | Reject a waiting edit with optional `reason` (never your own) | `lead.change_payment` |
+| POST | `/api/payment-changes/{id}/cancel/` | Withdraw your own waiting edit | Requester only |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+### Payment Corrections (`POST …/payments/{id}/edit/` & `/api/payment-changes/`)
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+Payments are never edited directly with `PATCH`/`PUT`. Instead:
+
+- Send only the fields you want to change (`amount`, `payment_date`, `account`, `transaction_reference`, `notes`) plus a required `reason` to `POST /api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/edit/`.
+- With `lead.change_payment`, the edit is applied immediately (`200 OK`, `"applied": true`).
+- With only `lead.add_paymentchange`, a waiting `PaymentChange` request is created (`202 Accepted`, `"applied": false`).
+- Approvers decide waiting requests through `POST /api/payment-changes/{id}/approve/` or `POST /api/payment-changes/{id}/reject/` (`{"reason": "..."}`). The requester cannot approve or reject their own waiting request (`403`), even if they hold `lead.change_payment`.
+- The requester can withdraw a waiting request with `POST /api/payment-changes/{id}/cancel/`.
+- If the payment changes or is voided while a request is waiting, the request becomes `outdated` and can no longer be approved (`400`).
 
 **Request:**
 ```json
 {
     "amount": "21000.00",
-    "status": "successful"
+    "reason": "Typed 20,000 instead of 21,000"
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `200 OK` (applied) or `202 Accepted` (waiting):**
+```json
+{
+    "applied": false,
+    "change": { "id": 12, "status": "pending", "summary": ["Amount: NPR 20,000 → NPR 21,000"], "reason": "Typed 20,000 instead of 21,000" },
+    "payment": { "id": 45, "amount": "20000.00", "status": "successful" }
+}
+```
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+> **Receipt side-effects:**
+> - A payment created with `status: "successful"` gets a receipt emailed automatically.
+> - When a *successful* payment's `amount`, `payment_date`, `account`, or `transaction_reference` is changed by an edit/approval, the old active receipt is cancelled and a new receipt (new number) is issued and emailed. Changing only `notes` keeps the existing receipt.
 
 ### Model Fields
 

@@ -812,3 +812,122 @@ class HistoryTests(MoneyFlowBase):
             (void['reason'], void['before']['amount'], void['after']['status']), ('Cheque bounced', '4000.00', 'voided'),
         )
         self.assertEqual(self.card(enrollment)['remaining_amount'], '20000.00')
+
+
+class PendingTotalTests(MoneyFlowBase):
+    """US-6: enrollment API exposes pending_total without N+1 queries and matches payment_refusal."""
+
+    def setUp(self):
+        super().setUp()
+        # apps/lead/emails.py uses POSIX-only `%-d` / `%-I` in strftime, which raises ValueError on Windows.
+        for target, fn in (
+            ('apps.lead.emails.day', lambda v: f'{v.day} {v.strftime("%b %Y")}' if v else ''),
+            ('apps.lead.emails.when', lambda v: (
+                f'{v.astimezone(NEPAL).day} {v.astimezone(NEPAL).strftime("%b %Y")}, '
+                f'{v.astimezone(NEPAL).hour % 12 or 12}:{v.astimezone(NEPAL).strftime("%M %p")}'
+            ) if v else ''),
+        ):
+            patcher = mock.patch(target, side_effect=fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _make_enrollment_with_10k_left_4k_pending(self):
+        # 30,000 fee, 20,000 paid (successful) => 10,000 remaining; plus 4,000 pending.
+        enrollment = self.confirmed(paid='20000')
+        self.pay(enrollment, '4000', status='pending')
+        return enrollment
+
+    def test_pending_total_counts_only_pending_payments(self):
+        enrollment = self._make_enrollment_with_10k_left_4k_pending()
+        voided = self.paid_id(enrollment, '1500', status='pending')
+        self.void(enrollment, voided, reason='Cancelled transfer')
+
+        card = self.card(enrollment)
+        self.assertEqual(money(card['remaining_amount']), 10000)
+        self.assertEqual(money(card['pending_total']), 4000)
+
+    def test_10k_left_4k_pending_refuses_10k_and_accepts_6k(self):
+        enrollment = self._make_enrollment_with_10k_left_4k_pending()
+
+        refused = self.pay(enrollment, '10000', status='successful')
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('6,000', str(refused.data))
+
+        ok = self.pay(enrollment, '6000', status='successful')
+        self.assertEqual(ok.status_code, 201, ok.data)
+
+    def test_10k_left_4k_pending_with_discount(self):
+        enrollment = self._make_enrollment_with_10k_left_4k_pending()
+
+        # With a 1,000 discount, remaining becomes 9,000; minus 4,000 pending = 5,000 max.
+        now = timezone.now().isoformat()
+        refused = self.client.post(
+            self.url(enrollment, 'payments/'),
+            {
+                'amount': '6000',
+                'payment_date': now,
+                'payment_method': 'cash',
+                'status': 'successful',
+                'discount': '1000',
+                'discount_reason': 'Early payment',
+            },
+            format='json',
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('5,000', str(refused.data))
+
+        # Discount of 1,000 + payment of 5,000 succeeds.
+        ok = self.client.post(
+            self.url(enrollment, 'payments/'),
+            {
+                'amount': '5000',
+                'payment_date': now,
+                'payment_method': 'cash',
+                'status': 'successful',
+                'discount': '1000',
+                'discount_reason': 'Early payment',
+            },
+            format='json',
+        )
+        self.assertEqual(ok.status_code, 201, ok.data)
+
+        # A discount of 6,000 leaves 4,000 remaining, which is fully covered by 4,000 pending.
+        enrollment2 = self._make_enrollment_with_10k_left_4k_pending()
+        blocked = self.client.post(
+            self.url(enrollment2, 'payments/'),
+            {
+                'amount': '1',
+                'payment_date': now,
+                'payment_method': 'cash',
+                'status': 'successful',
+                'discount': '6000',
+                'discount_reason': 'Scholarship',
+            },
+            format='json',
+        )
+        self.assertEqual(blocked.status_code, 400)
+        self.assertIn('Nothing is left to pay', str(blocked.data))
+
+    def test_pending_total_uses_no_extra_queries(self):
+        lead = self.lead()
+        e1 = self.confirmed(lead=lead, paid='5000')
+        self.pay(e1, '1000', status='pending')
+
+        for i in range(2):
+            c = Course.objects.create(name=f'Extra {i}', full_amount=20000)
+            b = CourseBatch.objects.create(name=f'Extra B{i}', course=c, capacity=10, status='running', branch=self.ktm)
+            e = self.confirmed(lead=lead, course=c, batch=b, agreed='20000', paid='3000')
+            self.pay(e, '2000', status='pending')
+
+        # EnrollmentViewSet prefetches 'payments'; reading pending_total across all rows runs 0 extra queries.
+        prefetched = list(Enrollment.objects.filter(lead=lead).prefetch_related('payments'))
+        self.assertEqual(len(prefetched), 3)
+        with self.assertNumQueries(0):
+            totals = [e.pending_total for e in prefetched]
+        self.assertEqual(sorted(totals), [Decimal('1000'), Decimal('2000'), Decimal('2000')])
+
+        # Also verify the API endpoint returns pending_total for every enrollment.
+        res = self.client.get(f'/api/leads/{lead.id}/enrollments/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data['results']), 3)
+        self.assertTrue(all('pending_total' in row for row in res.data['results']))
