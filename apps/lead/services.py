@@ -854,6 +854,10 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     if enrollment.join_type == JoinType.OTJ:
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
+    # Checking a payment that is already counted as paid (a correction of a
+    # successful payment): its own amount counts as paid back, so leave it out.
+    if leave_out is not None and leave_out.status == Payment.Status.SUCCESSFUL:
+        left += Decimal(leave_out.amount)
     if pending_too:
         pending = enrollment.payments.filter(status=Payment.Status.PENDING)
         if leave_out is not None:
@@ -1117,6 +1121,9 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    from apps.lead.payment_changes import mark_outdated_for
+
+    mark_outdated_for(payment)
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,
