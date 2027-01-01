@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -20,6 +20,8 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.call_export import csv_response
+from apps.lead.followup_time import NEPAL
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -1418,13 +1420,23 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         return Response({'count': totals['count'], 'successful_total': str(totals['successful'])})
 
 
+class StableOrderingFilter(OrderingFilter):
+    """Breaks ties by id, so rows with equal values don't move between pages."""
+
+    def get_ordering(self, request, queryset, view):
+        ordering = super().get_ordering(request, queryset, view)
+        return [*ordering, '-id'] if ordering else ordering
+
+
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
+    # As for the leads export: downloading needs the export right.
+    read_perms = {'export': 'lead.export_lead'}
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
-    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, SearchFilter, StableOrderingFilter]
     filterset_class = GlobalCallFilter
     search_fields = [
         'caller', 'phone_number', 'outcome', 'notes', 'lead__full_name',
@@ -1440,7 +1452,8 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick: count, talk time, in/out,
+        connect rate, calls per Nepal day and the ten who logged the most."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
@@ -1448,14 +1461,39 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
+            connected_calls=Count('id', filter=Q(duration_seconds__gt=0)),
         )
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        totals['connect_rate'] = (
+            round(totals['connected_calls'] * 100 / totals['calls'], 1) if totals['calls'] else 0
+        )
+        totals['by_day'] = [
+            {'date': row['day'].isoformat(), 'calls': row['calls']}
+            for row in calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+            .values('day').annotate(calls=Count('id')).order_by('day')
+        ]
+        totals['by_user'] = [
+            {
+                'user_id': row['created_by'],
+                'name': row['created_by__name'] or 'Unknown',
+                'calls': row['calls'],
+                'talk_seconds': row['talk_seconds'],
+            }
+            for row in calls.values('created_by', 'created_by__name')
+            .annotate(calls=Count('id'), talk_seconds=Coalesce(Sum('duration_seconds'), 0))
+            .order_by('-calls', '-talk_seconds', 'created_by')[:10]
+        ]
         return Response(totals)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Every call the same filters pick, as CSV. Needs the export right."""
+        return csv_response(self.filter_queryset(self.get_queryset()))
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
