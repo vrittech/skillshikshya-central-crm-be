@@ -171,6 +171,7 @@ def delete_payment(payment, *, reason, user):
     from apps.global_config.models import EmailLog
     from apps.invoices.models import Invoice
     from apps.lead.models import EnrollmentHistory, OnlinePayment, Payment
+    from apps.lead.payment_changes import outdate_waiting
 
     reason = (reason or '').strip()
     if not reason:
@@ -183,6 +184,7 @@ def delete_payment(payment, *, reason, user):
     EmailLog._base_manager.filter(invoice__in=receipts).update(invoice=None)
     receipts.delete()
     OnlinePayment._base_manager.filter(payment=payment).delete()
+    outdate_waiting(payment)
     before = {
         'amount': str(payment.amount),
         'status': payment.status,

@@ -56,6 +56,7 @@ GET /api/students/?branch_id=1&status=active
 - `lead.add_leadcourseinterest`, `lead.change_leadcourseinterest`, `lead.delete_leadcourseinterest`, `lead.view_leadcourseinterest`
 - `lead.add_enrollment`, `lead.change_enrollment`, `lead.delete_enrollment`, `lead.view_enrollment`
 - `lead.add_payment`, `lead.change_payment`, `lead.delete_payment`, `lead.view_payment`
+- `lead.approve_paymentchangerequest` (payment corrections)
 - `lead.add_notification`, `lead.change_notification`, `lead.delete_notification`, `lead.view_notification`
 
 ---
