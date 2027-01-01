@@ -9,6 +9,8 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/summary/` | **Totals + by-creator/by-date breakdown** for the same filtered calls | Authenticated |
+| GET | `/api/calls/export/` | **CSV export** of the same filtered calls | Authenticated |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -29,9 +31,42 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 | `student` | Student ID — calls on the lead linked to that student |
 | `lead` | Lead ID |
 | `call_timestamp__gte` / `__lte` | Date/time range (ISO 8601) |
+| `date_from` / `date_to` | Whole-day range (local date, `YYYY-MM-DD`) |
 | `search` | Matches caller, phone number, outcome, notes, lead name & reference number |
 | `ordering` | `call_timestamp`, `duration_seconds`, `created_at` (prefix `-` for desc) |
-| `page` / `page_size` | Standard pagination |
+| `page` / `page_size` | Standard pagination (list only) |
+
+### Summary — `GET /api/calls/summary/`
+
+Returns totals for the **same filtered calls** (accepts the same filters/search as the list). Unpaginated.
+
+```json
+{
+  "total_calls": 128,
+  "inbound": 40,
+  "outbound": 88,
+  "total_seconds": 30215,
+  "total_formatted": "503:35",
+  "avg_seconds": 236,
+  "connected_calls": 110,
+  "connect_rate": 0.859,
+  "by_day":  [{ "date": "2026-10-28", "calls": 14, "seconds": 3310 }],
+  "by_user": [{ "user_id": 9, "name": "Shikhar", "calls": 40, "seconds": 9800 }]
+}
+```
+
+- `by_day` groups by the call's `call_timestamp` day in **Asia/Kathmandu** time (DB `TruncDate`).
+- A call is "connected" when `duration_seconds > 0`.
+- Calls with no `created_by` appear in `by_user` as `user_id: null, name: "Unknown"`.
+
+### Export — `GET /api/calls/export/`
+
+Downloads the **same filtered calls** as CSV (same filters/search/ordering as the list). Not paginated.
+
+- **Filename:** `calls-YYYY-MM-DD.csv`
+- **Format:** UTF-8 with BOM (Excel-safe), streamed.
+- **Columns (in order):** Date & time (NPT), Direction, Lead, Reference, Phone, Caller, Logged by, Duration (MM:SS), Seconds, Outcome, Notes, Recording
+- Cells beginning with `=`, `+`, `-`, `@` are neutralized to prevent spreadsheet formula injection.
 
 **Example response row:**
 ```json
