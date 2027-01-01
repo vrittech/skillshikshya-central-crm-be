@@ -1442,6 +1442,12 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'lead', 'created_by', 'recording',
         )
 
+    def filter_queryset(self, queryset):
+        # Calls that tie (the same duration) need a fixed order too, or a call
+        # could show on two pages and another on none.
+        calls = super().filter_queryset(queryset)
+        return calls.order_by(*calls.query.order_by, '-id')
+
     @action(detail=False, methods=['get'])
     def summary(self, request):
         """Totals, calls per day and top callers, for the calls the same filters pick."""

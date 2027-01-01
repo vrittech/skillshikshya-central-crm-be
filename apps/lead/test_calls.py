@@ -48,6 +48,20 @@ class CallsBase(WorkspaceBase):
         return {row['id'] for row in self.get(LIST, **params)['results']}
 
 
+class CallListTests(CallsBase):
+    def test_duration_is_also_given_as_minutes_and_seconds(self):
+        self.call(duration_seconds=259)
+        row = self.get(LIST)['results'][0]
+        self.assertEqual((row['duration_seconds'], row['duration_formatted']), (259, '04:19'))
+
+    def test_calls_that_tie_keep_one_order_across_pages(self):
+        newest_first = [self.call().id for _ in range(6)][::-1]
+        for ordering in ('duration_seconds', '-duration_seconds', '-call_timestamp'):
+            with self.subTest(ordering):
+                pages = [self.get(LIST, ordering=ordering, page=page, page_size=2)['results'] for page in (1, 2, 3)]
+                self.assertEqual([row['id'] for page in pages for row in page], newest_first)
+
+
 class CallSummaryTests(CallsBase):
     def test_totals_count_a_call_nobody_answered(self):
         self.call(direction='inbound', duration_seconds=3600)
