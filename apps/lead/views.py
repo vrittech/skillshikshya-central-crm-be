@@ -1416,6 +1416,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
         ).prefetch_related(
             'invoices',
+            'enrollment__payments', 'enrollment__adjustments',
             Prefetch(
                 'change_requests',
                 queryset=PaymentChangeRequest._base_manager.select_related(

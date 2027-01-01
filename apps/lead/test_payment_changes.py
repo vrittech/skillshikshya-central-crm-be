@@ -491,10 +491,17 @@ class PaymentCorrectionTests(PaymentChangeBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data['results']), 5)
 
-        # The cross-lead payments list stays fixed too.
+        # The cross-lead payments list stays fixed too, and carries the
+        # enrollment's money figures for the correction dialog.
         with CaptureQueriesContext(connection) as context:
             response = self.client.get('/api/payments/')
         self.assertEqual(response.status_code, 200, response.data)
+        listed = next(r for r in response.data['results'] if r['id'] == self.payment.id)
+        self.assertEqual(Decimal(listed['enrollment_remaining']), self.enrollment.remaining_amount)
+        self.assertEqual(Decimal(listed['enrollment_pending_total']), self.enrollment.pending_total)
+        self.assertEqual(Decimal(listed['enrollment_total_paid']), self.enrollment.total_paid)
+        self.assertEqual(Decimal(listed['enrollment_refunds_total']), self.enrollment.refunds_total)
+        self.assertIn('notes', listed)
         global_baseline = len(context)
         for _ in range(2):
             Payment.objects.create(
