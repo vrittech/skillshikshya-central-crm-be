@@ -192,6 +192,8 @@ def delete_payment(payment, *, reason, user):
         'receipts': receipt_numbers,
         'balance': str(balance_before),
     }
+    from apps.lead.payment_changes import mark_outdated_for_payment
+    mark_outdated_for_payment(payment)
     Payment._base_manager.filter(pk=payment.pk).delete()
     EnrollmentHistory.record(
         enrollment=enrollment,

@@ -80,6 +80,7 @@ SECTIONS = [
         ('lead.payment', ALL),
         # Asking for a payment edit; lead.change_payment edits at once and approves.
         ('lead.paymentchange', ['add_paymentchange']),
+        ('lead.paymentchangerequest', ['approve_paymentchangerequest']),
         ('lead.paymentplan', ALL),
         ('lead.installment', ALL),
         ('lead.adjustment', ALL),
@@ -194,6 +195,10 @@ LABELS = {
     'lead.change_payment': ('Edit', 'Edit a payment at once (amount, date, account, reference, note) and approve or '
                             'reject the edits others ask for. Also confirm, void, move to another account and '
                             'make a new receipt.'),
+    'lead.approve_paymentchangerequest': (
+        'Approve corrections',
+        'Approve or reject payment correction requests made by others.',
+    ),
     'lead.view_refundcase': ('See all', 'The Refunds section with every case, and the refund report. Without '
                              'it, a user sees only the cases given to them or that they opened.'),
     'lead.add_refundcase': ('Open a case', 'Pick a student and open a refund case: amount asked, reason, files, '

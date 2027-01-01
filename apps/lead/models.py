@@ -1047,6 +1047,48 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
+class PaymentChangeRequest(models.Model):
+    """A request to correct a payment's amount, date, account, reference or notes.
+
+    Someone with lead.change_payment asks for a correction; someone else with
+    lead.approve_paymentchangerequest approves or rejects it.
+    """
+    objects = ByPayment()
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting for approval'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        OUTDATED = 'outdated', 'Outdated'
+
+    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='change_requests')
+    changes = models.JSONField(default=dict)
+    snapshot = models.JSONField(default=dict)
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='payment_change_requests_requested',
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='payment_change_requests_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'payment_change_requests'
+        ordering = ['-created_at']
+        permissions = [
+            ('approve_paymentchangerequest', 'Can approve or reject payment correction requests'),
+        ]
+
+    def __str__(self):
+        return f'Payment #{self.payment_id} correction ({self.status})'
+
+
 class PaymentChange(models.Model):
     """An edit of a payment, kept for the record (apps.lead.payment_edits).
 
@@ -1230,6 +1272,7 @@ class EnrollmentHistory(models.Model):
         REFUND = 'refund', 'Refund'
         WRITE_OFF = 'write_off', 'Write-off'
         VOID_PAYMENT = 'void_payment', 'Void payment'
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
         EDIT_PAYMENT = 'edit_payment', 'Payment edited'

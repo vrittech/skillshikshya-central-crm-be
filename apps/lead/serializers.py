@@ -367,6 +367,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     write_offs_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.SerializerMethodField()
     is_full_paid = serializers.BooleanField(read_only=True)
     # Change course: paid on the earlier course and counted here, and the
     # part of this course's fee dropped when the student left it.
@@ -423,6 +424,13 @@ class EnrollmentSerializer(serializers.ModelSerializer):
         if obj.status not in Enrollment.SEAT_STATUSES:
             return []
         return DueRowSerializer(due_rows(obj), many=True).data
+
+    def get_pending_total(self, obj):
+        total = sum(
+            (p.amount for p in obj.payments.all() if p.status == Payment.Status.PENDING),
+            Decimal('0.00'),
+        )
+        return total
 
     def get_teams_licence(self, obj):
         """The Teams licence the student holds now, or None. Uses the prefetch."""
@@ -691,6 +699,26 @@ def active_receipt_number(payment):
     return None
 
 
+class PaymentChangeRequestSerializer(serializers.ModelSerializer):
+    requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
+    decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
+    student_id = serializers.IntegerField(source='payment.enrollment.lead_id', read_only=True)
+    student_name = serializers.CharField(source='payment.enrollment.lead.name', read_only=True, default=None)
+    enrollment_id = serializers.IntegerField(source='payment.enrollment_id', read_only=True)
+    course_name = serializers.CharField(source='payment.enrollment.course.name', read_only=True, default=None)
+
+    class Meta:
+        from apps.lead.models import PaymentChangeRequest
+
+        model = PaymentChangeRequest
+        fields = [
+            'id', 'payment', 'enrollment_id', 'student_id', 'student_name', 'course_name',
+            'changes', 'snapshot', 'reason', 'status',
+            'requested_by', 'requested_by_name',
+            'decided_by', 'decided_by_name', 'decided_at', 'reject_reason', 'created_at',
+        ]
+
+
 class PaymentSerializer(serializers.ModelSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     voided_by_name = serializers.CharField(source='voided_by.name', read_only=True)
@@ -713,9 +741,10 @@ class PaymentSerializer(serializers.ModelSerializer):
         return active_receipt_number(payment)
 
     def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
+        for req in payment.change_requests.all():
+            if req.status == 'pending':
+                return req.id
+        return None
 
     def get_edit_count(self, payment):
         from apps.lead.payment_edits import edit_count_of
@@ -1728,6 +1757,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
     sold_by_name = serializers.CharField(source='sold_by.name', read_only=True, default=None)
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.SerializerMethodField()
     is_full_paid = serializers.BooleanField(read_only=True)
     seat_state = serializers.SerializerMethodField()
     paused_on = serializers.SerializerMethodField()
@@ -1777,9 +1807,10 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
         return active_receipt_number(payment)
 
     def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
+        for req in payment.change_requests.all():
+            if req.status == 'pending':
+                return req.id
+        return None
 
     def get_edit_count(self, payment):
         from apps.lead.payment_edits import edit_count_of

@@ -1130,6 +1130,8 @@ def void_payment(payment, *, reason, user):
 
     for receipt in payment.invoices.filter(status='active'):
         cancel_invoice(receipt, reason=f'Payment voided: {reason}', user=user)
+    from apps.lead.payment_changes import mark_outdated_for_payment
+    mark_outdated_for_payment(payment)
     return payment
 
 

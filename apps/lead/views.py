@@ -1414,7 +1414,28 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Payment.objects.select_related(
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'change_requests')
+
+    @action(
+        detail=True, methods=['post'], url_path='request-change',
+        permission_classes=[needs('lead.change_payment')],
+    )
+    def request_change(self, request, lead_pk=None, enrollment_pk=None, pk=None):
+        """Request a correction to this payment (US-1)."""
+        from apps.lead import payment_changes
+        from apps.lead.serializers import PaymentChangeRequestSerializer
+
+        payment = self.get_object()
+        try:
+            req = payment_changes.ask(
+                payment,
+                changes=request.data.get('changes', {}),
+                reason=request.data.get('reason', ''),
+                actor=request.user,
+            )
+        except services.ActionRefused as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(PaymentChangeRequestSerializer(req).data, status=status.HTTP_201_CREATED)
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
@@ -2042,6 +2063,72 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
         return Response(self.get_serializer(self.get_queryset().get(pk=new.pk)).data, status=201)
 
 
+class PaymentChangeRequestViewSet(viewsets.ReadOnlyModelViewSet):
+    """Inbox of payment correction requests (US-2, US-3, US-4)."""
+
+    permission_classes = [needs('lead.approve_paymentchangerequest')]
+    pagination_class = CustomPagination
+
+    def get_serializer_class(self):
+        from apps.lead.serializers import PaymentChangeRequestSerializer
+        return PaymentChangeRequestSerializer
+
+    def get_queryset(self):
+        from apps.lead.models import PaymentChangeRequest
+
+        qs = PaymentChangeRequest.objects.select_related(
+            'payment__enrollment__lead',
+            'payment__enrollment__course',
+            'requested_by',
+            'decided_by',
+        )
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        from apps.lead import payment_changes
+        from apps.lead.serializers import PaymentChangeRequestSerializer
+
+        req = self.get_object()
+        try:
+            req = payment_changes.approve(req, actor=request.user)
+        except services.ActionRefused as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(PaymentChangeRequestSerializer(req).data)
+
+    @action(detail=True, methods=['post'])
+    def reject(self, request, pk=None):
+        from apps.lead import payment_changes
+        from apps.lead.serializers import PaymentChangeRequestSerializer
+
+        req = self.get_object()
+        try:
+            req = payment_changes.reject(
+                req,
+                reason=request.data.get('reason', ''),
+                actor=request.user,
+            )
+        except services.ActionRefused as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(PaymentChangeRequestSerializer(req).data)
+
+    @action(detail=True, methods=['post'], permission_classes=[needs('lead.change_payment')])
+    def withdraw(self, request, pk=None):
+        from apps.lead.models import PaymentChangeRequest
+
+        req = self.get_object()
+        if req.requested_by_id != request.user.id:
+            return Response({'detail': 'You can only withdraw your own request.'}, status=status.HTTP_403_FORBIDDEN)
+        if req.status != PaymentChangeRequest.Status.PENDING:
+            return Response({'detail': 'Only waiting requests can be withdrawn.'}, status=status.HTTP_400_BAD_REQUEST)
+        req.status = PaymentChangeRequest.Status.OUTDATED
+        req.save(update_fields=['status'])
+        return Response({'status': req.status})
+
+
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
@@ -2069,7 +2156,28 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
             'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'change_requests')
+
+    @action(
+        detail=True, methods=['post'], url_path='request-change',
+        permission_classes=[needs('lead.change_payment')],
+    )
+    def request_change(self, request, lead_pk=None, enrollment_pk=None, pk=None):
+        """Request a correction to this payment (US-1)."""
+        from apps.lead import payment_changes
+        from apps.lead.serializers import PaymentChangeRequestSerializer
+
+        payment = self.get_object()
+        try:
+            req = payment_changes.ask(
+                payment,
+                changes=request.data.get('changes', {}),
+                reason=request.data.get('reason', ''),
+                actor=request.user,
+            )
+        except services.ActionRefused as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(PaymentChangeRequestSerializer(req).data, status=status.HTTP_201_CREATED)
 
     @transaction.atomic
     def perform_create(self, serializer):
