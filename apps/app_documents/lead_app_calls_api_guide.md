@@ -9,6 +9,10 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/summary/` | Filtered totals, Nepal-time daily buckets and top loggers | Authenticated |
+| GET | `/api/calls/export/` | Download every matching call as CSV | Authenticated |
+| GET | `/api/calls/branches/` | Branch picker options | Staff |
+| GET | `/api/calls/loggers/` | Logged by picker options in the scoped call log | Authenticated |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -25,6 +29,7 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 | Parameter | Description |
 |-----------|-------------|
 | `direction` | `inbound` or `outbound` |
+| `branch_id` | Staff only — restrict to the selected branch |
 | `created_by` | User ID — calls logged by that user |
 | `student` | Student ID — calls on the lead linked to that student |
 | `lead` | Lead ID |
@@ -45,13 +50,29 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
     "caller": "Shikhar",
     "phone_number": "9877700111",
     "duration_seconds": 270,
+    "duration_formatted": "04:30",
     "outcome": "Interested",
     "notes": "",
-    "branch": 1,
     "created_by": 9,
     "created_by_name": "Shikhar"
 }
 ```
+
+## GET `/api/calls/summary/` — Summarize matching calls
+
+Applies the list filters, search and branch scope across every matching row. Returns
+`total_calls`, `inbound`, `outbound`, `total_seconds`, `total_formatted` (HH:MM:SS),
+`avg_seconds`, `connected_calls`, `connect_rate` (fraction from 0 to 1),
+`by_day` and `by_user`. Average duration includes zero-second calls. A
+connected call has a positive duration. Day buckets use Asia/Kathmandu, and the
+top ten loggers include an Unknown entry when applicable.
+
+## GET `/api/calls/export/` — Download matching calls
+
+Uses the same filters, search, ordering and branch scope. Pagination is ignored.
+The attachment is named `calls-YYYY-MM-DD.csv`. It uses UTF-8 with a BOM and
+Nepal time for call timestamps. Spreadsheet formula prefixes in text cells are
+escaped.
 
 The `lead` field is auto-set from the URL. `created_by` is auto-set to the requesting user.
 
