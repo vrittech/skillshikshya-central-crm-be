@@ -80,6 +80,7 @@ SECTIONS = [
         ('lead.adjustment', ALL),
         ('invoices.invoice', ALL),
         ('lead.paymentaccount', ALL),
+        ('lead.paymentchangerequest', ['approve_paymentchangerequest']),
     ]),
     ('Mentors', [
         # Mentors teach B2B trainings and course batches in every workspace.
@@ -141,6 +142,7 @@ TITLES = {
     'course.coursebatch': 'Batches',
     'course.batch': 'Shifts',
     'lead.adjustment': 'Money entries',
+    'lead.paymentchangerequest': 'Payment corrections',
     'lead.mentorpayment': 'Mentor payments (batches)',
     'otj.otjbatch': 'OTJ batches',
     'otj.otjmember': 'OTJ members',
@@ -186,6 +188,8 @@ LABELS = {
     'lead.view_payment': ('See', 'Payments, and the money reports: revenue, who owes, batch profit.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
+    'lead.approve_paymentchangerequest': (
+        'Approve', 'Approve or reject requests to correct a payment.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),
     'invoices.cancel_invoice': ('Cancel', 'Cancel an invoice. A cancelled invoice is never sent.'),
     'tasks.view_all_tasks': ('See everyone’s tasks', 'Everyone sees their own.'),

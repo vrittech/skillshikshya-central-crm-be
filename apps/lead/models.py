@@ -1047,6 +1047,68 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
+class PaymentChangeRequest(models.Model):
+    """A request to correct a payment (apps.lead.payment_changes).
+
+    A payment is never edited. Someone with lead.change_payment asks for a
+    correction with a reason; someone else with lead.approve_paymentchangerequest
+    approves or rejects it. Kept for the record, as EmailChangeRequest is.
+
+    `changes` holds only the fields being changed; `snapshot` holds the
+    payment's fields when it was asked, so an approval can tell whether the
+    payment moved on since (Outdated).
+    """
+
+    objects = ByEnrollment()
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting for approval'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        OUTDATED = 'outdated', 'Outdated'
+
+    # The enrollment is kept so a request still has a home (and a workspace)
+    # when its payment is deleted for good.
+    enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.CASCADE, related_name='payment_change_requests',
+    )
+    payment = models.ForeignKey(
+        Payment, on_delete=models.SET_NULL, null=True, blank=True, related_name='change_requests',
+    )
+    changes = models.JSONField(default=dict, blank=True)
+    snapshot = models.JSONField(default=dict, blank=True)
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='payment_changes_requested',
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='payment_changes_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'payment_change_requests'
+        ordering = ['-created_at']
+        permissions = [
+            ('approve_paymentchangerequest', 'Can approve or reject payment corrections'),
+        ]
+        constraints = [
+            # A payment has one waiting request at a time.
+            models.UniqueConstraint(
+                fields=['payment'], condition=models.Q(status='pending'),
+                name='one_waiting_payment_change',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Payment {self.payment_id}: {self.get_status_display()}'
+
+
 class OnlinePayment(models.Model):
     """A fee payment a student started on the fee page, through Fonepay.
 
