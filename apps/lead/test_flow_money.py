@@ -812,3 +812,51 @@ class HistoryTests(MoneyFlowBase):
             (void['reason'], void['before']['amount'], void['after']['status']), ('Cheque bounced', '4000.00', 'voided'),
         )
         self.assertEqual(self.card(enrollment)['remaining_amount'], '20000.00')
+
+
+class PendingTotalTests(MoneyFlowBase):
+    """US-6: the enrollment shows money still pending, so the dialog and server agree."""
+
+    def test_pending_total_counts_pending_payments_only(self):
+        enrollment = self.confirmed(paid='5000')
+        self.paid_id(enrollment, '15000')
+        self.paid_id(enrollment, '4000', status='pending')
+        voided = self.paid_id(enrollment, '2000', status='pending')
+        self.void(enrollment, voided)
+        card = self.card(enrollment)
+        self.assertEqual(Decimal(card['pending_total']), Decimal('4000'))
+        self.assertEqual(Decimal(card['remaining_amount']), Decimal('10000'))
+        # The server lets 6000 be taken now: 10000 left less the 4000 pending.
+        self.assertEqual(self.pay(enrollment, '6001').status_code, 400)
+        self.assertEqual(self.pay(enrollment, '6000').status_code, 201)
+
+    def test_the_enrollments_list_does_not_query_once_per_row(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        lead = self.lead()
+        batches = [
+            CourseBatch.objects.create(
+                name=f'Pending batch {n}', course=self.course, capacity=10, status='running', branch=self.ktm,
+            )
+            for n in range(4)
+        ]
+        enrollment = self.enroll(lead=lead, batch=batches[0])
+        self.assertTrue(self.pay(enrollment, '1000', status='pending').status_code == 201)
+
+        seen_queries = []
+
+        def count():
+            with CaptureQueriesContext(connection) as seen:
+                response = self.client.get(f'/api/leads/{lead.id}/enrollments/')
+            self.assertEqual(response.status_code, 200, response.data)
+            seen_queries.append(seen.captured_queries)
+            return len(seen)
+
+        self.client.get(f'/api/leads/{lead.id}/enrollments/')  # warm the permission cache
+        few = count()
+        for batch in batches[1:]:
+            other = self.enroll(lead=lead, batch=batch)
+            self.assertEqual(self.pay(other, '1000', status='pending').status_code, 201)
+        more = count()
+        self.assertEqual(few, more, [q['sql'][:220] for q in seen_queries[-1]])
