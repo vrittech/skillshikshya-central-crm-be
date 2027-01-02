@@ -1,21 +1,22 @@
-# Frontend guide: editing a payment, at once or by approval (requirement 20)
+# Frontend guide: editing a payment, by approval (requirement 20)
 
 Backend branch: `feat/requirements-unblocked`.
 
 ## 0. In one minute
 
-A payment's **amount, date, account, reference and note** can now be edited, with a reason.
+A payment's **amount, date, account, reference and note** can be edited, with a reason. Every edit waits until **a different person** approves it.
 
 | Who | What happens |
 |---|---|
-| Has **`lead.change_payment`** ("Payment: Edit") | The edit is applied **at once**. They also approve or reject the edits others ask for. |
-| Has **`lead.add_paymentchange`** ("Payment edits: Ask for an edit") but not the one above | The edit is **asked for**: it waits, and is applied only when someone with `lead.change_payment` approves it. |
-| Neither | No Edit button. The server answers 403. |
-| The super admin | Like `lead.change_payment`. |
+| Has **`lead.change_payment`** ("Payment: Edit") or **`lead.add_paymentchange`** ("Payment corrections: Ask for a correction") | They **ask** for the edit. It always waits. |
+| Has **`lead.approve_paymentchangerequest`** ("Payment corrections: Approve or reject") | They see every waiting edit, and approve or reject the ones **others** asked for. |
+| The person who asked | They can cancel it, never approve or reject it, **not even the super admin**. |
+| No right to ask | No Edit button. The server answers 403. |
 
 - Every edit, applied or asked, is kept as a **payment change** record, so a payment's edits can be listed.
 - **One edit at a time:** while an edit of a payment waits, nobody can edit that payment until it's approved, rejected or cancelled.
-- On deploy, every role that has "record payments" (`lead.add_payment`) also gets "ask for an edit". Roles with `lead.change_payment` already edit directly.
+- If the payment is changed, voided or deleted while the edit waits, the edit becomes **outdated** and can't be applied. Ask again.
+- On deploy, every role that has "record payments" (`lead.add_payment`) also gets "ask for an edit", and every role with `lead.change_payment` also gets `lead.approve_paymentchangerequest`.
 
 ---
 
@@ -40,25 +41,22 @@ Send **only the fields that change**, plus `reason`:
 
 ### Reply
 
-- **200**: applied now (the user has `lead.change_payment`).
-- **202**: waiting for approval.
+Always **202**: it waits for approval.
 
 ```json
 {
-  "applied": false,
   "change": { ...a payment change, see §3... , "status": "pending" },
   "payment": { ...the payment, as in the payments list... }
 }
 ```
 
-After **200**, refresh the enrollment, its payments, its invoices/receipts and its history: the balance, receipt and history changed.
-After **202**, refresh the payments list (the row now shows "Edit waiting", §2).
+Refresh the payments list (the row now shows "Correction waiting", §2). After an **approval** (§3), refresh the enrollment, its payments, its invoices/receipts and its history: the balance, receipt and history changed.
 
 ### What the server does when an edit is applied
 
 1. Saves the new values.
-2. Adds a **"Payment edited"** row to the enrollment history (`action: "edit_payment"`). Its reason reads like `Amount: NPR 5,000 → NPR 6,000; Reference: – → TX-1. Typed 5000, … Asked by Sita.` `before` and `after` hold the old and new values.
-3. If the payment is **successful** and its amount, date, account or reference changed: it **cancels the old receipt and makes a new one** (new number), emailed to the student like "New receipt". A note-only edit keeps the receipt.
+2. Adds a **"Payment corrected"** row to the enrollment history (`action: "edit_payment"`). Its reason reads like `Amount: NPR 5,000 → NPR 6,000; Reference: – → TX-1. Typed 5000, … Asked by Sita.` `before` and `after` hold the old and new values.
+3. If the payment is **successful** and its amount, date or account changed: it **cancels the old receipt and makes a new one** (new number), emailed to the student like "New receipt". Changing only the reference or note keeps the receipt.
 4. Paid, left to pay and batch money follow automatically.
 
 ### Errors (400 unless noted)
@@ -69,12 +67,12 @@ After **202**, refresh the payments list (the row now shows "Edit waiting", §2)
 | `amount` | "This is more than what is left to pay (NPR 25,000). Check the amount." | The new amount is over what can be paid on this enrollment, counting this payment's own old amount and other payments waiting. |
 | `amount` | "The refunds (NPR …) would be more than what was paid. Check the amount." | Lowering a payment below what was refunded. |
 | `account` | "Pick an account in use." | Inactive account. |
-| `reason` | "Say why the payment is edited." | |
+| `reason` | "Say why the payment needs correcting." | |
 | `detail` / non-field | "Nothing changed. Change a value first." | All sent values equal the current ones. |
-| non-field | "An edit of this payment is already waiting. Approve or reject it first." | |
-| non-field | "A voided payment can’t be edited." (or failed/refunded) | Only pending and successful payments can be edited. |
+| non-field | "A correction of this payment is already waiting. It has to be decided or withdrawn first." | |
+| non-field | "A voided payment can’t be corrected." (or failed/refunded) | Only pending and successful payments can be edited. |
 | non-field | "This payment was made online (Fonepay): its amount and account can’t change." | Date, reference and note still can. |
-| 403 | "You can’t edit payments or ask for an edit." | Neither right. |
+| 403 | "You can’t ask for a payment correction." | No right to ask. |
 
 Non-field errors come as a list (`["…"]`) or `{"non_field_errors": ["…"]}`; show them at the top of the dialog.
 
@@ -86,18 +84,20 @@ Both the enrollment's payments (`…/enrollments/{id}/payments/`) and the global
 
 | Field | Meaning |
 |---|---|
-| `pending_change` | `null`, or the edit waiting on this payment: `{ id, after, summary: ["Amount: NPR 5,000 → NPR 7,000"], reason, requested_by, requested_by_name, created_at }` |
-| `edit_count` | How many edits were applied to it. Show "Edited" (with the count) when > 0; click → its edits (§3 with `?payment=`). |
+| `pending_change` | `null`, or the edit waiting on this payment: `{ id, after, summary: ["Amount: NPR 5,000 → NPR 7,000"], reason, requested_by, requested_by_name, decided_by_name, reject_reason, created_at }` |
+| `edit_count` | How many edits were applied to it. Show "Corrected" (with the count) when > 0; click → its edits (§3 with `?payment=`). |
+| `latest_correction` | `null`, or the last edit applied to it, shaped like `pending_change`. Show it when hovering "Corrected". |
+| `my_rejected_change` | `null`, or the signed-in user's own last edit of this payment if it was rejected, with its `reject_reason`. Nobody else gets it, and asking again clears it. |
 
 ---
 
 ## 3. Payment changes (the list and the decisions)
 
-`GET /api/payment-changes/` (needs `lead.view_payment`), newest first, paged. Filters:
+`GET /api/payment-changes/` (needs `lead.view_payment` or `lead.approve_paymentchangerequest`), newest first, paged. People with the approve right see every edit in the workspace; others see the ones they asked for and the approved ones. An edit from another workspace is a 404. Filters:
 
 | Query | |
 |---|---|
-| `status` | `pending`, `approved`, `rejected`, `cancelled` |
+| `status` | `pending`, `approved`, `rejected`, `cancelled`, `outdated` |
 | `lead`, `enrollment`, `payment` | ids |
 | `mine=true` | Only the edits I asked for. |
 
@@ -107,7 +107,8 @@ Each row:
 {
   "id": 12, "payment": 40, "enrollment": 9, "lead": 31, "lead_name": "Sita Rai", "course_name": "Python",
   "payment_amount": "5000.00", "payment_status": "successful",
-  "before": { "amount": "5000.00" }, "after": { "amount": "7000.00" },
+  "before": { "amount": "5000.00", "payment_date": "…", "account": null, "account_name": "Cash", "transaction_reference": null, "notes": null },
+  "after": { "amount": "7000.00" },
   "summary": ["Amount: NPR 5,000 → NPR 7,000"],
   "reason": "Wrong amount", "status": "pending", "status_display": "Waiting for approval",
   "requested_by": 4, "requested_by_name": "Sita", "decided_by": null, "decided_by_name": null,
@@ -116,28 +117,30 @@ Each row:
 }
 ```
 
-- `before`/`after` hold only the fields that change. For an account change they also hold `account_name`. Show `summary` lines rather than building text yourself.
-- `can_decide`: show **Approve / Reject** (the user has `lead.change_payment` and it is pending).
+- `before` holds all the payment's values when it was asked. `after` holds only the fields that change, with `account_name` for an account change.
+- `payment`, `payment_amount` and `payment_status` are `null` once the payment was deleted.
+- Show `summary` lines rather than building text yourself.
+- `can_decide`: show **Approve / Reject** (it is pending, someone else asked for it, and the user has the approve right).
 - `can_cancel`: show **Cancel** (the user asked for it and it is pending).
 
 | Action | Call | Who | Reply |
 |---|---|---|---|
-| Approve | `POST /api/payment-changes/{id}/approve/` | `lead.change_payment` | the change, `status: "approved"`. Applied exactly as in §1. |
-| Reject | `POST /api/payment-changes/{id}/reject/` `{ "reason": "…" }` (reason optional) | `lead.change_payment` | the change, `status: "rejected"` |
+| Approve | `POST /api/payment-changes/{id}/approve/` | `lead.approve_paymentchangerequest`, not the person who asked | the change, `status: "approved"`. Applied exactly as in §1. |
+| Reject | `POST /api/payment-changes/{id}/reject/` `{ "reason": "…" }` (reason required) | `lead.approve_paymentchangerequest`, not the person who asked | the change, `status: "rejected"` |
 | Cancel | `POST /api/payment-changes/{id}/cancel/` | the person who asked | the change, `status: "cancelled"` |
 
 Errors:
-- 403: "You can’t approve payment edits." / "You can’t reject payment edits." / "Only the person who asked can cancel this edit."
-- 400: "This edit was already approved." (or rejected/cancelled).
-- 400 on approve: "The payment changed since this was asked. Reject it and ask again."
+- 403: "You can’t approve or reject your own edit. Someone else has to." / "Only the person who asked can cancel this edit."
+- 400: "This edit was already approved." (or rejected/cancelled/outdated).
+- 400 on approve: "The payment changed since this was asked, so this correction is outdated. Ask again." Its status is now `outdated`, so refresh the list.
 - 400 on approve: any §1 rule that no longer holds, for example the amount is now more than what is left.
 
 ---
 
 ## 4. Notifications (bell)
 
-- When an edit is **asked for**, everyone who can approve it gets a notification "**Payment edit to approve**": active users with `lead.change_payment`, plus the super admin, who can open that workspace. Its message has the person, the student, the summary and the reason.
-- When it is **approved or rejected**, the person who asked gets "**Payment edit approved**" / "**Payment edit rejected**" (with the reject reason).
+- When an edit is **asked for**, everyone who can approve it gets a notification "**Payment correction to approve**": active users with `lead.approve_paymentchangerequest`, plus the super admin, who can open that workspace, without the person who asked. Its message has the person, the student, the summary and the reason.
+- When it is **approved or rejected**, the person who asked gets "**Payment correction approved**" / "**Payment correction rejected**" (with the reject reason).
 - Link: `/leads/{lead}?enrollment={enrollment}`. Open the lead on that enrollment's payments.
 
 ---
@@ -146,42 +149,41 @@ Errors:
 
 ### 5.1 Payment row menu (`pages/leads/components/payment-actions.tsx`, and the global Payments page)
 
-- **"Edit payment"**:
+- **"Request correction"**:
   - shown when `hasPerm("lead.change_payment") || hasPerm("lead.add_paymentchange")`;
   - the payment is `pending` or `successful`;
   - `pending_change` is `null`.
-- With only the ask right, label it **"Ask for an edit"**. The dialog's button reads "Send for approval".
-- When `pending_change` is set: show a **"Edit waiting"** badge on the row, with a tooltip of its `summary` and who asked. Hide Edit.
-  - With `lead.change_payment`: show **Approve / Reject** right there.
-  - For the person who asked: show **Cancel**.
+- The dialog's title and button read the same.
+- When `pending_change` is set: show a **"Correction waiting"** badge on the row, with a tooltip of its `summary` and who asked. Hide Request correction.
+  - With `lead.approve_paymentchangerequest`, when someone else asked: show **Approve / Reject** right there.
+  - For the person who asked: show **Withdraw my request**, never Approve / Reject.
 
-### 5.2 Edit dialog
+### 5.2 Request correction dialog
 
 - Prefill amount, date, account (active accounts only), reference and note from the payment. **Reason is required.**
-- Send only the fields the user changed. Disable the button until something changes and the reason is filled.
+- Send only the fields the user changed. If nothing changed, say so on the form.
 - For a Fonepay payment (`payment_method === "fonepay"`), lock Amount and Account.
 - Hint under Amount: "At most NPR {max}" if you show it. The server checks anyway.
-- With the edit right, warn when amount/date/account/reference change on a successful payment: "The receipt will be cancelled and a new one sent to the student."
-- After **200**: toast "Payment updated", and refresh the enrollment, payments, invoices and history.
-- After **202**: toast "Sent for approval", and refresh the payments.
+- Warn when amount/date/account change on a successful payment: "Once approved, the receipt is cancelled and a new one sent to the student."
+- After **202**: toast "Correction sent for approval", and refresh the payments.
 
 ### 5.3 Approvals list
 
-- On the **Payments** page, add a tab **"Edits to approve"**:
-  - `GET /api/payment-changes/?status=pending`;
-  - only for `hasPerm("lead.change_payment")`.
+- A **"Payment corrections"** page (`/payment-corrections`) with tabs Waiting, Approved, Rejected and Outdated:
+  - `GET /api/payment-changes/?status=pending` (or `approved`, `rejected`, `outdated`);
+  - the page and its menu item only for `hasPerm("lead.approve_paymentchangerequest")`.
   - Columns: student, course, summary, reason, asked by, when, Approve / Reject.
-  - Show a badge with the pending count.
-- **"My edit requests"**: `?mine=true` for people with the ask right, showing the status and the reject reason.
+  - Show the waiting count on the menu item.
+- **"My correction requests"** on the **Payments** page: `?mine=true` for people with the ask right, showing the status and the reject reason.
 - On a payment's detail: its edits, from `?payment={id}`, all statuses.
 
 ### 5.4 Enrollment history
 
-A new action `edit_payment`, "Payment edited". It is a money row, so it's shown only to users with `lead.view_payment`. Show its reason; `before`/`after` can be shown as a small diff.
+A new action `edit_payment`, "Payment corrected". It is a money row, so it's shown only to users with `lead.view_payment`. Show its reason; `before`/`after` can be shown as a small diff.
 
 ### 5.5 Roles screen
 
-The rights come from the server (`GET /api/permissions/grouped/`), so nothing to hard-code. In **Money** there is a new group "**Payment edits**" with "**Ask for an edit**". "Payment: Edit" now describes the direct edit and the approval.
+The rights come from the server (`GET /api/permissions/grouped/`), so nothing to hard-code. In **Money** there is a new group "**Payment corrections**" with "**Ask for a correction**" and "**Approve or reject**".
 
 ---
 
@@ -189,8 +191,8 @@ The rights come from the server (`GET /api/permissions/grouped/`), so nothing to
 
 - [ ] Types: `ApiPayment.pending_change`, `ApiPayment.edit_count`; new `ApiPaymentChange`.
 - [ ] Service: `editPayment(lead, enrollment, payment, body)`; `listPaymentChanges(params)`; `approve/reject/cancelPaymentChange(id)`.
-- [ ] Payment row: Edit / Ask for an edit, "Edit waiting" badge, Approve / Reject / Cancel.
-- [ ] Edit dialog with the rules in §5.2; 200 vs 202 handling.
-- [ ] Payments page: "Edits to approve" tab (+ count), "My edit requests".
+- [ ] Payment row: Request correction, "Correction waiting" badge, Approve / Reject / Withdraw.
+- [ ] Request correction dialog with the rules in §5.2.
+- [ ] "Payment corrections" page (+ count on the menu item); Payments page: "My correction requests".
 - [ ] Enrollment history label for `edit_payment`.
 - [ ] Notifications open the lead on the enrollment.
