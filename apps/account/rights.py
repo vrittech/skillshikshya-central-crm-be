@@ -192,6 +192,8 @@ LABELS = {
                             'make a new receipt.'),
     'lead.add_paymentchange': ('Ask for an edit', 'Ask to change a payment’s amount, date, account, reference or '
                                'note. It is applied when someone who can edit payments approves it.'),
+    'lead.approve_paymentchangerequest': (
+        'Approve corrections', 'See the payment corrections inbox and approve or reject requested payment corrections.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),

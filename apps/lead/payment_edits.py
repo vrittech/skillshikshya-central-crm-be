@@ -38,6 +38,7 @@ from apps.global_config.pagination import CustomPagination
 
 EDIT = 'lead.change_payment'
 ASK = 'lead.add_paymentchange'
+APPROVE = 'lead.approve_paymentchangerequest'
 FIELDS = ['amount', 'payment_date', 'account', 'transaction_reference', 'notes']
 # What a receipt shows: a change to one of these makes a new receipt.
 ON_RECEIPT = {'amount', 'payment_date', 'account', 'transaction_reference'}
@@ -54,6 +55,10 @@ def can_edit(user):
 
 def can_ask(user):
     return can(user, ASK)
+
+
+def can_approve(user):
+    return can(user, APPROVE)
 
 
 # ---------------------------------------------------------------- values
@@ -257,8 +262,8 @@ def _pending(change):
 
 @transaction.atomic
 def approve(change, *, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t approve payment edits.')
+    if not can_approve(actor):
+        raise PermissionDenied("You can't approve payment corrections.")
     change = _pending(change)
     payment = _lock(change.payment)
     for field, old in change.before.items():
@@ -272,8 +277,8 @@ def approve(change, *, actor):
 
 @transaction.atomic
 def reject(change, *, reason, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t reject payment edits.')
+    if not can_approve(actor):
+        raise PermissionDenied("You can't reject payment corrections.")
     change = _pending(change)
     change.status = Status.REJECTED
     change.decided_by = actor
@@ -311,7 +316,7 @@ def approvers(change):
     """Active users who can approve the edit and open its workspace: the super admin and holders of the edit right."""
     from apps.workspace.access import can_open_q
 
-    perm = Permission.objects.filter(content_type__app_label='lead', codename='change_payment').first()
+    perm = Permission.objects.filter(content_type__app_label='lead', codename='approve_paymentchangerequest').first()
     who = Q(is_superuser=True)
     if perm is not None:
         who |= Q(user_permissions=perm) | Q(groups__permissions=perm)
@@ -412,7 +417,7 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_edit(self._user())
+        return change.status == Status.PENDING and can_approve(self._user())
 
     def get_can_cancel(self, change):
         user = self._user()
