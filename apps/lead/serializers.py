@@ -281,18 +281,8 @@ class DuePartSerializer(serializers.Serializer):
     )
 
 
-class FirstPaymentSerializer(serializers.Serializer):
-    """The payment taken with Confirm, when nothing is paid yet."""
-
-    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    account = serializers.PrimaryKeyRelatedField(
-        queryset=PaymentAccount.objects.filter(is_active=True), required=False,
-    )
-    # Before accounts: still taken from older clients.
-    payment_method = serializers.ChoiceField(choices=Payment.Method.choices, required=False)
-    payment_date = serializers.DateTimeField(required=False)
-    transaction_reference = serializers.CharField(required=False, allow_blank=True, max_length=255)
-    notes = serializers.CharField(required=False, allow_blank=True)
+class PaymentValidationMixin:
+    """Common input rules for first payments, recorded payments and corrections."""
 
     def validate_amount(self, value):
         if value <= 0:
@@ -306,6 +296,20 @@ class FirstPaymentSerializer(serializers.Serializer):
         if refusal:
             raise serializers.ValidationError(refusal)
         return value
+
+
+class FirstPaymentSerializer(PaymentValidationMixin, serializers.Serializer):
+    """The payment taken with Confirm, when nothing is paid yet."""
+
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.filter(is_active=True), required=False,
+    )
+    # Before accounts: still taken from older clients.
+    payment_method = serializers.ChoiceField(choices=Payment.Method.choices, required=False)
+    payment_date = serializers.DateTimeField(required=False)
+    transaction_reference = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True)
 
     def validate(self, attrs):
         if not attrs.get('account') and not attrs.get('payment_method'):
@@ -692,10 +696,30 @@ def active_receipt_number(payment):
     return None
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class PaymentRowSerializer(serializers.ModelSerializer):
+    """Receipt and correction fields shared by the lead and global payments lists."""
+    receipt_number = serializers.SerializerMethodField()
+    pending_change = serializers.SerializerMethodField()
+    edit_count = serializers.SerializerMethodField()
+
+    def get_receipt_number(self, payment):
+        return active_receipt_number(payment)
+
+    def get_pending_change(self, payment):
+        from apps.lead.payment_edits import pending_change_of
+
+        request = self.context.get('request')
+        return pending_change_of(payment, request.user if request else None)
+
+    def get_edit_count(self, payment):
+        from apps.lead.payment_edits import edit_count_of
+
+        return edit_count_of(payment)
+
+
+class PaymentSerializer(PaymentValidationMixin, PaymentRowSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     voided_by_name = serializers.CharField(source='voided_by.name', read_only=True)
-    receipt_number = serializers.SerializerMethodField()
     account = serializers.PrimaryKeyRelatedField(
         queryset=PaymentAccount.objects.filter(is_active=True), required=False, allow_null=True,
     )
@@ -706,22 +730,6 @@ class PaymentSerializer(serializers.ModelSerializer):
         max_digits=12, decimal_places=2, required=False, allow_null=True, write_only=True,
     )
     discount_reason = serializers.CharField(required=False, allow_blank=True, write_only=True)
-    # An edit waiting for approval, and how many edits were applied (apps.lead.payment_edits).
-    pending_change = serializers.SerializerMethodField()
-    edit_count = serializers.SerializerMethodField()
-
-    def get_receipt_number(self, payment):
-        return active_receipt_number(payment)
-
-    def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
-
-    def get_edit_count(self, payment):
-        from apps.lead.payment_edits import edit_count_of
-
-        return edit_count_of(payment)
 
     class Meta:
         model = Payment
@@ -730,19 +738,6 @@ class PaymentSerializer(serializers.ModelSerializer):
             'enrollment', 'received_by', 'created_at',
             'void_reason', 'voided_by', 'voided_at',
         ]
-
-    def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError('Amount must be more than 0.')
-        return value
-
-    def validate_payment_date(self, value):
-        from apps.lead.services import payment_date_refusal
-
-        refusal = payment_date_refusal(value)
-        if refusal:
-            raise serializers.ValidationError(refusal)
-        return value
 
     def validate_status(self, value):
         # A new payment is pending or successful. Confirm and Void change it later.
@@ -1765,27 +1760,11 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
         return obj.seat_from_name if self.get_seat_state(obj) == 'paused' else None
 
 
-class GlobalPaymentSerializer(serializers.ModelSerializer):
+class GlobalPaymentSerializer(PaymentRowSerializer):
     lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
     lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
     course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
-    receipt_number = serializers.SerializerMethodField()
-    pending_change = serializers.SerializerMethodField()
-    edit_count = serializers.SerializerMethodField()
-
-    def get_receipt_number(self, payment):
-        return active_receipt_number(payment)
-
-    def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
-
-    def get_edit_count(self, payment):
-        from apps.lead.payment_edits import edit_count_of
-
-        return edit_count_of(payment)
 
     class Meta:
         model = Payment

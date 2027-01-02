@@ -1113,6 +1113,9 @@ def void_payment(payment, *, reason, user):
                 f"This payment can't be voided: the refunds ({_npr(enrollment.refunds_total)}) "
                 'would be more than what was paid.'
             )
+    from apps.lead.payment_edits import mark_outdated
+
+    mark_outdated(payment)
     old_status = payment.status
     payment.status = Payment.Status.VOIDED
     payment.void_reason = reason

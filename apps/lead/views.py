@@ -2050,9 +2050,8 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
-    POST {id}/edit/ changes the amount, date, account, reference or note, with
-    a reason: at once with lead.change_payment, else as an edit that waits for
-    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
+    POST {id}/request-change/ proposes a correction for another person to decide.
+    The old edit action delegates to the same request-only workflow.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2118,15 +2117,18 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'destroy':
             return [IsAuthenticated(), needs('lead.delete_payment')()]
-        if self.action in ['confirm', 'void', 'receipt', 'account']:
+        if self.action in ['confirm', 'void', 'receipt', 'account', 'edit', 'request_change']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
-        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
         return [IsAuthenticated()]
 
     @action(detail=True, methods=['post'])
     def edit(self, request, *args, **kwargs):
+        return self.request_change(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'], url_path='request-change')
+    def request_change(self, request, *args, **kwargs):
         from apps.lead import payment_edits
 
         body = payment_edits.EditPaymentSerializer(data=request.data)

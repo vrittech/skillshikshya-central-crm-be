@@ -1,29 +1,14 @@
-"""Editing a payment (requirement 20).
+"""Payment corrections require a second person, even for an administrator.
 
-A payment's amount, date, account, reference and note can change, with a
-reason. Every edit is kept as a PaymentChange:
-
-- Someone with lead.change_payment edits at once (the change is approved
-  straight away), and approves or rejects what others asked for.
-- Someone with only lead.add_paymentchange asks for the edit. It waits, and
-  is applied when approved. They can cancel it while it waits.
-- One edit at a time: while one waits, the payment can't be edited.
-
-Only pending and successful payments can be edited. A payment made online
-(Fonepay) keeps its amount and account. The new amount is checked like a new
-payment: it can't be more than what is left to pay, and a successful payment
-can't drop below what was refunded.
-
-When a successful payment's amount, date, account or reference changes, its
-receipt is cancelled and a new one (new number) is made and emailed, as with
-"New receipt". The enrollment's history gets a "Payment edited" row.
+The snapshot protects against intervening changes to any editable field. Only
+the requested differences are applied, under the same locks as money actions.
 """
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Q
 from django.utils import timezone
 from django_filters import rest_framework as filters
 from rest_framework import mixins, serializers, status, viewsets
@@ -32,15 +17,16 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.global_config.permissions import ReadRights, can
-from apps.lead.models import EnrollmentHistory, Notification, OnlinePayment, Payment, PaymentAccount, PaymentChange
 from apps.global_config.pagination import CustomPagination
+from apps.global_config.permissions import ReadRights, can
+from apps.lead import services
+from apps.lead.models import EnrollmentHistory, Notification, OnlinePayment, Payment, PaymentAccount, PaymentChange
+from apps.lead.serializers import PaymentValidationMixin, ReasonSerializer
 
-EDIT = 'lead.change_payment'
-ASK = 'lead.add_paymentchange'
+ASK = 'lead.change_payment'
+APPROVE = 'lead.approve_paymentchangerequest'
 FIELDS = ['amount', 'payment_date', 'account', 'transaction_reference', 'notes']
-# What a receipt shows: a change to one of these makes a new receipt.
-ON_RECEIPT = {'amount', 'payment_date', 'account', 'transaction_reference'}
+REISSUE_FOR = {'amount', 'payment_date', 'account'}
 LABELS = {
     'amount': 'Amount', 'payment_date': 'Date', 'account': 'Account',
     'transaction_reference': 'Reference', 'notes': 'Note',
@@ -48,12 +34,13 @@ LABELS = {
 Status = PaymentChange.Status
 
 
-def can_edit(user):
-    return can(user, EDIT)
+def can_decide(actor, change):
+    return can(actor, APPROVE) and actor.pk != change.requested_by_id
 
 
-def can_ask(user):
-    return can(user, ASK)
+def _check_decider(actor, change):
+    if not can_decide(actor, change):
+        raise PermissionDenied('Only another authorized person can decide this correction.')
 
 
 # ---------------------------------------------------------------- values
@@ -67,6 +54,13 @@ def _value(payment, field):
     if field == 'payment_date':
         return value.isoformat() if value else None
     return value or None
+
+
+def _snapshot(payment):
+    return {
+        'id': payment.pk, 'status': payment.status, 'payment_method': payment.payment_method,
+        **{field: _value(payment, field) for field in FIELDS},
+    }
 
 
 def _new_value(field, value):
@@ -96,8 +90,7 @@ def _diff(payment, data):
             before[field], after[field] = old, new
     if 'account' in after:
         before['account_name'] = payment.account_name
-        account = PaymentAccount.objects.filter(pk=after['account']).first()
-        after['account_name'] = account.name if account else ''
+        after['account_name'] = data['account'].name
     return before, after
 
 
@@ -111,7 +104,7 @@ def _date_text(value):
     from django.utils.dateparse import parse_datetime
 
     moment = parse_datetime(value) if value else None
-    return timezone.localtime(moment).strftime('%-d %b %Y') if moment else '–'
+    return timezone.localtime(moment).strftime('%-d %b %Y, %H:%M') if moment else '–'
 
 
 def summary(before, after):
@@ -155,14 +148,9 @@ def check(payment, after):
     if 'amount' in after:
         new = Decimal(after['amount'])
         enrollment = payment.enrollment
-        left = Decimal(enrollment.remaining_amount)
-        if payment.status == Payment.Status.SUCCESSFUL:
-            left += payment.amount
-        left -= enrollment.payments.filter(status=Payment.Status.PENDING).exclude(pk=payment.pk).aggregate(
-            total=Sum('amount'),
-        )['total'] or 0
-        if new > left:
-            raise ValidationError({'amount': [f'This is more than what is left to pay ({_npr(max(left, 0))}). Check the amount.']})
+        refusal = services.payment_refusal(enrollment, new, leave_out=payment)
+        if refusal:
+            raise ValidationError({'amount': [refusal]})
         if payment.status == Payment.Status.SUCCESSFUL:
             paid_after = Decimal(enrollment.total_paid) - payment.amount + new
             if paid_after < enrollment.refunds_total:
@@ -175,30 +163,32 @@ def check(payment, after):
 # ---------------------------------------------------------------- actions
 
 
-def _lock(payment):
-    return Payment._base_manager.select_for_update().select_related('enrollment').get(pk=payment.pk)
+def _lock_payment(pk):
+    # Lock payment before enrollment and request, including in void/delete.
+    payment = Payment.objects.select_for_update(of=('self',)).filter(pk=pk).first()
+    if payment:
+        payment.enrollment = services._lock(payment.enrollment)
+    return payment
 
 
 @transaction.atomic
 def ask(payment, *, data, reason, actor):
-    """Edit the payment, at once with lead.change_payment, else ask for it."""
-    direct = can_edit(actor)
-    if not direct and not can_ask(actor):
-        raise PermissionDenied('You can’t edit payments or ask for an edit.')
-    payment = _lock(payment)
+    if not can(actor, ASK):
+        raise PermissionDenied('You can’t request payment corrections.')
+    payment = _lock_payment(payment.pk)
+    if payment is None:
+        raise services.ActionRefused('This payment no longer exists.')
     before, after = _diff(payment, data)
     if not after:
         raise ValidationError('Nothing changed. Change a value first.')
-    if PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).exists():
-        raise ValidationError('An edit of this payment is already waiting. Approve or reject it first.')
+    if PaymentChange.objects.filter(payment=payment, status=Status.PENDING).exists():
+        raise ValidationError('A correction of this payment is already waiting.')
     check(payment, after)
     change = PaymentChange.objects.create(
-        payment=payment, before=before, after=after, reason=reason.strip(), requested_by=actor,
+        payment=payment, enrollment=payment.enrollment, snapshot=_snapshot(payment),
+        before=before, after=after, reason=reason.strip(), requested_by=actor,
     )
-    if direct:
-        _apply(change, payment, actor)
-    else:
-        transaction.on_commit(lambda: _notify_approvers(change))
+    transaction.on_commit(lambda: _notify_approvers(change))
     return change
 
 
@@ -222,63 +212,59 @@ def _apply(change, payment, actor):
     change.decided_at = timezone.now()
     change.save(update_fields=['status', 'decided_by', 'decided_at'])
 
-    lines = summary(change.before, after)
-    asked = ''
-    if change.requested_by_id and change.requested_by_id != actor.pk:
-        asked = f' Asked by {change.requested_by.name}.'
+    requester = change.requested_by.name if change.requested_by else 'Deleted user'
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
-        action=EnrollmentHistory.Action.EDIT_PAYMENT,
-        reason=f'{"; ".join(lines)}. {change.reason}{asked}',
+        action=EnrollmentHistory.Action.CORRECT_PAYMENT,
+        reason=f'{change.reason} · Asked by {requester} · Approved by {actor.name}',
         performed_by=actor,
-        before={'payment': payment.id, **change.before},
-        after={'payment': payment.id, **after},
+        before={'payment_id': payment.pk, **change.before},
+        after={'payment_id': payment.pk, **after},
     )
-    if payment.status == Payment.Status.SUCCESSFUL and ON_RECEIPT & set(after):
-        _new_receipt(payment, reason=change.reason, actor=actor)
+    if payment.status == Payment.Status.SUCCESSFUL and REISSUE_FOR.intersection(after):
+        from apps.invoices.services import cancel_invoice
+
+        for receipt in payment.invoices.filter(status='active'):
+            cancel_invoice(receipt, reason=f'Payment corrected: {change.reason}', user=actor)
+        services.reissue_receipt(payment, user=actor)
 
 
-def _new_receipt(payment, *, reason, actor):
-    from apps.invoices.services import cancel_invoice
-    from apps.lead.emails import invoice_again
-    from apps.lead.services import _make_receipt
-
-    for receipt in payment.invoices.filter(status='active'):
-        cancel_invoice(receipt, reason=f'Payment edited: {reason}', user=actor)
-    invoice_again(_make_receipt(payment, user=actor), user=actor)
+def mark_outdated(payment):
+    """Called while holding the payment lock in void and permanent delete."""
+    PaymentChange.objects.filter(payment=payment, status=Status.PENDING).update(status=Status.OUTDATED)
 
 
 def _pending(change):
-    change = PaymentChange._base_manager.select_for_update().get(pk=change.pk)
+    change = PaymentChange.objects.select_for_update(of=('self',)).get(pk=change.pk)
     if change.status != Status.PENDING:
-        raise ValidationError(f'This edit was already {change.get_status_display().lower()}.')
+        raise ValidationError(f'This correction is already {change.get_status_display().lower()}.')
     return change
 
 
-@transaction.atomic
 def approve(change, *, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t approve payment edits.')
-    change = _pending(change)
-    payment = _lock(change.payment)
-    for field, old in change.before.items():
-        if field != 'account_name' and _value(payment, field) != old:
-            raise ValidationError('The payment changed since this was asked. Reject it and ask again.')
-    check(payment, change.after)
-    _apply(change, payment, actor)
-    transaction.on_commit(lambda: _notify_requester(change))
-    return change
+    _check_decider(actor, change)
+    with transaction.atomic():
+        payment = _lock_payment(change.payment_id)
+        change = _pending(change)
+        if payment is not None and _snapshot(payment) == change.snapshot:
+            check(payment, change.after)
+            _apply(change, payment, actor)
+            transaction.on_commit(lambda: _notify_requester(change))
+            return change
+        change.status = Status.OUTDATED
+        change.save(update_fields=['status'])
+    # Raising inside atomic would roll back the Outdated transition.
+    raise services.ActionRefused('The payment changed since this correction was requested. Request it again.')
 
 
 @transaction.atomic
 def reject(change, *, reason, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t reject payment edits.')
     change = _pending(change)
+    _check_decider(actor, change)
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
-    change.reject_reason = (reason or '').strip()
+    change.reject_reason = reason.strip()
     change.save(update_fields=['status', 'decided_by', 'decided_at', 'reject_reason'])
     transaction.on_commit(lambda: _notify_requester(change))
     return change
@@ -288,7 +274,7 @@ def reject(change, *, reason, actor):
 def cancel(change, *, actor):
     change = _pending(change)
     if change.requested_by_id != actor.pk:
-        raise PermissionDenied('Only the person who asked can cancel this edit.')
+        raise PermissionDenied('Only the requester can withdraw this correction.')
     change.status = Status.CANCELLED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -300,18 +286,18 @@ def cancel(change, *, actor):
 
 
 def _workspace_id(change):
-    return change.payment.enrollment.course.workspace_id
+    return change.enrollment.course.workspace_id
 
 
 def _link(change):
-    return f'/leads/{change.payment.enrollment.lead_id}?enrollment={change.payment.enrollment_id}'
+    return f'/leads/{change.enrollment.lead_id}?enrollment={change.enrollment_id}'
 
 
 def approvers(change):
-    """Active users who can approve the edit and open its workspace: the super admin and holders of the edit right."""
+    """Active approvers who can open this workspace, excluding the requester."""
     from apps.workspace.access import can_open_q
 
-    perm = Permission.objects.filter(content_type__app_label='lead', codename='change_payment').first()
+    perm = Permission.objects.filter(content_type__app_label='lead', codename=APPROVE.split('.')[1]).first()
     who = Q(is_superuser=True)
     if perm is not None:
         who |= Q(user_permissions=perm) | Q(groups__permissions=perm)
@@ -322,36 +308,36 @@ def approvers(change):
 
 def _notify_approvers(change):
     change = PaymentChange._base_manager.select_related(
-        'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by',
+        'enrollment__lead', 'enrollment__course', 'requested_by',
     ).get(pk=change.pk)
-    lead = change.payment.enrollment.lead
+    lead = change.enrollment.lead
     who = change.requested_by.name if change.requested_by else 'Someone'
     for user in approvers(change):
         Notification._base_manager.create(
             workspace_id=_workspace_id(change),
             recipient=user,
-            title='Payment edit to approve',
-            message=f'{who} asked to edit a payment of {lead.display_name}: '
+            title='Payment correction to review',
+            message=f'{who} requested a correction for {lead.display_name}: '
                     f'{"; ".join(summary(change.before, change.after))}. Reason: {change.reason}',
-            link=_link(change),
+            link='/payment-corrections',
         )
 
 
 def _notify_requester(change):
     change = PaymentChange._base_manager.select_related(
-        'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
+        'enrollment__lead', 'enrollment__course', 'requested_by', 'decided_by',
     ).get(pk=change.pk)
     if change.requested_by is None or change.requested_by_id == change.decided_by_id:
         return
-    lead = change.payment.enrollment.lead
+    lead = change.enrollment.lead
     decided = 'approved and applied' if change.status == Status.APPROVED else 'rejected'
-    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your edit of a payment of {lead.display_name}.'
+    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your payment correction for {lead.display_name}.'
     if change.reject_reason:
         message += f' Reason: {change.reject_reason}'
     Notification._base_manager.create(
         workspace_id=_workspace_id(change),
         recipient=change.requested_by,
-        title=f'Payment edit {"approved" if change.status == Status.APPROVED else "rejected"}',
+        title=f'Payment correction {"approved" if change.status == Status.APPROVED else "rejected"}',
         message=message,
         link=_link(change),
     )
@@ -360,8 +346,8 @@ def _notify_requester(change):
 # ---------------------------------------------------------------- API
 
 
-class EditPaymentSerializer(serializers.Serializer):
-    """POST …/payments/{id}/edit/: only the fields to change, and a reason."""
+class EditPaymentSerializer(PaymentValidationMixin, serializers.Serializer):
+    """POST …/payments/{id}/request-change/: only the fields to change, and a reason."""
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
     payment_date = serializers.DateTimeField(required=False)
     account = serializers.PrimaryKeyRelatedField(queryset=PaymentAccount.objects.all(), required=False)
@@ -369,25 +355,19 @@ class EditPaymentSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     reason = serializers.CharField(allow_blank=True)
 
-    def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError('Amount must be more than 0.')
-        return value
-
     def validate_reason(self, value):
         if not value.strip():
-            raise serializers.ValidationError('Say why the payment is edited.')
+            raise serializers.ValidationError('Say why the payment needs correcting.')
         return value.strip()
 
 
 class PaymentChangeSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
-    enrollment = serializers.IntegerField(source='payment.enrollment_id', read_only=True)
-    lead = serializers.IntegerField(source='payment.enrollment.lead_id', read_only=True)
-    lead_name = serializers.CharField(source='payment.enrollment.lead.display_name', read_only=True)
-    course_name = serializers.CharField(source='payment.enrollment.course.name', read_only=True)
-    payment_amount = serializers.DecimalField(source='payment.amount', max_digits=12, decimal_places=2, read_only=True)
-    payment_status = serializers.CharField(source='payment.status', read_only=True)
+    lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
+    lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
+    course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
+    payment_amount = serializers.DecimalField(source='payment.amount', max_digits=12, decimal_places=2, read_only=True, default=None)
+    payment_status = serializers.CharField(source='payment.status', read_only=True, default=None)
     requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
     decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
     summary = serializers.SerializerMethodField()
@@ -412,17 +392,19 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_edit(self._user())
+        return change.status == Status.PENDING and can_decide(self._user(), change)
 
     def get_can_cancel(self, change):
         user = self._user()
         return change.status == Status.PENDING and user is not None and change.requested_by_id == user.pk
 
 
-def pending_change_of(payment):
+def pending_change_of(payment, user):
     """The edit waiting on a payment, short, or None. Uses the prefetch when there is one."""
     for change in payment.changes.all():
         if change.status == Status.PENDING:
+            if not can_decide(user, change) and (not user or user.pk != change.requested_by_id):
+                return {'id': change.pk, 'summary': []}
             return {
                 'id': change.id, 'after': change.after, 'summary': summary(change.before, change.after),
                 'reason': change.reason, 'requested_by': change.requested_by_id,
@@ -439,8 +421,8 @@ def edit_count_of(payment):
 class PaymentChangeFilter(filters.FilterSet):
     status = filters.ChoiceFilter(choices=Status.choices)
     payment = filters.NumberFilter(field_name='payment_id')
-    enrollment = filters.NumberFilter(field_name='payment__enrollment_id')
-    lead = filters.NumberFilter(field_name='payment__enrollment__lead_id')
+    enrollment = filters.NumberFilter(field_name='enrollment_id')
+    lead = filters.NumberFilter(field_name='enrollment__lead_id')
     mine = filters.BooleanFilter(method='filter_mine')
 
     class Meta:
@@ -454,24 +436,32 @@ class PaymentChangeFilter(filters.FilterSet):
 
 
 class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    """Payment edits: the ones waiting and the record of past ones.
-
-    GET  payment-changes/?status=pending&lead=&enrollment=&payment=&mine=true
-    POST payment-changes/{id}/approve/   (lead.change_payment) applies it
-    POST payment-changes/{id}/reject/    (lead.change_payment) {"reason": "..."}
-    POST payment-changes/{id}/cancel/    the person who asked, while it waits
-    """
-    read_perm = 'lead.view_payment'
+    """The inbox requires approval rights. Payment history and own requests are narrower reads."""
+    read_perm = APPROVE
     serializer_class = PaymentChangeSerializer
     pagination_class = CustomPagination
     filter_backends = [filters.DjangoFilterBackend]
     filterset_class = PaymentChangeFilter
     permission_classes = [IsAuthenticated]
 
+    def read_right(self):
+        params = self.request.query_params
+        if self.action == 'list' and (params.get('mine') == 'true' or params.get('payment')):
+            return ('lead.view_payment', ASK, APPROVE)
+        return super().read_right()
+
     def get_queryset(self):
-        return PaymentChange.objects.select_related(
-            'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
+        rows = PaymentChange.objects.select_related(
+            'payment', 'enrollment__lead', 'enrollment__course', 'requested_by', 'decided_by',
         )
+        if self.action == 'list' and not can(self.request.user, APPROVE):
+            # Enforce scope here independently of the optional filter backend.
+            mine = Q(requested_by=self.request.user)
+            payment = self.request.query_params.get('payment')
+            if payment and payment.isdecimal() and len(payment) <= 18 and can(self.request.user, 'lead.view_payment'):
+                return rows.filter(mine | Q(status=Status.APPROVED), payment_id=int(payment))
+            return rows.filter(mine)
+        return rows
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)
@@ -483,8 +473,10 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
 
     @action(detail=True, methods=['post'])
     def reject(self, request, *args, **kwargs):
-        reason = request.data.get('reason') if hasattr(request.data, 'get') else ''
-        return self._reply(reject(self.get_object(), reason=reason, actor=request.user))
+        change = self.get_object()
+        body = ReasonSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        return self._reply(reject(change, reason=body.validated_data['reason'], actor=request.user))
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, *args, **kwargs):
@@ -492,13 +484,8 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
 
 
 def edit_reply(change, payment_data, request):
-    """The answer to POST …/payments/{id}/edit/: 200 when applied, 202 when it waits."""
-    applied = change.status == Status.APPROVED
-    return Response(
-        {
-            'applied': applied,
-            'change': PaymentChangeSerializer(change, context={'request': request}).data,
-            'payment': payment_data,
-        },
-        status=status.HTTP_200_OK if applied else status.HTTP_202_ACCEPTED,
-    )
+    return Response({
+        'applied': False,
+        'change': PaymentChangeSerializer(change, context={'request': request}).data,
+        'payment': payment_data,
+    }, status=status.HTTP_202_ACCEPTED)
