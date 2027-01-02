@@ -172,6 +172,7 @@ def delete_payment(payment, *, reason, user):
     from apps.global_config.models import EmailLog
     from apps.invoices.models import Invoice
     from apps.lead.models import EnrollmentHistory, OnlinePayment, Payment
+    from apps.lead.payment_changes import outdate
 
     reason = (reason or '').strip()
     if not reason:
@@ -193,6 +194,7 @@ def delete_payment(payment, *, reason, user):
         'receipts': receipt_numbers,
         'balance': str(balance_before),
     }
+    outdate(payment)  # a correction still waiting stays for the record, without its payment
     Payment._base_manager.filter(pk=payment.pk).delete()
     EnrollmentHistory.record(
         enrollment=enrollment,

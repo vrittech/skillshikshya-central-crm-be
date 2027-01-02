@@ -831,8 +831,9 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
 
     A payment can't be more than what is left to pay, so a typo (100000 for
     10000) is caught before a receipt goes to the student. With pending_too,
-    payments still pending count as on their way; leave_out is a pending
-    payment being confirmed now.
+    payments still pending count as on their way; leave_out is a payment being
+    confirmed or corrected now: its current amount counts as not paid, whether
+    it is pending or successful.
     """
     if enrollment.ledger_repeat:
         return 'This is a repeat seat of someone who enrolled before the CRM: it takes no payments.'
@@ -845,6 +846,8 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     if enrollment.join_type == JoinType.OTJ:
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
+    if leave_out is not None and leave_out.status == Payment.Status.SUCCESSFUL:
+        left += leave_out.amount  # remaining_amount already took it off
     if pending_too:
         pending = enrollment.payments.filter(status=Payment.Status.PENDING)
         if leave_out is not None:
@@ -1108,6 +1111,9 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    from apps.lead.payment_changes import outdate
+
+    outdate(payment)
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,
