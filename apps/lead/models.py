@@ -956,6 +956,13 @@ class Enrollment(models.Model):
     def is_full_paid(self):
         return self.remaining_amount <= 0
 
+    @property
+    def pending_total(self):
+        """Payments still pending. Uses the prefetch cache when the view loaded it."""
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == Payment.Status.PENDING),
+            Decimal('0'),
+        )
 
 class PaymentAccount(models.Model):
     """Where money is received: a bank account, a wallet or cash. Set on Settings."""
