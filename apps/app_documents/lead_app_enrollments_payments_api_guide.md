@@ -210,27 +210,82 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-correction/` | Ask to correct a payment (waits for approval) | `lead.change_payment` permission |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+> **A payment is never edited directly.** `PATCH`/`PUT` on a payment is not supported: to change a wrong amount, date, account, reference or note, ask for a correction (below), which a different person approves. See [Payment corrections](#payment-corrections).
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+## Payment corrections
+
+A payment's amount, date, account, reference or note is changed through a two-person
+correction, modelled on the sign-in email change (`account.email_change`). One person
+asks, a different person approves; nobody can decide their own request.
+
+| Method | Endpoint | Description | Access |
+|--------|----------|-------------|--------|
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-correction/` | Ask for a correction | `lead.change_payment` |
+| GET | `/api/payment-changes/` | List corrections (the inbox) | `lead.view_payment` |
+| GET | `/api/payment-changes/waiting-count/` | `{ "count": n }` for the menu badge | `lead.view_payment` |
+| POST | `/api/payment-changes/{id}/approve/` | Approve and apply a waiting correction | `lead.approve_paymentchangerequest` |
+| POST | `/api/payment-changes/{id}/reject/` | Reject a waiting correction (reason required) | `lead.approve_paymentchangerequest` |
+| POST | `/api/payment-changes/{id}/cancel/` | Withdraw a waiting correction | the requester |
+
+### POST `…/payments/{id}/request-correction/`
+
+Send only the fields that change, and a `reason`. Changeable: `amount`, `payment_date`,
+`account`, `transaction_reference`, `notes`.
 
 **Request:**
 ```json
 {
     "amount": "21000.00",
-    "status": "successful"
+    "reason": "Counted the cash again: 21,000, not 20,000."
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `202 Accepted`** (it now waits for approval):
+```json
+{
+    "applied": false,
+    "change": {
+        "id": 12,
+        "status": "pending",
+        "summary": ["Amount: NPR 20,000 → NPR 21,000"],
+        "before": {"amount": "20000.00"},
+        "after": {"amount": "21000.00"},
+        "reason": "Counted the cash again: 21,000, not 20,000.",
+        "requested_by_name": "Sita Rai"
+    },
+    "payment": { "…": "the payment, unchanged until approval" }
+}
+```
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+**Refused — `400 Bad Request`** when nothing changed, the amount is more than what is
+left to pay (counting this payment and other pending payments), a correction is already
+waiting, or the payment is voided/failed/refunded/online. Field errors come back on the
+field (e.g. `{"amount": ["This is more than what is left to pay (NPR 25,000). Check the amount."]}`).
+
+### GET `/api/payment-changes/`
+
+Query params: `status` (`pending`·`approved`·`rejected`·`cancelled`·`outdated`),
+`mine=true` (only mine), `lead`, `enrollment`, `payment`, `page`, `page_size`.
+Scoped to the current workspace; a request from another workspace is `404`. Users
+without `lead.approve_paymentchangerequest` see only their own requests.
+
+### POST `/api/payment-changes/{id}/approve/`
+
+Applied in one transaction: the payment changes, an enrollment history row
+(“Payment corrected”) records the before/after and both people's names, and when the
+amount or date changes the old receipt is cancelled and a new one is issued and emailed.
+
+- Refused `403` if you are the requester (two different people, always) or lack the right.
+- Refused `400` and the request becomes **`outdated`** if the payment changed, was voided
+  or deleted since the request was made, or if the amount is now more than what is left to pay.
+- `404` for a request in another workspace.
+
+### POST `/api/payment-changes/{id}/reject/`
+
+Body: `{ "reason": "…" }` (required). `403` for the requester or without the right.
 
 ### Model Fields
 
