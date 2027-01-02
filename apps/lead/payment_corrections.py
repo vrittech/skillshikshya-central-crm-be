@@ -358,6 +358,31 @@ def waiting_correction_of(payment):
     return None
 
 
+def rejected_correction_of(payment, user):
+    """The user's own correction of a payment when it was rejected, with why, or None.
+
+    Only who asked gets it: the list of corrections is for those who decide them.
+    It is gone once a newer correction waits or was decided another way; a
+    withdrawn one doesn't count. Uses the prefetch when there is one.
+    """
+    if user is None:
+        return None
+    for correction in payment.corrections.all():  # newest first
+        if correction.status == Status.REJECTED:
+            if correction.requested_by_id == user.pk:
+                return {
+                    'id': correction.id,
+                    'summary': payment_edits.summary(*changes(correction)),
+                    'reason': correction.reason,
+                    'reject_reason': correction.reject_reason,
+                    'decided_by_name': correction.decided_by.name if correction.decided_by else None,
+                    'decided_at': correction.decided_at,
+                }
+        elif correction.status != Status.WITHDRAWN:
+            return None
+    return None
+
+
 class PaymentChangeRequestFilter(filters.FilterSet):
     status = filters.ChoiceFilter(choices=Status.choices)
     lead = filters.NumberFilter(field_name='enrollment__lead_id')
