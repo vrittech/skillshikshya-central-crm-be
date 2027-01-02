@@ -352,6 +352,7 @@ class GlobalCallFilter(django_filters.FilterSet):
     date_to = django_filters.DateFilter(field_name='call_timestamp', lookup_expr='date__lte')
     created_by = django_filters.NumberFilter(field_name='created_by')
     student = django_filters.NumberFilter(field_name='lead__students')
+    branch_id = django_filters.NumberFilter(field_name='branch')
 
     class Meta:
         model = LeadCall

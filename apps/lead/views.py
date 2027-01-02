@@ -1,9 +1,12 @@
+import csv
+import io
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -61,11 +64,13 @@ from apps.lead.filters import (
     LeadCourseInterestFilter, EnrollmentFilter, PaymentFilter,
     LeadCallFilter, LeadActivityFilter, FollowUpFilter, LeadDocumentFilter,
     NotificationFilter,
-    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter,
+    GlobalEnrollmentFilter, GlobalPaymentFilter, GlobalCallFilter, TeamsLicenceFilter, NEPAL,
 )
 from apps.global_config.pagination import CustomPagination
 from apps.workspace.context import current_workspace_id
-from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
+from apps.global_config.permissions import (
+    IsStaffOrHasPermission, OPEN, ReadRights, can, is_super_admin, needs, needs_any,
+)
 from apps.lead.followup_owner import check_owner, record, snapshot
 from apps.lead.followup_time import reminder_for
 
@@ -1433,6 +1438,82 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         return Response({'count': totals['count'], 'successful_total': str(totals['successful'])})
 
 
+CALLS_EXPORT_HEADERS = [
+    'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+    'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+]
+
+
+def _csv_safe(value):
+    text = '' if value is None else str(value)
+    if text and text[0] in ('=', '+', '-', '@'):
+        return "'" + text
+    return text
+
+
+def _calls_export_rows(queryset):
+    from apps.callminutes.utils import format_duration
+
+    yield CALLS_EXPORT_HEADERS
+    for call in queryset.iterator(chunk_size=500):
+        yield [
+            _csv_safe(call.call_timestamp.astimezone(NEPAL).strftime('%Y-%m-%d %H:%M:%S')),
+            _csv_safe(call.get_direction_display()),
+            _csv_safe(call.lead.display_name),
+            _csv_safe(call.lead.reference_number or ''),
+            _csv_safe(call.phone_number or ''),
+            _csv_safe(call.caller or ''),
+            _csv_safe(call.created_by.name if call.created_by_id else ''),
+            _csv_safe(format_duration(call.duration_seconds)),
+            call.duration_seconds,
+            _csv_safe(call.outcome or ''),
+            _csv_safe(call.notes or ''),
+            _csv_safe(call.recording_url or ''),
+        ]
+
+
+def _calls_csv_response(rows, filename):
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    # The byte order mark tells Excel the file is UTF-8, so Nepali text shows.
+    response.write('﻿')
+    writer = csv.writer(response)
+    for row in rows:
+        writer.writerow(row)
+    return response
+
+
+def _calls_xlsx_response(rows, filename):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet('Calls')
+    sheet.freeze_panes = 'A2'
+    for i, header in enumerate(CALLS_EXPORT_HEADERS, start=1):
+        sheet.column_dimensions[get_column_letter(i)].width = max(12, min(40, len(header) + 6))
+    for n, row in enumerate(rows):
+        if n == 0:
+            cells = []
+            for value in row:
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.font = Font(bold=True)
+                cells.append(cell)
+            sheet.append(cells)
+        else:
+            sheet.append([float(v) if isinstance(v, Decimal) else v for v in row])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    response = HttpResponse(
+        buffer.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
+
+
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
@@ -1449,17 +1530,73 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ordering = ['-call_timestamp']
 
     def get_queryset(self):
-        return LeadCall.objects.select_related(
+        queryset = LeadCall.objects.select_related(
             'lead', 'created_by', 'recording',
         )
+        if is_super_admin(self.request.user):
+            return queryset
+        # A regular user only sees calls logged in their own branch. Someone
+        # without a branch sees nothing, so the default is the narrower one.
+        branch_id = getattr(self.request.user, 'branch_id', None)
+        if branch_id is None:
+            return queryset.none()
+        return queryset.filter(branch_id=branch_id)
+
+    @action(detail=False, methods=['get'])
+    def team(self, request):
+        """Callers behind the visible calls: count, talk time and average."""
+        calls = self.filter_queryset(self.get_queryset()).order_by()
+        rows = list(
+            calls.values('created_by')
+            .annotate(
+                calls=Count('id'),
+                talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            )
+            .order_by('-calls', '-talk_seconds')
+        )
+        user_model = get_user_model()
+        users = {
+            user.id: user
+            for user in user_model.objects.filter(
+                pk__in=[row['created_by'] for row in rows if row['created_by']]
+            )
+        }
+        result = []
+        for row in rows:
+            user = users.get(row['created_by']) if row['created_by'] else None
+            result.append({
+                'created_by': row['created_by'],
+                'user_name': (
+                    user.name if user
+                    else ('Unassigned' if row['created_by'] is None else str(row['created_by']))
+                ),
+                'calls': row['calls'],
+                'talk_seconds': row['talk_seconds'] or 0,
+                'average_seconds': round(row['talk_seconds'] / row['calls']) if row['calls'] else 0,
+            })
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='export_csv')
+    def export_csv(self, request):
+        """The visible calls (same filters), as CSV, or Excel with ?file_type=xlsx."""
+        queryset = self.filter_queryset(self.get_queryset())
+        file_type = request.query_params.get('file_type', 'csv')
+        if file_type not in ('csv', 'xlsx'):
+            file_type = 'csv'
+        filename = f"calls-{timezone.now().astimezone(NEPAL).strftime('%Y-%m-%d')}.{file_type}"
+        rows = _calls_export_rows(queryset)
+        if file_type == 'xlsx':
+            return _calls_xlsx_response(rows, filename)
+        return _calls_csv_response(rows, filename)
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick: count, talk time, in/out, rate, daily."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
@@ -1467,6 +1604,19 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
+        totals['connection_rate'] = (
+            round(totals['connected'] / totals['calls'] * 100, 1) if totals['calls'] else 0
+        )
+        # Days are Nepal dates, not UTC dates.
+        totals['daily'] = [
+            {'day': row['day'].isoformat(), 'calls': row['calls']}
+            for row in (
+                calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+                .values('day')
+                .annotate(calls=Count('id'))
+                .order_by('day')
+            )
+        ]
         return Response(totals)
 
     def get_permissions(self):

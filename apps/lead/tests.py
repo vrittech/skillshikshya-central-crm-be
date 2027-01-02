@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
+import csv
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -17,7 +18,7 @@ from apps.invoices.models import Invoice
 from apps.lead.models import (
     Adjustment, Lead, Enrollment, Payment, EnrollmentHistory, Placement, PaymentPlan,
     Installment, FollowUp, ReminderConfig, ReminderLog, TeamsAccount, TeamsLicence, LeadCourseInterest,
-    EnquiryStageChange, LeadSource, VoiceNote,
+    EnquiryStageChange, LeadCall, LeadSource, VoiceNote,
 )
 from apps.lead import services
 from apps.lead.followup_time import NEPAL
@@ -284,14 +285,42 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
+        recent_day = self.recent_call.call_timestamp.astimezone(NEPAL).date().isoformat()
+        old_day = self.old_call.call_timestamp.astimezone(NEPAL).date().isoformat()
         self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
+            'calls': 3, 'talk_seconds': 330, 'connected': 2, 'inbound': 1,
+            'outbound': 2, 'leads': 2, 'average_seconds': 110,
+            'connection_rate': 66.7,
+            'daily': sorted(
+                [
+                    {'day': old_day, 'calls': 1},
+                    {'day': recent_day, 'calls': 2},
+                ],
+                key=lambda row: row['day'],
+            ),
         })
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
         self.assertEqual((data['calls'], data['average_seconds']), (0, 0))
+        self.assertEqual((data['connected'], data['connection_rate'], data['daily']), (0, 0, []))
+
+    def test_summary_daily_uses_nepal_dates_not_utc(self):
+        before = datetime(2026, 6, 15, 23, 59, tzinfo=NEPAL)
+        after = datetime(2026, 6, 16, 0, 1, tzinfo=NEPAL)
+        for when in (before, after):
+            LeadCall.objects.create(
+                lead=self.lead, call_timestamp=when, direction='outbound',
+                caller='Counselor Nine', phone_number='9811111111',
+                duration_seconds=60, created_by=self.counselor, branch=self.branch,
+            )
+        daily = {
+            row['day']: row['calls']
+            for row in self.client.get('/api/calls/summary/').data['daily']
+        }
+        # The second call is 2026-06-15 18:31 UTC, so a UTC grouping would merge them.
+        self.assertEqual(daily['2026-06-15'], 1)
+        self.assertEqual(daily['2026-06-16'], 1)
 
     def test_search(self):
         response = self.client.get('/api/calls/?search=Counselor Nine')
@@ -299,20 +328,236 @@ class GlobalCallListTests(APITestCase):
         search_lead = self.client.get('/api/calls/?search=Call Person')
         self.assertEqual(search_lead.data['count'], 2)
 
-    def test_a_user_of_another_branch_sees_every_call(self):
+    def test_a_user_of_another_branch_sees_only_own_branch(self):
         from apps.branch.models import Branch
         other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(
+            full_name='Other Branch Person', phone='9811111113', branch=other_branch,
+        )
+        other_call = LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other Branch', phone_number='9811111113',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
         other_user = User.objects.create_user(
-            email='br@test.com', name='BR User', password='x',
-            branch=other_branch,
+            email='br@test.com', name='BR User', password='x', branch=other_branch,
         )
         give_view_rights(other_user)
         self.client.force_authenticate(other_user)
-        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
-        self.assertEqual(
-            [r['id'] for r in response.data['results']], [self.recent_call.id, self.old_call.id],
+        response = self.client.get('/api/calls/')
+        self.assertEqual([r['id'] for r in response.data['results']], [other_call.id])
+
+    def test_a_user_of_the_same_branch_sees_only_that_branch(self):
+        from apps.branch.models import Branch
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(
+            full_name='Other Branch Person', phone='9811111114', branch=other_branch,
         )
-        self.assertNotIn('branch_name', response.data['results'][0])
+        LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other Branch', phone_number='9811111114',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
+        same_branch_user = User.objects.create_user(
+            email='same@test.com', name='Same User', password='x', branch=self.branch,
+        )
+        give_view_rights(same_branch_user)
+        self.client.force_authenticate(same_branch_user)
+        response = self.client.get('/api/calls/')
+        self.assertEqual(
+            [r['id'] for r in response.data['results']],
+            [self.recent_call.id, self.old_call.id],
+        )
+
+    def test_superuser_sees_calls_from_every_branch(self):
+        from apps.branch.models import Branch
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(
+            full_name='Other Branch Person', phone='9811111115', branch=other_branch,
+        )
+        other_call = LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other Branch', phone_number='9811111115',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
+        response = self.client.get('/api/calls/')
+        self.assertEqual(
+            {r['id'] for r in response.data['results']},
+            {self.recent_call.id, self.old_call.id, other_call.id},
+        )
+
+    def test_team_groups_visible_calls_by_caller(self):
+        response = self.client.get('/api/calls/team/')
+        self.assertEqual(response.status_code, 200)
+        rows = {row['created_by']: row for row in response.data}
+        self.assertEqual(rows[self.counselor.id]['calls'], 1)
+        self.assertEqual(rows[self.counselor.id]['talk_seconds'], 270)
+        self.assertEqual(rows[self.admin.id]['calls'], 1)
+        self.assertEqual(rows[self.admin.id]['talk_seconds'], 60)
+        self.assertEqual(
+            [row['created_by'] for row in response.data],
+            [self.counselor.id, self.admin.id],
+        )
+
+    def test_team_respects_filters(self):
+        response = self.client.get('/api/calls/team/', {'direction': 'inbound'})
+        self.assertEqual(response.status_code, 200)
+        rows = {row['created_by']: row for row in response.data}
+        self.assertEqual(list(rows), [self.admin.id])
+        self.assertEqual(rows[self.admin.id]['talk_seconds'], 60)
+
+    def test_export_csv_matches_the_list_filters(self):
+        response = self.client.get('/api/calls/export_csv/', {'direction': 'inbound'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Disposition'].startswith('attachment; filename="calls-'))
+        text = response.content.decode('utf-8-sig')
+        self.assertIn('Call Person', text)
+        self.assertIn('Inbound', text)
+        self.assertNotIn('Outbound', text)
+
+    def test_export_xlsx_matches_the_list_filters(self):
+        response = self.client.get('/api/calls/export_csv/', {'direction': 'inbound', 'file_type': 'xlsx'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response['Content-Type'].startswith(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            )
+        )
+        from openpyxl import load_workbook
+        book = load_workbook(BytesIO(response.content))
+        sheet = book.active
+        self.assertEqual(sheet.max_row, 2)  # header + the one inbound call
+        from apps.lead.filters import NEPAL
+        expected = self.old_call.call_timestamp.astimezone(NEPAL).strftime('%Y-%m-%d %H:%M:%S')
+        self.assertEqual(sheet['A2'].value, expected)
+        self.assertEqual(sheet['B2'].value, 'Inbound')
+        self.assertEqual(sheet['H2'].value, '01:00')
+
+    def test_list_summary_export_use_a_fixed_query_count(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from django.utils import timezone as tz
+
+        def query_count(path, params=None):
+            with CaptureQueriesContext(connection) as captured:
+                response = self.client.get(path, params or {})
+                self.assertEqual(response.status_code, 200)
+            return len(captured.captured_queries)
+
+        baseline_list = query_count('/api/calls/', {'page_size': 100})
+        baseline_summary = query_count('/api/calls/summary/')
+        baseline_export = query_count('/api/calls/export_csv/')
+
+        for index in range(40):
+            LeadCall.objects.create(
+                lead=self.lead,
+                call_timestamp=tz.now() + timedelta(seconds=index),
+                direction='outbound',
+                caller='Extra Counselor',
+                phone_number=f'981111{index:04d}',
+                duration_seconds=30,
+                created_by=self.admin,
+                branch=self.branch,
+            )
+
+        self.assertEqual(query_count('/api/calls/', {'page_size': 100}), baseline_list)
+        self.assertEqual(query_count('/api/calls/summary/'), baseline_summary)
+        self.assertEqual(query_count('/api/calls/export_csv/'), baseline_export)
+
+    def test_export_headers_match_us4(self):
+        response = self.client.get('/api/calls/export_csv/')
+        self.assertEqual(response.status_code, 200)
+        text = response.content.decode('utf-8-sig')
+        rows = list(csv.reader(StringIO(text)))
+        self.assertEqual(rows[0], [
+            'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+            'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
+        ])
+
+    def test_export_formula_injection_is_escaped(self):
+        LeadCall.objects.create(
+            lead=self.lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='=cmd', phone_number='9811111119',
+            duration_seconds=10, notes='@evil', created_by=self.counselor, branch=self.branch,
+            recording_url='https://example.test/x',
+        )
+        response = self.client.get('/api/calls/export_csv/')
+        text = response.content.decode('utf-8-sig')
+        self.assertIn("'=cmd", text)
+        self.assertIn("'@evil", text)
+
+    def test_branch_id_filters_calls_for_staff(self):
+        from apps.branch.models import Branch
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(full_name='Other Branch Person', phone='9811111117', branch=other_branch)
+        other_call = LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other', phone_number='9811111117',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
+        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
+        self.assertEqual([r['id'] for r in response.data['results']], [other_call.id])
+        summary = self.client.get('/api/calls/summary/', {'branch_id': other_branch.id}).data
+        self.assertEqual(summary['calls'], 1)
+
+    def test_superuser_sees_all_branches_by_default(self):
+        from apps.branch.models import Branch
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(full_name='Other Branch Person', phone='9811111118', branch=other_branch)
+        other_call = LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other', phone_number='9811111118',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
+        response = self.client.get('/api/calls/')
+        self.assertIn(other_call.id, [r['id'] for r in response.data['results']])
+
+    def test_non_staff_without_branch_gets_nothing(self):
+        from apps.global_config.testing import give_view_rights
+        user = User.objects.create_user(email='nobranch@test.com', name='No Branch', password='x')
+        give_view_rights(user)
+        self.client.force_authenticate(user)
+        response = self.client.get('/api/calls/')
+        self.assertEqual(response.data['count'], 0)
+        summary = self.client.get('/api/calls/summary/').data
+        self.assertEqual(summary['calls'], 0)
+        self.assertEqual(summary['daily'], [])
+        export = self.client.get('/api/calls/export_csv/')
+        self.assertEqual(export.status_code, 200)
+        self.assertEqual(len(list(csv.reader(StringIO(export.content.decode('utf-8-sig'))))), 1)
+
+    def test_non_staff_branch_cannot_escape_with_branch_id(self):
+        from apps.branch.models import Branch
+        from apps.global_config.testing import give_view_rights
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        own_branch = self.branch
+        user = User.objects.create_user(email='ownbr@test.com', name='Own Branch', password='x', branch=own_branch)
+        give_view_rights(user)
+        self.client.force_authenticate(user)
+        response = self.client.get('/api/calls/', {'branch_id': other_branch.id})
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(response.data['results'], [])
+
+    def test_export_respects_branch_scope(self):
+        from apps.branch.models import Branch
+        other_branch = Branch.objects.create(name='Dharan', code='DHR')
+        other_lead = Lead.objects.create(full_name='Other Branch Person', phone='9811111116', branch=other_branch)
+        LeadCall.objects.create(
+            lead=other_lead, call_timestamp=self.recent_call.call_timestamp,
+            direction='outbound', caller='Other Branch', phone_number='9811111116',
+            duration_seconds=120, created_by=self.counselor, branch=other_branch,
+        )
+        other_user = User.objects.create_user(
+            email='br-export@test.com', name='BR Export User', password='x', branch=other_branch,
+        )
+        from apps.global_config.testing import give_view_rights
+        give_view_rights(other_user)
+        self.client.force_authenticate(other_user)
+        response = self.client.get('/api/calls/export_csv/')
+        self.assertEqual(response.status_code, 200)
+        text = response.content.decode('utf-8-sig')
+        self.assertIn('Other Branch Person', text)
+        self.assertNotIn('Call Person', text)
 
 
 class MoneyCannotBeDeletedTests(APITestCase):
