@@ -68,7 +68,7 @@ class PaymentDecisionBase(MoneyFlowBase):
         )
 
     def waiting_request(self, enrollment, payment, **body):
-        response = self.ask(enrollment, payment.id, **body)
+        response = self.ask(enrollment, getattr(payment, 'pk', payment), **body)
         self.assertEqual(response.status_code, 201, response.data)
         return response.data['id']
 
