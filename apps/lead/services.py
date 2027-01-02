@@ -13,6 +13,7 @@ from rest_framework.exceptions import APIException
 
 from apps.course.models import CourseBatch
 from apps.lead.models import (
+    PaymentChange,
     Adjustment, Enrollment, EnrollmentHistory, Expense, Installment, JoinType, Lead, Payment, PaymentPlan,
     Placement,
 )
@@ -1108,6 +1109,10 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    # A correction still waiting on this payment can no longer be applied.
+    PaymentChange._base_manager.filter(payment=payment, status=PaymentChange.Status.PENDING).update(
+        status=PaymentChange.Status.OUTDATED, decided_at=timezone.now(),
+    )
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,
