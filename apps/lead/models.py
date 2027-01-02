@@ -891,10 +891,22 @@ class Enrollment(models.Model):
     def __str__(self):
         return f'{self.lead.reference_number} → {self.course.name} ({self.status})'
 
+    def _payments_sum(self, status, annotation):
+        """Total of the payments in a status. Uses the sum services.with_payment_sums()
+        added when the view loaded it, so a list has no query per row."""
+        if annotation in self.__dict__:
+            return self.__dict__[annotation]
+        return self.payments.filter(status=status).aggregate(total=Sum('amount'))['total'] or 0
+
     @property
     def total_paid(self):
-        result = self.payments.filter(status='successful').aggregate(Sum('amount'))
-        return result['amount__sum'] or 0
+        return self._payments_sum(Payment.Status.SUCCESSFUL, 'successful_sum')
+
+    @property
+    def pending_total(self):
+        """Payments recorded but not confirmed yet. Not paid, but a new payment
+        can't use this part of remaining_amount (services.payment_refusal)."""
+        return self._payments_sum(Payment.Status.PENDING, 'pending_sum')
 
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
@@ -1048,12 +1060,8 @@ class Payment(models.Model):
 
 
 class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
-
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    """An edit of a payment from before corrections, kept for the record
+    (apps.lead.payment_edits). New ones are a PaymentChangeRequest.
     """
     objects = ByPayment()
 
@@ -1087,6 +1095,74 @@ class PaymentChange(models.Model):
 
     def __str__(self):
         return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+
+
+class PaymentChangeRequest(models.Model):
+    """A correction of a payment that a second person must approve
+    (apps.lead.payment_corrections). Kept for the record.
+
+    original_* are the payment's values when it was asked, requested_* what
+    they become. Fields that don't change have the same value in both.
+    """
+    objects = ByEnrollment()
+
+    class Status(models.TextChoices):
+        WAITING = 'waiting', 'Waiting for approval'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        # The payment was changed, voided or deleted before this was decided.
+        OUTDATED = 'outdated', 'Outdated'
+        WITHDRAWN = 'withdrawn', 'Withdrawn'
+
+    # Emptied when the payment is deleted; the request stays on its enrollment.
+    payment = models.ForeignKey(
+        Payment, on_delete=models.SET_NULL, null=True, blank=True, related_name='corrections',
+    )
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.CASCADE, related_name='payment_corrections')
+    original_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    original_payment_date = models.DateTimeField()
+    # An account can be removed once its payments are moved (services.remove_payment_account),
+    # so its name is kept beside it.
+    original_account = models.ForeignKey(
+        PaymentAccount, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    original_account_name = models.CharField(max_length=100, blank=True, default='')
+    original_transaction_reference = models.CharField(max_length=255, null=True, blank=True)
+    original_notes = models.TextField(null=True, blank=True)
+    requested_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    requested_payment_date = models.DateTimeField()
+    requested_account = models.ForeignKey(
+        PaymentAccount, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    requested_account_name = models.CharField(max_length=100, blank=True, default='')
+    requested_transaction_reference = models.CharField(max_length=255, null=True, blank=True)
+    requested_notes = models.TextField(null=True, blank=True)
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.WAITING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='payment_corrections_requested',
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='payment_corrections_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'payment_change_requests'
+        ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve and reject payment corrections')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['payment'], condition=models.Q(status='waiting'), name='one_waiting_correction_per_payment',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1233,6 +1309,8 @@ class EnrollmentHistory(models.Model):
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
         EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        # Asked for by one person, approved by another (apps.lead.payment_corrections).
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
