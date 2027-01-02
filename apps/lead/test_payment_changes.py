@@ -12,6 +12,7 @@ from apps.course.models import Course
 from apps.global_config.models import EmailLog
 from apps.global_config.testing import give_rights
 from apps.invoices.models import Invoice
+from apps.invoices.services import cancel_invoice
 from apps.lead import payment_changes
 from apps.lead.models import (
     Enrollment, EnrollmentHistory, Lead, Payment, PaymentAccount, PaymentChangeRequest,
@@ -240,6 +241,29 @@ class ApproveTests(CorrectionBase):
             payment_changes.approve(stale, actor=self.admin)
         self.assertEqual(EnrollmentHistory.objects.filter(action='correct_payment').count(), 1)
         self.assertEqual(Invoice.objects.filter(payment=self.payment, status='active').count(), 1)
+
+    def test_approving_locks_payment_enrollment_and_request(self):
+        """What makes the second of two approvers wait. A test in one connection can't show the waiting itself."""
+        change = self.asked(self.payment, amount='3000')
+        with CaptureQueriesContext(connection) as queries:
+            payment_changes.approve(change, actor=self.ram)
+        locked = [q['sql'].split(' FROM ')[1].split()[0].strip('"') for q in queries if 'FOR UPDATE' in q['sql']]
+        self.assertEqual(
+            locked[:3], [m._meta.db_table for m in (Payment, Enrollment, PaymentChangeRequest)], locked,
+        )
+
+    def test_an_account_switched_off_since_is_refused(self):
+        change = self.asked(self.payment, account=self.esewa.pk)
+        PaymentAccount.objects.filter(pk=self.esewa.pk).update(is_active=False)
+        self.refused(self.decide(change, 'approve'), 'switched off')
+        self.payment.refresh_from_db()
+        self.assertNotEqual(self.payment.account, self.esewa)
+        self.assertEqual(self.status_of(change), 'pending')
+
+    def test_a_receipt_cancelled_by_hand_stays_cancelled(self):
+        cancel_invoice(Invoice.objects.get(payment=self.payment), reason='By hand', user=self.admin)
+        self.assertEqual(self.decide(self.asked(self.payment, amount='3000'), 'approve').status_code, 200)
+        self.assertEqual(self.receipts(self.payment), [(5000, 'cancelled')])
 
 
 class OutdatedTests(CorrectionBase):
