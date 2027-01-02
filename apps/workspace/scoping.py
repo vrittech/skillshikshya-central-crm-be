@@ -69,10 +69,6 @@ class ByEnrollment(WorkspaceManager):
     workspace_path = 'enrollment__course__workspace'
 
 
-class ByPayment(WorkspaceManager):
-    workspace_path = 'payment__enrollment__course__workspace'
-
-
 class ByRefundCase(WorkspaceManager):
     workspace_path = 'case__enrollment__course__workspace'
 

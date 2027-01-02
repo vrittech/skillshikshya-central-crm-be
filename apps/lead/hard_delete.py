@@ -14,7 +14,8 @@ does.
   included), their documents and branch moves. The lead stays, not converted
   once nothing live is left.
 - delete_payment(payment): the payment with its receipt and online payment,
-  and a "Payment deleted" history row on the enrollment.
+  and a "Payment deleted" history row on the enrollment. The record of its
+  edits stays; one still waiting becomes outdated.
 - delete_certificate(cert): the certificate. Its PDF is made when asked for,
   never stored, so there is no file to remove.
 
@@ -171,6 +172,7 @@ def delete_payment(payment, *, reason, user):
     from apps.global_config.models import EmailLog
     from apps.invoices.models import Invoice
     from apps.lead.models import EnrollmentHistory, OnlinePayment, Payment
+    from apps.lead.payment_edits import mark_outdated
 
     reason = (reason or '').strip()
     if not reason:
@@ -192,6 +194,7 @@ def delete_payment(payment, *, reason, user):
         'receipts': receipt_numbers,
         'balance': str(balance_before),
     }
+    mark_outdated(payment)
     Payment._base_manager.filter(pk=payment.pk).delete()
     EnrollmentHistory.record(
         enrollment=enrollment,

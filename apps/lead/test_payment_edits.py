@@ -1,17 +1,21 @@
-"""Requirement 20 and US-1, US-4: a payment edit always waits for a different person.
+"""Requirement 20 and US-1, US-3, US-4: a payment edit always waits for a different person,
+and is applied safely or not at all.
 lead.change_payment or lead.add_paymentchange asks; lead.approve_paymentchangerequest decides."""
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.account.models import User
 from apps.course.test_flow_batches import FlowBase
 from apps.global_config.testing import give_rights
 from apps.invoices.models import Invoice
+from apps.lead import payment_edits
 from apps.lead.models import EnrollmentHistory, Notification, Payment, PaymentAccount, PaymentChange
 from apps.workspace.context import default_workspace_id
 from apps.workspace.models import Workspace
@@ -172,15 +176,36 @@ class PaymentEditTests(FlowBase):
         self.assertEqual(row.performed_by, self.approver)
         self.assertIn('Typed 5000, paid 6000', row.reason)
         self.assertIn('Asked by Asker', row.reason)
+        self.assertEqual(row.get_action_display(), 'Payment corrected')
         self.assertEqual((row.before['amount'], row.after['amount']), ('5000.00', '6000.00'))
+        # The note didn't change, so the row doesn't name it.
+        self.assertEqual(set(row.before), set(row.after))
+        self.assertNotIn('notes', row.before)
         self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment edit approved').exists())
 
-    def test_a_note_alone_keeps_the_receipt(self):
+    def test_a_reference_or_note_alone_keeps_the_receipt(self):
         receipt = self.receipts()
         self.apply(notes='Paid by the father')
+        self.apply(transaction_reference='TX-2')
         self.assertEqual(self.receipts(), receipt)
+        self.assertEqual(self.receipts('cancelled'), [])
         self.payment.refresh_from_db()
-        self.assertEqual(self.payment.notes, 'Paid by the father')
+        self.assertEqual((self.payment.notes, self.payment.transaction_reference), ('Paid by the father', 'TX-2'))
+
+    def test_the_amount_date_or_account_alone_makes_a_new_receipt(self):
+        for body in (
+            {'amount': '6000'},
+            {'payment_date': (timezone.now() - timedelta(days=2)).isoformat()},
+            {'account': self.bank.id},
+        ):
+            with self.subTest(body):
+                old = self.receipts()
+                self.apply(**body)
+                new = self.receipts()
+                self.assertEqual(len(new), 1)
+                self.assertNotEqual(new, old)
+                self.assertIn(old[0], self.receipts('cancelled'))
+        self.assertEqual(Invoice.objects.get(payment=self.payment, status='active').amount, Decimal('6000'))
 
     def test_rejecting_changes_nothing(self):
         change = self.ask(self.asker, amount='7000')
@@ -221,11 +246,90 @@ class PaymentEditTests(FlowBase):
         self.payment.refresh_from_db()
         self.assertIsNone(self.payment.notes)
 
-    def test_an_edit_made_meanwhile_stops_the_approval(self):
-        change = self.ask(self.asker, amount='7000')
-        Payment.objects.filter(pk=self.payment.pk).update(amount=6000)
+    # ------------------------------------------------------------ outdated
+
+    def status(self, change):
+        return PaymentChange._base_manager.get(pk=change).status
+
+    def test_a_payment_changed_meanwhile_makes_the_edit_outdated(self):
+        # The second case changes a field the edit doesn't touch.
+        for changed in ({'amount': 6000}, {'notes': 'Changed'}):
+            with self.subTest(changed):
+                change = self.ask(self.asker, amount='7000')
+                Payment.objects.filter(pk=self.payment.pk).update(**changed)
+                self._refused(self.decide(self.approver, change), 'changed since')
+                self.assertEqual(self.status(change), 'outdated')
+                self.assertEqual(self.amount(), Decimal('6000'))
+                self._refused(self.decide(self.approver, change), 'already outdated')
+        # It no longer waits, so a new one can be asked.
+        self.ask(self.asker, amount='7000')
+
+    def test_a_payment_that_failed_meanwhile_makes_the_edit_outdated(self):
+        change = self.ask(self.asker, notes='x')
+        Payment.objects.filter(pk=self.payment.pk).update(status='failed')
         self._refused(self.decide(self.approver, change), 'changed since')
-        self.assertEqual(self.amount(), Decimal('6000'))
+        self.assertEqual(self.status(change), 'outdated')
+
+    def test_voiding_the_payment_makes_its_waiting_edit_outdated(self):
+        rejected = self.ask(self.asker, amount='7000')
+        self._ok(self.decide(self.approver, rejected, 'reject', reason='No'))
+        waiting = self.ask(self.asker, amount='7000')
+        self._as(self.admin)
+        self._ok(self.client.post(
+            self._url(self.enrollment, f'payments/{self.payment.id}/void/'), {'reason': 'Typed twice'}, format='json',
+        ))
+        self.assertEqual((self.status(waiting), self.status(rejected)), ('outdated', 'rejected'))
+        self._refused(self.decide(self.approver, waiting), 'already outdated')
+
+    def test_deleting_the_payment_keeps_its_edits_and_makes_the_waiting_one_outdated(self):
+        approved = self.ask(self.editor, notes='Kept')
+        self._ok(self.decide(self.approver, approved))
+        waiting = self.ask(self.asker, amount='7000')
+        self._as(self.admin)
+        deleted = self.client.delete(
+            self._url(self.enrollment, f'payments/{self.payment.id}/'), {'reason': 'Typed twice'}, format='json',
+        )
+        self.assertEqual(deleted.status_code, 204)
+        self._as(self.approver)
+        rows = self._ok(self.client.get(LIST, {'lead': self.enrollment.lead_id, 'enrollment': self.enrollment.id}))
+        self.assertEqual(
+            [(row['id'], row['status'], row['payment'], row['payment_amount']) for row in rows['results']],
+            [(waiting, 'outdated', None, None), (approved, 'approved', None, None)],
+        )
+        self.assertEqual(rows['results'][0]['summary'], ['Amount: NPR 5,000 → NPR 7,000'])
+        self._refused(self.decide(self.approver, waiting), 'already outdated')
+
+    # ------------------------------------------------------------ all or nothing
+
+    def test_the_amount_is_checked_again_when_approving(self):
+        change = self.ask(self.asker, amount='30000')
+        Payment.objects.create(
+            enrollment=self.enrollment, amount=4000, payment_method='cash', status='pending',
+            payment_date=timezone.now(),
+        )
+        self._refused(self.decide(self.approver, change), 'NPR 26,000')
+        # The payment itself is as it was, so the edit still waits.
+        self.assertEqual((self.amount(), self.status(change)), (Decimal('5000'), 'pending'))
+
+    def test_two_approvers_apply_it_once(self):
+        change = self.ask(self.asker, amount='7000')
+        # Both loaded it while it was waiting.
+        first, second = (PaymentChange.objects.get(pk=change) for _ in range(2))
+        payment_edits.approve(first, actor=self.approver)
+        with self.assertRaisesMessage(ValidationError, 'already approved'):
+            payment_edits.approve(second, actor=self.manager)
+        self.assertEqual(EnrollmentHistory.objects.filter(action='edit_payment').count(), 1)
+        self.assertEqual((len(self.receipts()), len(self.receipts('cancelled'))), (1, 1))
+
+    def test_a_failure_while_applying_changes_nothing(self):
+        receipt = self.receipts()
+        change = self.ask(self.asker, amount='7000')
+        with patch('apps.lead.services._make_receipt', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                self.decide(self.approver, change)
+        self.assertEqual((self.amount(), self.status(change)), (Decimal('5000'), 'pending'))
+        self.assertEqual((self.receipts(), self.receipts('cancelled')), (receipt, []))
+        self.assertFalse(EnrollmentHistory.objects.filter(action='edit_payment').exists())
 
     # ------------------------------------------------------------ who sees what
 

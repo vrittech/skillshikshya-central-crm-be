@@ -1119,6 +1119,9 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    from apps.lead.payment_edits import mark_outdated
+
+    mark_outdated(payment)
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,

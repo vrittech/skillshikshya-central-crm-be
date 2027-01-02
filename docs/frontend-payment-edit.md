@@ -15,6 +15,7 @@ A payment's **amount, date, account, reference and note** can be edited, with a 
 
 - Every edit, applied or asked, is kept as a **payment change** record, so a payment's edits can be listed.
 - **One edit at a time:** while an edit of a payment waits, nobody can edit that payment until it's approved, rejected or cancelled.
+- If the payment is changed, voided or deleted while the edit waits, the edit becomes **outdated** and can't be applied. Ask again.
 - On deploy, every role that has "record payments" (`lead.add_payment`) also gets "ask for an edit", and every role with `lead.change_payment` also gets `lead.approve_paymentchangerequest`.
 
 ---
@@ -54,8 +55,8 @@ Refresh the payments list (the row now shows "Edit waiting", §2). After an **ap
 ### What the server does when an edit is applied
 
 1. Saves the new values.
-2. Adds a **"Payment edited"** row to the enrollment history (`action: "edit_payment"`). Its reason reads like `Amount: NPR 5,000 → NPR 6,000; Reference: – → TX-1. Typed 5000, … Asked by Sita.` `before` and `after` hold the old and new values.
-3. If the payment is **successful** and its amount, date, account or reference changed: it **cancels the old receipt and makes a new one** (new number), emailed to the student like "New receipt". A note-only edit keeps the receipt.
+2. Adds a **"Payment corrected"** row to the enrollment history (`action: "edit_payment"`). Its reason reads like `Amount: NPR 5,000 → NPR 6,000; Reference: – → TX-1. Typed 5000, … Asked by Sita.` `before` and `after` hold the old and new values.
+3. If the payment is **successful** and its amount, date or account changed: it **cancels the old receipt and makes a new one** (new number), emailed to the student like "New receipt". Changing only the reference or note keeps the receipt.
 4. Paid, left to pay and batch money follow automatically.
 
 ### Errors (400 unless noted)
@@ -94,7 +95,7 @@ Both the enrollment's payments (`…/enrollments/{id}/payments/`) and the global
 
 | Query | |
 |---|---|
-| `status` | `pending`, `approved`, `rejected`, `cancelled` |
+| `status` | `pending`, `approved`, `rejected`, `cancelled`, `outdated` |
 | `lead`, `enrollment`, `payment` | ids |
 | `mine=true` | Only the edits I asked for. |
 
@@ -104,7 +105,8 @@ Each row:
 {
   "id": 12, "payment": 40, "enrollment": 9, "lead": 31, "lead_name": "Sita Rai", "course_name": "Python",
   "payment_amount": "5000.00", "payment_status": "successful",
-  "before": { "amount": "5000.00" }, "after": { "amount": "7000.00" },
+  "before": { "amount": "5000.00", "payment_date": "…", "account": null, "account_name": "Cash", "transaction_reference": null, "notes": null },
+  "after": { "amount": "7000.00" },
   "summary": ["Amount: NPR 5,000 → NPR 7,000"],
   "reason": "Wrong amount", "status": "pending", "status_display": "Waiting for approval",
   "requested_by": 4, "requested_by_name": "Sita", "decided_by": null, "decided_by_name": null,
@@ -113,7 +115,9 @@ Each row:
 }
 ```
 
-- `before`/`after` hold only the fields that change. For an account change they also hold `account_name`. Show `summary` lines rather than building text yourself.
+- `before` holds all the payment's values when it was asked. `after` holds only the fields that change, with `account_name` for an account change.
+- `payment`, `payment_amount` and `payment_status` are `null` once the payment was deleted.
+- Show `summary` lines rather than building text yourself.
 - `can_decide`: show **Approve / Reject** (it is pending, someone else asked for it, and the user has the approve right).
 - `can_cancel`: show **Cancel** (the user asked for it and it is pending).
 
@@ -125,8 +129,8 @@ Each row:
 
 Errors:
 - 403: "You can’t approve or reject your own edit. Someone else has to." / "Only the person who asked can cancel this edit."
-- 400: "This edit was already approved." (or rejected/cancelled).
-- 400 on approve: "The payment changed since this was asked. Reject it and ask again."
+- 400: "This edit was already approved." (or rejected/cancelled/outdated).
+- 400 on approve: "The payment changed since this was asked, so this edit is outdated. Ask again." Its status is now `outdated`, so refresh the list.
 - 400 on approve: any §1 rule that no longer holds, for example the amount is now more than what is left.
 
 ---
@@ -173,7 +177,7 @@ Errors:
 
 ### 5.4 Enrollment history
 
-A new action `edit_payment`, "Payment edited". It is a money row, so it's shown only to users with `lead.view_payment`. Show its reason; `before`/`after` can be shown as a small diff.
+A new action `edit_payment`, "Payment corrected". It is a money row, so it's shown only to users with `lead.view_payment`. Show its reason; `before`/`after` can be shown as a small diff.
 
 ### 5.5 Roles screen
 
