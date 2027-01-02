@@ -210,27 +210,90 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/` | Ask for a payment to be corrected | `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/confirm/` | Confirm a pending payment | `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/void/` | Void a payment (with a reason) | `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/account/` | Move a payment to another account (with a reason) | `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/receipt/` | Issue a new receipt after the old one was cancelled | `lead.change_payment` permission |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+> **Payments are never edited directly.** `PATCH` and `PUT` on a payment return `405 Method Not Allowed`. To change the amount, date, account, reference or notes, ask for a correction (`request-change`), which someone else approves or rejects. Voiding a payment and recording a new one is still available as a separate action.
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+### Payment corrections
+
+A correction request keeps only the fields that change plus a snapshot of the payment when it was asked. A payment can have **one waiting request at a time**; voided, failed and refunded payments cannot get one.
+
+#### POST `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/`
+
+Needs `lead.change_payment`. Send any of `amount`, `payment_date` (ISO 8601), `account` (account id), `transaction_reference` and `notes` — only the fields being changed — plus a required `reason`.
 
 **Request:**
 ```json
 {
     "amount": "21000.00",
-    "status": "successful"
+    "notes": "Entered 12000 instead of 21000",
+    "reason": "Typo on the receipt"
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `201 Created`:**
+```json
+{
+    "id": 4,
+    "enrollment": 1,
+    "payment": 7,
+    "lead": 12,
+    "lead_name": "Sita Rai",
+    "student_name": "Sita Rai",
+    "course_name": "Full Stack Development",
+    "payment_status": "successful",
+    "changes": {"amount": "21000.00", "notes": "Entered 12000 instead of 21000"},
+    "snapshot": {
+        "amount": "12000.00",
+        "payment_date": "2026-07-21T12:00:00+00:00",
+        "account": 2,
+        "transaction_reference": "ESEWA-12345",
+        "notes": "",
+        "status": "successful"
+    },
+    "reason": "Typo on the receipt",
+    "status": "pending",
+    "status_display": "Waiting for approval",
+    "requested_by": 5,
+    "requested_by_name": "Sita Rai",
+    "decided_by": null,
+    "decided_by_name": null,
+    "decided_at": null,
+    "reject_reason": "",
+    "created_at": "2026-07-21T12:05:00Z"
+}
+```
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+Refusals (`400`): nothing changed, amount too high for what is left to pay (including the payment's own current amount and counting pending payments), invalid date or inactive account, a waiting request already exists, or payment status can't be corrected. Field errors are returned under their field name; other refusals under `detail`.
+
+#### GET `/api/payment-changes/`
+
+Needs `lead.approve_paymentchangerequest`. Newest first. Query params: `status` (`pending`, `approved`, `rejected`, `outdated`), `payment`, `enrollment`, `page`, `page_size`. Filtering `?status=pending` gives the waiting inbox. The list is scoped to the current workspace; a request from another workspace returns `404`.
+
+#### POST `/api/payment-changes/{id}/approve/`
+
+Needs `lead.approve_paymentchangerequest`. Applies the correction in one transaction and returns the request with `status: "approved"`. The requester can never approve or reject their own request (even as super admin), and nobody can approve a request twice.
+
+- Rechecks the amount at approval time.
+- If the payment changed, was voided or deleted since the snapshot, the request is marked `outdated` and the call returns `400`.
+- When the amount or date changes, the active receipt is cancelled and a new receipt is issued (and emailed). A reference- or notes-only change keeps the receipt.
+- Records a `Payment corrected` enrollment history row with before/after values, the reason, and both the requester's and approver's names.
+- If the payment is voided or deleted while a request is waiting, the request becomes `outdated`.
+
+#### POST `/api/payment-changes/{id}/reject/`
+
+Needs `lead.approve_paymentchangerequest`. Body `{"reason": "..."}` is required. Returns the request with `status: "rejected"` and `reject_reason`. The payment is unchanged.
+
+#### POST `/api/payment-changes/{id}/withdraw/`
+
+Only the person who asked can withdraw their waiting request. Returns the request with `status: "rejected"` and `reject_reason: "Withdrawn by the requester."`.
+
+> **Payment row fields for corrections:** `pending_change` (id of the waiting request or `null`), `pending_change_by` (id of the requester or `null`), `latest_correction` (newest approved correction with `changes`, `snapshot`, reason and both names, or `null`) and `my_rejected_change` (the signed-in user's own rejected request and `reject_reason`, when there is one).
 
 ### Model Fields
 
@@ -247,9 +310,15 @@ Partial update for corrections (wrong amount, method, reference, status…). Edi
 | `branch` | int (FK, nullable, read-only) | Set to the recording user's branch context |
 | `received_by` | int (FK, read-only) | Auto-set to the logged-in user |
 | `received_by_name` | string (read-only) | |
+| `pending_change` | int or null (read-only) | Waiting correction request id |
+| `pending_change_by` | int or null (read-only) | Who asked for the waiting correction |
+| `latest_correction` | object or null (read-only) | Newest approved correction, for the Corrected marker |
+| `my_rejected_change` | object or null (read-only) | The signed-in user's own rejected request and its reason |
 | `created_at` | datetime (read-only) | |
 
-> Only `status: "successful"` payments count toward `total_paid` on the enrollment.
+> Only `status: "successful"` payments count toward `total_paid` on the enrollment; pending payments count toward `pending_total` (and both are subtracted from what can be taken next).
+
+> **Invoice side-effects:** recording a payment with `status: "successful"` generates an invoice and emails it automatically. Approving a correction that changes the amount or date cancels the old receipt and issues a new one.
 
 > **Invoice:** recording a payment with `status: "successful"` automatically generates an invoice and emails it to the student with configured CCs. See [Invoices Guide](invoice_app_apis_guide.md).
 
