@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -20,6 +20,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from apps.global_config.search import SearchFilter
 from apps.lead import dead, services
+from apps.lead.call_export import calls_csv
 from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
@@ -67,7 +68,7 @@ from apps.global_config.pagination import CustomPagination
 from apps.workspace.context import current_workspace_id
 from apps.global_config.permissions import IsStaffOrHasPermission, OPEN, ReadRights, can, needs, needs_any
 from apps.lead.followup_owner import check_owner, record, snapshot
-from apps.lead.followup_time import reminder_for
+from apps.lead.followup_time import NEPAL, reminder_for
 
 # Left out of a lead row's last activity: calls have their own column, the rest are the system's.
 
@@ -1453,24 +1454,44 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             'lead', 'created_by', 'recording',
         )
 
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        # Ties (many calls of 0 seconds) must keep one order, or pages repeat rows.
+        return queryset.order_by(*queryset.query.order_by, '-id')
+
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals, calls per Nepal day and top callers, for the calls the filters pick."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
             talk_seconds=Coalesce(Sum('duration_seconds'), 0),
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
+            whatsapp=Count('id', filter=Q(direction=LeadCall.Direction.WHATSAPP)),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
             leads=Count('lead', distinct=True),
         )
-        totals['average_seconds'] = (
-            round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
+        count = totals['calls']
+        totals['average_seconds'] = round(totals['talk_seconds'] / count) if count else 0
+        totals['connect_rate'] = round(100 * totals['connected'] / count, 1) if count else 0
+        days = (
+            calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL))
+            .values('day').annotate(total=Count('id')).order_by('day')
         )
+        totals['per_day'] = [{'date': r['day'].isoformat(), 'calls': r['total']} for r in days]
+        top = calls.values('caller').annotate(total=Count('id')).order_by('-total', 'caller')[:10]
+        totals['top_callers'] = [{'caller': r['caller'], 'calls': r['total']} for r in top]
         return Response(totals)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Every call the filters pick, as CSV (no paging)."""
+        # Built here, not streamed: the workspace is only set while the request runs.
+        return calls_csv(self.filter_queryset(self.get_queryset()))
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
