@@ -178,6 +178,9 @@ def delete_payment(payment, *, reason, user):
     payment = Payment._base_manager.select_for_update().select_related('enrollment').get(pk=payment.pk)
     enrollment = payment.enrollment
     balance_before = enrollment.remaining_amount
+    from apps.lead.payment_edits import mark_pending_outdated
+
+    mark_pending_outdated(payment, actor=user)
     receipts = Invoice._base_manager.filter(payment=payment)
     receipt_numbers = list(receipts.values_list('invoice_number', flat=True))
     EmailLog._base_manager.filter(invoice__in=receipts).update(invoice=None)

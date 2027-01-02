@@ -893,8 +893,19 @@ class Enrollment(models.Model):
 
     @property
     def total_paid(self):
-        result = self.payments.filter(status='successful').aggregate(Sum('amount'))
-        return result['amount__sum'] or 0
+        """Sum of successful payments. Uses the prefetch cache when payments are loaded."""
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == Payment.Status.SUCCESSFUL),
+            Decimal('0'),
+        )
+
+    @property
+    def pending_total(self):
+        """Sum of pending payments. Uses the prefetch cache when payments are loaded."""
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == Payment.Status.PENDING),
+            Decimal('0'),
+        )
 
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
@@ -1062,8 +1073,9 @@ class PaymentChange(models.Model):
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
         CANCELLED = 'cancelled', 'Cancelled'
+        OUTDATED = 'outdated', 'Outdated'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, blank=True, related_name='changes')
     # The payment's values when it was asked, and the new ones. Only the fields
     # that change: amount, payment_date, account, transaction_reference, notes.
     before = models.JSONField(default=dict)
@@ -1084,6 +1096,7 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve or reject payment correction requests')]
 
     def __str__(self):
         return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
@@ -1232,7 +1245,7 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
-        EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        EDIT_PAYMENT = 'edit_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'

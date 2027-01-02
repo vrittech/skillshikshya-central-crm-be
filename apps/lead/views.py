@@ -1353,7 +1353,7 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
         return with_seat(Enrollment.objects.select_related(
             'lead', 'student', 'course', 'batch', 'current_batch', 'sold_by',
-        ).prefetch_related('adjustments'))
+        ).prefetch_related('adjustments', 'payments'))
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:

@@ -38,9 +38,10 @@ from apps.global_config.pagination import CustomPagination
 
 EDIT = 'lead.change_payment'
 ASK = 'lead.add_paymentchange'
+APPROVE = 'lead.approve_paymentchangerequest'
 FIELDS = ['amount', 'payment_date', 'account', 'transaction_reference', 'notes']
-# What a receipt shows: a change to one of these makes a new receipt.
-ON_RECEIPT = {'amount', 'payment_date', 'account', 'transaction_reference'}
+# What a receipt shows: a change to amount or date makes a new receipt.
+ON_RECEIPT = {'amount', 'payment_date'}
 LABELS = {
     'amount': 'Amount', 'payment_date': 'Date', 'account': 'Account',
     'transaction_reference': 'Reference', 'notes': 'Note',
@@ -54,6 +55,10 @@ def can_edit(user):
 
 def can_ask(user):
     return can(user, ASK)
+
+
+def can_approve(user):
+    return can(user, APPROVE)
 
 
 # ---------------------------------------------------------------- values
@@ -179,26 +184,31 @@ def _lock(payment):
     return Payment._base_manager.select_for_update().select_related('enrollment').get(pk=payment.pk)
 
 
+def mark_pending_outdated(payment, *, actor=None):
+    """Mark any waiting correction request for this payment as Outdated."""
+    return PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).update(
+        status=Status.OUTDATED,
+        decided_by=actor,
+        decided_at=timezone.now(),
+    )
+
+
 @transaction.atomic
 def ask(payment, *, data, reason, actor):
-    """Edit the payment, at once with lead.change_payment, else ask for it."""
-    direct = can_edit(actor)
-    if not direct and not can_ask(actor):
-        raise PermissionDenied('You can’t edit payments or ask for an edit.')
+    """Ask for a payment correction. It waits for someone else to approve it."""
+    if not can_edit(actor):
+        raise PermissionDenied("You can't ask for a payment correction.")
     payment = _lock(payment)
     before, after = _diff(payment, data)
     if not after:
         raise ValidationError('Nothing changed. Change a value first.')
     if PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).exists():
-        raise ValidationError('An edit of this payment is already waiting. Approve or reject it first.')
+        raise ValidationError('A correction for this payment is already waiting. Approve or reject it first.')
     check(payment, after)
     change = PaymentChange.objects.create(
         payment=payment, before=before, after=after, reason=reason.strip(), requested_by=actor,
     )
-    if direct:
-        _apply(change, payment, actor)
-    else:
-        transaction.on_commit(lambda: _notify_approvers(change))
+    transaction.on_commit(lambda: _notify_approvers(change))
     return change
 
 
@@ -257,13 +267,19 @@ def _pending(change):
 
 @transaction.atomic
 def approve(change, *, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t approve payment edits.')
+    if not can_approve(actor):
+        raise PermissionDenied("You can't approve payment corrections.")
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied("You can't approve your own correction request.")
     payment = _lock(change.payment)
     for field, old in change.before.items():
         if field != 'account_name' and _value(payment, field) != old:
-            raise ValidationError('The payment changed since this was asked. Reject it and ask again.')
+            change.status = Status.OUTDATED
+            change.decided_by = actor
+            change.decided_at = timezone.now()
+            change.save(update_fields=['status', 'decided_by', 'decided_at'])
+            raise ValidationError('The payment changed since this was asked. This request is now outdated.')
     check(payment, change.after)
     _apply(change, payment, actor)
     transaction.on_commit(lambda: _notify_requester(change))
@@ -272,9 +288,11 @@ def approve(change, *, actor):
 
 @transaction.atomic
 def reject(change, *, reason, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t reject payment edits.')
+    if not can_approve(actor):
+        raise PermissionDenied("You can't reject payment corrections.")
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied("You can't reject your own correction request.")
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -311,7 +329,7 @@ def approvers(change):
     """Active users who can approve the edit and open its workspace: the super admin and holders of the edit right."""
     from apps.workspace.access import can_open_q
 
-    perm = Permission.objects.filter(content_type__app_label='lead', codename='change_payment').first()
+    perm = Permission.objects.filter(content_type__app_label='lead', codename='approve_paymentchangerequest').first()
     who = Q(is_superuser=True)
     if perm is not None:
         who |= Q(user_permissions=perm) | Q(groups__permissions=perm)
@@ -382,12 +400,12 @@ class EditPaymentSerializer(serializers.Serializer):
 
 class PaymentChangeSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
-    enrollment = serializers.IntegerField(source='payment.enrollment_id', read_only=True)
-    lead = serializers.IntegerField(source='payment.enrollment.lead_id', read_only=True)
-    lead_name = serializers.CharField(source='payment.enrollment.lead.display_name', read_only=True)
-    course_name = serializers.CharField(source='payment.enrollment.course.name', read_only=True)
-    payment_amount = serializers.DecimalField(source='payment.amount', max_digits=12, decimal_places=2, read_only=True)
-    payment_status = serializers.CharField(source='payment.status', read_only=True)
+    enrollment = serializers.SerializerMethodField()
+    lead = serializers.SerializerMethodField()
+    lead_name = serializers.SerializerMethodField()
+    course_name = serializers.SerializerMethodField()
+    payment_amount = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
     requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
     decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
     summary = serializers.SerializerMethodField()
@@ -412,11 +430,44 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_edit(self._user())
+        user = self._user()
+        if not user or change.status != Status.PENDING:
+            return False
+        allowed = self.context.get('_can_approve')
+        if allowed is None:
+            allowed = can_approve(user)
+            self.context['_can_approve'] = allowed
+        return allowed
 
     def get_can_cancel(self, change):
         user = self._user()
         return change.status == Status.PENDING and user is not None and change.requested_by_id == user.pk
+
+    def get_enrollment(self, change):
+        return change.payment.enrollment_id if change.payment_id else None
+
+    def get_lead(self, change):
+        return change.payment.enrollment.lead_id if change.payment_id and change.payment.enrollment_id else None
+
+    def get_lead_name(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.enrollment.lead.display_name
+
+    def get_course_name(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.enrollment.course.name
+
+    def get_payment_amount(self, change):
+        if not change.payment_id:
+            return None
+        return str(change.payment.amount)
+
+    def get_payment_status(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.status
 
 
 def pending_change_of(payment):
@@ -434,6 +485,46 @@ def pending_change_of(payment):
 
 def edit_count_of(payment):
     return sum(1 for change in payment.changes.all() if change.status == Status.APPROVED)
+
+
+def latest_correction_of(payment):
+    """Latest approved correction, for the Corrected marker."""
+    latest = None
+    for change in payment.changes.all():
+        if change.status == Status.APPROVED:
+            if latest is None or change.created_at > latest.created_at:
+                latest = change
+    if latest is None:
+        return None
+    return {
+        'id': latest.id,
+        'summary': summary(latest.before, latest.after),
+        'reason': latest.reason,
+        'requested_by_name': latest.requested_by.name if latest.requested_by else None,
+        'decided_by_name': latest.decided_by.name if latest.decided_by else None,
+        'decided_at': latest.decided_at,
+    }
+
+
+def rejected_change_for(payment, user):
+    """Latest rejected correction requested by this user, so they can see why."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return None
+    latest = None
+    for change in payment.changes.all():
+        if change.status == Status.REJECTED and change.requested_by_id == user.pk:
+            if latest is None or change.created_at > latest.created_at:
+                latest = change
+    if latest is None:
+        return None
+    return {
+        'id': latest.id,
+        'summary': summary(latest.before, latest.after),
+        'reason': latest.reason,
+        'reject_reason': latest.reject_reason,
+        'decided_by_name': latest.decided_by.name if latest.decided_by else None,
+        'decided_at': latest.decided_at,
+    }
 
 
 class PaymentChangeFilter(filters.FilterSet):
@@ -469,9 +560,15 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return PaymentChange.objects.select_related(
+        from apps.workspace.context import current_workspace_id
+
+        qs = PaymentChange.objects.select_related(
             'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
         )
+        ws = current_workspace_id()
+        if ws is not None:
+            qs = qs.filter(payment__enrollment__course__workspace_id=ws)
+        return qs
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)
