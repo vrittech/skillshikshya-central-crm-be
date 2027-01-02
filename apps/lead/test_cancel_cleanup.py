@@ -12,7 +12,7 @@ from apps.invoices.models import Invoice
 from apps.invoices.services import create_invoice
 from apps.lead.models import (
     Adjustment, Enrollment, EnrollmentHistory, FollowUp, Lead, LeadChange, OnlinePayment, Payment,
-    TeamsLicence,
+    PaymentChange, TeamsLicence,
 )
 from apps.student.models import Student
 
@@ -174,6 +174,31 @@ class DeleteForeverTests(CancelCleanupBase):
         self.assertFalse(EnrollmentHistory._base_manager.filter(enrollment_id=self.enrollment.pk).exists())
         self.assertFalse(LeadChange._base_manager.filter(lead_id=self.lead.pk).exists())
         self.assertFalse(Student._base_manager.filter(pk=self.student.pk).exists())
+
+    def test_purge_removes_correction_after_its_payment_was_deleted(self):
+        change = PaymentChange._base_manager.create(
+            workspace_id=self.enrollment.course.workspace_id,
+            payment=self.payment,
+            payment_snapshot={
+                'payment': self.payment.pk, 'enrollment': self.enrollment.pk, 'lead': self.lead.pk,
+            },
+            before={'amount': '10000.00'}, after={'amount': '11000.00'},
+            reason='Correct the amount', requested_by=self.admin,
+        )
+        from apps.lead.hard_delete import delete_payment
+
+        delete_payment(self.payment, reason='Duplicate payment', user=self.admin)
+        change.refresh_from_db()
+        self.assertIsNone(change.payment_id)
+        self.assertTrue(PaymentChange._base_manager.filter(
+            payment_snapshot__enrollment__in={self.enrollment.pk},
+        ).exists())
+
+        self._cancel()
+        Lead._base_manager.filter(pk=self.lead.pk).update(is_deleted=True)
+        response = self._purge()
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT, response.data)
+        self.assertFalse(PaymentChange._base_manager.filter(pk=change.pk).exists())
 
     def test_live_enrollment_is_refused(self):
         response = self._purge()

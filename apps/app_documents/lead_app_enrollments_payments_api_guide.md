@@ -210,27 +210,34 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/edit/` | Request a payment correction | `lead.change_payment` permission |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
+| GET | `/api/payment-changes/` | List the approval inbox | `lead.approve_paymentchangerequest` permission |
+| GET | `/api/payment-changes/?mine=true` | List own correction requests | `lead.view_payment` permission |
+| POST | `/api/payment-changes/{id}/approve/` | Approve a waiting correction (different user) | `lead.approve_paymentchangerequest` permission |
+| POST | `/api/payment-changes/{id}/reject/` | Reject a waiting correction (different user) | `lead.approve_paymentchangerequest` permission |
+| POST | `/api/payment-changes/{id}/cancel/` | Cancel own waiting correction | Requester |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+### Payment Corrections (`POST .../payments/{id}/edit/` & `/api/payment-changes/`)
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+Payments are never edited directly via `PATCH`/`PUT`. Staff with `lead.change_payment` submit a correction request with changed fields (`amount`, `payment_date`, `account`, `transaction_reference`, `notes`) and a `reason`, and a **different** user with `lead.approve_paymentchangerequest` approves or rejects it.
 
-**Request:**
+**Request — `POST /api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/edit/`:**
 ```json
 {
     "amount": "21000.00",
-    "status": "successful"
+    "reason": "Student paid 1,000 extra in cash."
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `202 Accepted`:** returns `{ "payment": { ... }, "change": { "id": 12, "status": "pending", ... } }`.
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+**Approve / Reject / Cancel:**
+- `POST /api/payment-changes/{id}/approve/` — re-checks the payment snapshot and available balance, applies the change in one transaction, and records an `edit_payment` entry in enrollment history. If `amount` or `payment_date` changed on a `successful` payment, the active receipt is cancelled and a replacement is issued. If the payment changed or was voided/deleted since the request, returns `200` with `status: "outdated"`.
+- `POST /api/payment-changes/{id}/reject/` — body `{ "reason": "..." }` (required). Marks the request `rejected` and returns the reason to the requester.
+- `POST /api/payment-changes/{id}/cancel/` — lets the original requester withdraw a `pending` request.
+
+**List filters (`GET /api/payment-changes/`):** `status` (`pending`, `approved`, `rejected`, `cancelled`, `outdated`), `payment`, `enrollment`, `lead`, `mine` (`true`/`false`).
 
 ### Model Fields
 

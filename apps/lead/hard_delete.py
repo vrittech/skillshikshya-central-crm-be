@@ -83,6 +83,11 @@ def delete_enrollments(ids):
     EmailLog._base_manager.filter(invoice__in=invoices).update(invoice=None)
     invoices.delete()
     OnlinePayment._base_manager.filter(enrollment_id__in=ids).delete()
+    from apps.lead.models import PaymentChange
+
+    PaymentChange._base_manager.filter(
+        Q(payment__enrollment_id__in=ids) | Q(payment_snapshot__enrollment__in=ids),
+    ).delete()
     Payment._base_manager.filter(enrollment_id__in=ids).delete()
     Adjustment._base_manager.filter(Q(enrollment_id__in=ids) | Q(linked_enrollment_id__in=ids)).delete()
     Installment._base_manager.filter(plan__enrollment_id__in=ids).delete()
@@ -192,6 +197,9 @@ def delete_payment(payment, *, reason, user):
         'receipts': receipt_numbers,
         'balance': str(balance_before),
     }
+    from apps.lead.payment_edits import expire_pending
+
+    expire_pending(payment, 'The payment was deleted.')
     Payment._base_manager.filter(pk=payment.pk).delete()
     EnrollmentHistory.record(
         enrollment=enrollment,

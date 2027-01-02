@@ -12,7 +12,7 @@ from django.db.models import Q
 
 from apps.lead.models import (
     Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment,
-    PaymentPlan, Placement, ReminderLog, TeamsLicence,
+    PaymentChange, PaymentPlan, Placement, ReminderLog, TeamsLicence,
 )
 
 KEPT = "It can stay in the recycle bin."
@@ -53,6 +53,9 @@ def purge_lead(lead):
     # Children first: these point at enrollments or payments and protect them.
     Invoice._base_manager.filter(Q(enrollment_id__in=ids) | Q(payment__enrollment_id__in=ids)).delete()
     OnlinePayment._base_manager.filter(enrollment_id__in=ids).delete()
+    PaymentChange._base_manager.filter(
+        Q(payment__enrollment_id__in=ids) | Q(payment_snapshot__enrollment__in=ids),
+    ).delete()
     Payment._base_manager.filter(enrollment_id__in=ids).delete()
     Installment._base_manager.filter(plan__enrollment_id__in=ids).delete()
     PaymentPlan._base_manager.filter(enrollment_id__in=ids).delete()
