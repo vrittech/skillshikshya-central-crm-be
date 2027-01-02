@@ -183,6 +183,11 @@ def delete_payment(payment, *, reason, user):
     EmailLog._base_manager.filter(invoice__in=receipts).update(invoice=None)
     receipts.delete()
     OnlinePayment._base_manager.filter(payment=payment).delete()
+    # Keep the request in the record but stop it waiting. The payment link is
+    # SET_NULL, so the Outdated row survives the delete below.
+    from apps.lead.payment_edits import outdate_waiting_for
+
+    outdate_waiting_for(payment, reason='The payment was deleted after this correction was requested.')
     before = {
         'amount': str(payment.amount),
         'status': payment.status,

@@ -181,9 +181,13 @@ class DefaultRolesMigrationTests(APITestCase):
             # B2B part 3 (lead 0075): each expense right with the same training right.
             b2b_rights = importlib.import_module('apps.lead.migrations.0075_b2b_expense_rights').GRANTS
             expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
-            # Roles that record payments may ask for a payment edit (lead 0090).
+            # Roles that record payments could ask for an edit (lead 0090).
+            # Lead 0093 replaces that ask right with approving requests.
             if ('lead', 'add_payment') in expected:
                 expected.add(('lead', 'add_paymentchange'))
+            if ('lead', 'add_paymentchange') in expected:
+                expected.remove(('lead', 'add_paymentchange'))
+                expected.add(('lead', 'approve_paymentchangerequest'))
             # Attendance was taken out, with its rights (student 0008).
             expected = {(app, code) for app, code in expected if not code.endswith('_attendance')}
             got = set(
@@ -214,6 +218,7 @@ class DefaultRoleAbilitiesTests(APITestCase):
         'Branch Manager': [
             'lead.add_lead', 'lead.change_lead', 'lead.delete_lead', 'lead.change_leadcourseinterest',
             'lead.add_enrollment', 'lead.change_enrollment', 'lead.add_payment', 'lead.change_payment',
+            'lead.approve_paymentchangerequest',
             'lead.add_adjustment', 'lead.view_payment', 'course.add_batchcost', 'course.change_batchcost',
             'course.change_coursebatch', 'lead.add_teamslicence',
             'lead.change_teamslicence', 'lead.add_teamsaccount', 'lead.change_teamsaccount',
@@ -225,6 +230,7 @@ class DefaultRoleAbilitiesTests(APITestCase):
         ],
         'Accountant': [
             'lead.view_lead', 'lead.change_enrollment', 'lead.add_payment', 'lead.change_payment',
+            'lead.approve_paymentchangerequest',
             'lead.add_adjustment', 'lead.view_payment', 'course.add_batchcost', 'course.change_batchcost',
         ],
         'Front Desk': [
