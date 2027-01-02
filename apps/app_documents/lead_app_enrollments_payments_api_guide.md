@@ -235,6 +235,7 @@ A payment can't be changed with PATCH or PUT (`405 Method Not Allowed`). To fix 
 | `received_by` | int (FK, read-only) | Auto-set to the logged-in user |
 | `received_by_name` | string (read-only) | |
 | `waiting_correction` | object, nullable (read-only) | The correction waiting for approval: `id`, `summary`, `reason`, `requested_by`, `requested_by_name`, `created_at` |
+| `rejected_correction` | object, nullable (read-only) | **Your own** correction when it was rejected: `id`, `summary`, `reason`, `reject_reason`, `decided_by_name`, `decided_at`. `null` for everyone else, and once a newer correction waits or is applied |
 | `created_at` | datetime (read-only) | |
 
 > Only `status: "successful"` payments count toward `total_paid` on the enrollment.
