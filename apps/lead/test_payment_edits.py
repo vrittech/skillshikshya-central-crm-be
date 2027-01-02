@@ -216,6 +216,15 @@ class PaymentEditTests(FlowBase):
         self.assertEqual(self.amount(), Decimal('5000'))
         self.assertEqual(self.decide(self.approver, change).status_code, 400)
 
+    def test_rejecting_needs_a_reason(self):
+        change = self.ask(self.asker, amount='7000')
+        for body in ({}, {'reason': ''}, {'reason': '   '}):
+            with self.subTest(body):
+                refused = self.decide(self.approver, change, 'reject', **body)
+                self.assertEqual(refused.status_code, 400, refused.data)
+                self.assertIn('reason', refused.data)
+                self.assertEqual(PaymentChange.objects.get(pk=change).status, 'pending')
+
     def test_nobody_decides_their_own_edit_not_even_the_super_admin(self):
         for user in (self.manager, self.admin):
             change = self.ask(user, amount='7000')

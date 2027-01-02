@@ -313,11 +313,14 @@ def _approve_or_outdate(change, actor):
 @transaction.atomic
 def reject(change, *, reason, actor):
     _check_can_decide(change, actor)
+    reason = str(reason or '').strip()
+    if not reason:
+        raise ValidationError({'reason': ['Say why you are rejecting this correction.']})
     change = _pending(change)
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
-    change.reject_reason = (reason or '').strip()
+    change.reject_reason = reason
     change.save(update_fields=['status', 'decided_by', 'decided_at', 'reject_reason'])
     transaction.on_commit(lambda: _notify_requester(change))
     return change

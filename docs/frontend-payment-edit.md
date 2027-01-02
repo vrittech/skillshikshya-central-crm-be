@@ -124,7 +124,7 @@ Each row:
 | Action | Call | Who | Reply |
 |---|---|---|---|
 | Approve | `POST /api/payment-changes/{id}/approve/` | `lead.approve_paymentchangerequest`, not the person who asked | the change, `status: "approved"`. Applied exactly as in §1. |
-| Reject | `POST /api/payment-changes/{id}/reject/` `{ "reason": "…" }` (reason optional) | `lead.approve_paymentchangerequest`, not the person who asked | the change, `status: "rejected"` |
+| Reject | `POST /api/payment-changes/{id}/reject/` `{ "reason": "…" }` (reason required) | `lead.approve_paymentchangerequest`, not the person who asked | the change, `status: "rejected"` |
 | Cancel | `POST /api/payment-changes/{id}/cancel/` | the person who asked | the change, `status: "cancelled"` |
 
 Errors:
@@ -167,12 +167,12 @@ Errors:
 
 ### 5.3 Approvals list
 
-- On the **Payments** page, add a tab **"Corrections to approve"**:
-  - `GET /api/payment-changes/?status=pending`;
-  - only for `hasPerm("lead.approve_paymentchangerequest")`.
+- A **"Payment corrections"** page (`/payment-corrections`) with tabs Waiting, Approved, Rejected and Outdated:
+  - `GET /api/payment-changes/?status=pending` (or `approved`, `rejected`, `outdated`);
+  - the page and its menu item only for `hasPerm("lead.approve_paymentchangerequest")`.
   - Columns: student, course, summary, reason, asked by, when, Approve / Reject.
-  - Show a badge with the pending count.
-- **"My correction requests"**: `?mine=true` for people with the ask right, showing the status and the reject reason.
+  - Show the waiting count on the menu item.
+- **"My correction requests"** on the **Payments** page: `?mine=true` for people with the ask right, showing the status and the reject reason.
 - On a payment's detail: its edits, from `?payment={id}`, all statuses.
 
 ### 5.4 Enrollment history
@@ -191,6 +191,6 @@ The rights come from the server (`GET /api/permissions/grouped/`), so nothing to
 - [ ] Service: `editPayment(lead, enrollment, payment, body)`; `listPaymentChanges(params)`; `approve/reject/cancelPaymentChange(id)`.
 - [ ] Payment row: Request correction, "Correction waiting" badge, Approve / Reject / Withdraw.
 - [ ] Request correction dialog with the rules in §5.2.
-- [ ] Payments page: "Corrections to approve" tab (+ count), "My correction requests".
+- [ ] "Payment corrections" page (+ count on the menu item); Payments page: "My correction requests".
 - [ ] Enrollment history label for `edit_payment`.
 - [ ] Notifications open the lead on the enrollment.
