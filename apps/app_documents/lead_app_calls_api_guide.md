@@ -9,6 +9,8 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 | Method | Endpoint | Description | Access |
 |--------|----------|-------------|--------|
 | GET | `/api/calls/` | **All calls across leads** (paginated, newest first) | Authenticated |
+| GET | `/api/calls/summary/` | Totals for the filtered calls | Authenticated with `lead.view_leadcall` |
+| GET | `/api/calls/export/` | Filtered calls as CSV | `lead.view_leadcall` and `lead.export_lead` |
 | GET | `/api/leads/{lead_id}/calls/` | List calls for one lead (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/calls/` | Add a call (consumes call minutes) | Staff or `lead.add_leadcall` permission |
 | GET | `/api/leads/{lead_id}/calls/{id}/` | Get call detail | Authenticated |
@@ -54,6 +56,42 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 ```
 
 The `lead` field is auto-set from the URL. `created_by` is auto-set to the requesting user.
+
+## Call Summary — `GET /api/calls/summary/`
+
+Totals for the calls picked by the same query params as `GET /api/calls/`. With no matching calls, every value is `0`.
+
+**Example response:**
+```json
+{
+    "calls": 1,
+    "talk_seconds": 259,
+    "inbound": 0,
+    "outbound": 1,
+    "leads": 1,
+    "average_seconds": 259,
+    "connected": 1,
+    "connect_rate": 100,
+    "per_day": [{"date": "2026-12-30", "calls": 1}],
+    "top_callers": [{"name": "Sita", "calls": 1}]
+}
+```
+
+`leads` is the number of different leads called. A call is connected when it lasted more than 0 seconds; `connect_rate` is a percentage. `per_day` uses Nepal days and includes empty days between the first and last call. `top_callers` is the 10 people who logged the most calls.
+
+## Call Export — `GET /api/calls/export/`
+
+Every call picked by the same filters, search and ordering as `GET /api/calls/`, across all pages, as a UTF-8 CSV with a byte order mark (so Excel shows Nepali text).
+
+- **File name:** `calls-YYYY-MM-DD.csv` (today in Nepal time).
+- **Columns:** Date & time (NPT), Direction, Lead, Reference, Phone, Caller, Logged by, Duration (MM:SS), Seconds, Outcome, Notes, Recording.
+- **Caller:** a stored user ID is shown as that user's name.
+- **Formula safety:** text starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`.
+- **Errors:** `403` without the rights above.
+
+```
+GET /api/calls/export/?direction=outbound&date_from=2026-12-01&date_to=2026-12-30
+```
 
 ## Call Minutes Deduction
 

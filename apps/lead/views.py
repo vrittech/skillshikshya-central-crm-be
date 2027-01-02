@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
-from django.db.models.functions import Coalesce, Greatest
+from django.db.models.functions import Coalesce, Greatest, TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1436,6 +1436,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     """Flat, cross-lead call log. Newest calls first by default."""
     read_perm = 'lead.view_leadcall'
+    read_perms = {'export': 'lead.export_lead'}
     queryset = LeadCall.objects.none()
     serializer_class = GlobalCallSerializer
     pagination_class = CustomPagination
@@ -1455,7 +1456,8 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """Totals for the calls the same filters pick: count, talk time, in/out."""
+        """Totals for the calls the same filters pick: count, talk time, in/out,
+        connect rate, calls per Nepal day and the 10 people who logged most."""
         calls = self.filter_queryset(self.get_queryset()).order_by()
         totals = calls.aggregate(
             calls=Count('id'),
@@ -1463,14 +1465,48 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
             inbound=Count('id', filter=Q(direction=LeadCall.Direction.INBOUND)),
             outbound=Count('id', filter=Q(direction=LeadCall.Direction.OUTBOUND)),
             leads=Count('lead', distinct=True),
+            connected=Count('id', filter=Q(duration_seconds__gt=0)),
         )
+        totals['connect_rate'] = (
+            round(totals['connected'] * 100 / totals['calls']) if totals['calls'] else 0
+        )
+        totals['per_day'] = self._per_day(calls)
+        top = (
+            calls.values('created_by', 'created_by__name')
+            .annotate(n=Count('id'))
+            .order_by('-n', 'created_by__name')[:10]
+        )
+        totals['top_callers'] = [
+            {'name': row['created_by__name'] or 'Unknown', 'calls': row['n']} for row in top
+        ]
         totals['average_seconds'] = (
             round(totals['talk_seconds'] / totals['calls']) if totals['calls'] else 0
         )
         return Response(totals)
 
+    @staticmethod
+    def _per_day(calls):
+        """Calls per Nepal day from the first to the last, days without calls included."""
+        from apps.lead.filters import NEPAL
+
+        rows = calls.annotate(day=TruncDate('call_timestamp', tzinfo=NEPAL)).values('day').annotate(n=Count('id'))
+        counts = {row['day']: row['n'] for row in rows}
+        if not counts:
+            return []
+        first, last = min(counts), max(counts)
+        days = (first + timedelta(days=i) for i in range((last - first).days + 1))
+        return [{'date': day.isoformat(), 'calls': counts.get(day, 0)} for day in days]
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """Every call the same filters pick (all pages), as CSV."""
+        from apps.lead.call_export import calls_csv_response
+
+        calls = self.filter_queryset(self.get_queryset())
+        return calls_csv_response(calls, request)
+
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'summary']:
+        if self.action in ['list', 'retrieve', 'summary', 'export']:
             return [IsAuthenticated()]
         return [IsAuthenticated(), IsStaffOrHasPermission()]
 
