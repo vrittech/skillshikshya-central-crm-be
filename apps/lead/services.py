@@ -7,7 +7,7 @@ check the request and call these functions.
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, Subquery, Sum
+from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
@@ -840,8 +840,8 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
 
     A payment can't be more than what is left to pay, so a typo (100000 for
     10000) is caught before a receipt goes to the student. With pending_too,
-    payments still pending count as on their way; leave_out is a pending
-    payment being confirmed now.
+    payments still pending count as on their way; leave_out is the payment being
+    confirmed or replaced, so its old amount must only be counted once.
     """
     if enrollment.ledger_repeat:
         return 'This is a repeat seat of someone who enrolled before the CRM: it takes no payments.'
@@ -855,10 +855,12 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
     if pending_too:
-        pending = enrollment.payments.filter(status=Payment.Status.PENDING)
-        if leave_out is not None:
-            pending = pending.exclude(pk=leave_out.pk)
-        left -= pending.aggregate(total=Sum('amount'))['total'] or 0
+        left -= enrollment.pending_total
+    if leave_out is not None and leave_out.enrollment_id == enrollment.pk:
+        if leave_out.status == Payment.Status.SUCCESSFUL or (
+            pending_too and leave_out.status == Payment.Status.PENDING
+        ):
+            left += leave_out.amount
     if left <= 0:
         return 'Nothing is left to pay on this enrollment.'
     if Decimal(amount) > left:
@@ -1111,6 +1113,9 @@ def void_payment(payment, *, reason, user):
                 f"This payment can't be voided: the refunds ({_npr(enrollment.refunds_total)}) "
                 'would be more than what was paid.'
             )
+    from apps.lead.payment_edits import mark_outdated
+
+    mark_outdated(payment)
     old_status = payment.status
     payment.status = Payment.Status.VOIDED
     payment.void_reason = reason

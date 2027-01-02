@@ -85,7 +85,8 @@ All CRUD endpoints are nested under a specific lead.
 | `remarks` | text | Notes |
 | `branch` | int (FK, nullable) | Branch owning this enrollment |
 | `total_paid` | decimal (read-only) | Sum of successful payments |
-| `remaining_amount` | decimal (read-only) | `agreed_amount - total_paid` |
+| `remaining_amount` | decimal (read-only) | Balance after successful payments, charges, credits, discounts, write-offs, transfers and refunds |
+| `pending_total` | decimal (read-only) | Sum of pending payments. Subtract it and any new discount from the balance before taking another payment. |
 | `is_full_paid` | bool (read-only) | `remaining_amount <= 0` |
 | `created_by` | int (FK, read-only) | |
 | `created_by_name` | string (read-only) | |
@@ -94,7 +95,7 @@ All CRUD endpoints are nested under a specific lead.
 
 **`status` options:** `pending`, `confirmed`, `active`, `completed`, `cancelled`, `dropped_out`, `transferred`
 
-> **Computed fields** (`total_paid`, `remaining_amount`, `is_full_paid`) are calculated from successful payments — never sent by the client.
+> The server calculates `total_paid`, `pending_total`, `remaining_amount` and `is_full_paid`. Omit these fields from requests.
 
 ### POST `/api/leads/{lead_id}/enrollments/`
 
@@ -124,6 +125,7 @@ All CRUD endpoints are nested under a specific lead.
     "created_by_name": "Admin",
     "total_paid": "0.00",
     "remaining_amount": "43000.00",
+    "pending_total": "0.00",
     "is_full_paid": false,
     "course": 1,
     "student": null,
@@ -210,27 +212,41 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/` | Request correction | `lead.change_payment` |
+| GET | `/api/payment-changes/?status=pending` | Paginated correction inbox | `lead.approve_paymentchangerequest` |
+| POST | `/api/payment-changes/{id}/approve/` | Apply a correction | Another user with `lead.approve_paymentchangerequest` |
+| POST | `/api/payment-changes/{id}/reject/` | Reject with a reason | Another user with `lead.approve_paymentchangerequest` |
+| POST | `/api/payment-changes/{id}/cancel/` | Withdraw a waiting request | Requester |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+### POST `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/`
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+Send a nonblank reason and at least one changed field from `amount`, `payment_date`, `account`, `transaction_reference` and `notes`. A pending or successful payment can have one waiting correction. Online payments keep their amount and account.
 
-**Request:**
 ```json
 {
-    "amount": "21000.00",
-    "status": "successful"
+    "amount": "10000.00",
+    "reason": "The bank statement confirms NPR 10,000."
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response** `202 Accepted` with `applied: false`, the `change` and the original `payment` with a `pending_change` summary. The legacy `/edit/` action follows the same approval rules. Corrections exclude the payment being replaced when checking how much can be collected. The API returns validation errors under the affected field.
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+### GET `/api/payment-changes/`
+
+Newest first. Filter by `status` (`pending`, `approved`, `rejected`, `outdated` or `cancelled`). Use `?mine=true` for personal requests or `?payment={id}` for the history of a payment. Payment viewers without approval rights see only their own requests and the approved history of the selected payment. Other workspaces return `404` on detail actions.
+
+### POST `/api/payment-changes/{id}/approve/`
+
+Send an empty body. A second person must decide, including for administrator requests. Approval checks the snapshot and available funds again. It updates the payment, records history and replaces the receipt for successful amount, date or account changes in one transaction. Reference and note changes alone keep the receipt. Pending payments receive a receipt on confirmation. A changed, voided or deleted payment makes the request outdated and approval returns `400`.
+
+### POST `/api/payment-changes/{id}/reject/`
+
+```json
+{"reason": "The bank confirmed the original amount."}
+```
+
+The requester can instead withdraw a waiting request via `POST /api/payment-changes/{id}/cancel/` with an empty body. Each successful decision returns `200 OK` and the updated request.
 
 ### Model Fields
 
