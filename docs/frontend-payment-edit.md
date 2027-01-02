@@ -84,8 +84,10 @@ Both the enrollment's payments (`…/enrollments/{id}/payments/`) and the global
 
 | Field | Meaning |
 |---|---|
-| `pending_change` | `null`, or the edit waiting on this payment: `{ id, after, summary: ["Amount: NPR 5,000 → NPR 7,000"], reason, requested_by, requested_by_name, created_at }` |
-| `edit_count` | How many edits were applied to it. Show "Edited" (with the count) when > 0; click → its edits (§3 with `?payment=`). |
+| `pending_change` | `null`, or the edit waiting on this payment: `{ id, after, summary: ["Amount: NPR 5,000 → NPR 7,000"], reason, requested_by, requested_by_name, decided_by_name, reject_reason, created_at }` |
+| `edit_count` | How many edits were applied to it. Show "Corrected" (with the count) when > 0; click → its edits (§3 with `?payment=`). |
+| `latest_correction` | `null`, or the last edit applied to it, shaped like `pending_change`. Show it when hovering "Corrected". |
+| `my_rejected_change` | `null`, or the signed-in user's own last edit of this payment if it was rejected, with its `reject_reason`. Nobody else gets it, and asking again clears it. |
 
 ---
 

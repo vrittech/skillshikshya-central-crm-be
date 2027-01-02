@@ -175,7 +175,7 @@ class PaymentEditTests(FlowBase):
         row = EnrollmentHistory.objects.get(enrollment=self.enrollment, action='edit_payment')
         self.assertEqual(row.performed_by, self.approver)
         self.assertIn('Typed 5000, paid 6000', row.reason)
-        self.assertIn('Asked by Asker', row.reason)
+        self.assertIn('Asked by Asker, approved by Approver.', row.reason)
         self.assertEqual(row.get_action_display(), 'Payment corrected')
         self.assertEqual((row.before['amount'], row.after['amount']), ('5000.00', '6000.00'))
         # The note didn't change, so the row doesn't name it.
@@ -379,12 +379,57 @@ class PaymentEditTests(FlowBase):
         row = self._ok(self.client.get('/api/payments/'))['results'][0]
         self.assertEqual(row['notes'], 'Paid by his father')
 
+    # ------------------------------------------------------------ on the payment row (US-5)
+
+    def on_the_row(self, user):
+        """The payment as `user` gets it: the same from the lead page and the Payments page."""
+        self._as(user)
+        rows = [
+            self._ok(self.client.get(url))['results'][0]
+            for url in (self._url(self.enrollment, 'payments/'), '/api/payments/')
+        ]
+        for field in ('latest_correction', 'my_rejected_change'):
+            self.assertEqual(rows[0][field], rows[1][field])
+        return rows[0]
+
+    def test_us5_a_payment_carries_its_latest_approved_correction(self):
+        self.assertIsNone(self.on_the_row(self.editor)['latest_correction'])
+        self.apply(amount='6000', reason='First')
+        self.apply(amount='7000', reason='Second')
+        self._ok(self.decide(self.approver, self.ask(self.asker, amount='8000'), 'reject', reason='No'))
+        self.ask(self.asker, amount='9000')
+        latest = self.on_the_row(self.editor)['latest_correction']
+        self.assertEqual(latest['summary'], ['Amount: NPR 6,000 → NPR 7,000'])
+        self.assertEqual(
+            (latest['reason'], latest['requested_by_name'], latest['decided_by_name']),
+            ('Second', 'Editor', 'Approver'),
+        )
+
+    def test_us5_only_the_asker_gets_their_rejected_request_on_the_payment(self):
+        self.assertIsNone(self.on_the_row(self.asker)['my_rejected_change'])
+        change = self.ask(self.asker, amount='7000')
+        self._ok(self.decide(self.approver, change, 'reject', reason='Bank shows 5000'))
+        mine = self.on_the_row(self.asker)['my_rejected_change']
+        self.assertEqual(
+            (mine['id'], mine['reject_reason'], mine['decided_by_name']), (change, 'Bank shows 5000', 'Approver'),
+        )
+        for user in (self.editor, self.approver, self.admin):
+            with self.subTest(user.name):
+                self.assertIsNone(self.on_the_row(user)['my_rejected_change'])
+        # Someone else's correction doesn't hide it; asking again does.
+        self.apply(notes='x')
+        self.assertEqual(self.on_the_row(self.asker)['my_rejected_change']['id'], change)
+        self.ask(self.asker, amount='7000')
+        self.assertIsNone(self.on_the_row(self.asker)['my_rejected_change'])
+
     def test_the_inbox_and_the_payments_list_run_a_fixed_number_of_queries(self):
         def waiting_edit():
             payment = Payment.objects.create(
                 enrollment=self.enrollment, amount=100, payment_method='cash', status='pending',
                 payment_date=timezone.now(),
             )
+            self._ok(self.decide(self.approver, self.ask(self.asker, payment, notes='w')))
+            self._ok(self.decide(self.approver, self.ask(self.asker, payment, notes='y'), 'reject', reason='No'))
             self.ask(self.asker, payment, notes='x')
 
         urls = (LIST, '/api/payments/', self._url(self.enrollment, 'payments/'))

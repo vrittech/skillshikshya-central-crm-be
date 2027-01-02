@@ -232,13 +232,13 @@ def _apply(change, payment, actor):
     change.save(update_fields=['status', 'decided_by', 'decided_at'])
 
     lines = summary(change.before, after)
-    asked = ''
+    people = f'Approved by {actor.name}.'
     if change.requested_by_id:
-        asked = f' Asked by {change.requested_by.name}.'
+        people = f'Asked by {change.requested_by.name}, approved by {actor.name}.'
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.EDIT_PAYMENT,
-        reason=f'{"; ".join(lines)}. {change.reason}{asked}',
+        reason=f'{"; ".join(lines)}. {people} Reason: {change.reason}',
         performed_by=actor,
         before={'payment': payment.id, **{field: change.before.get(field) for field in after}},
         after={'payment': payment.id, **after},
@@ -464,17 +464,42 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return change.status == Status.PENDING and user is not None and _is_own(change, user)
 
 
+# What a payment says about its edits. These read payment.changes.all(), newest
+# first, so a list that prefetches it runs no query per payment.
+
+
+def _short(change):
+    """An edit as shown on its payment, or None."""
+    if change is None:
+        return None
+    return {
+        'id': change.id, 'after': change.after, 'summary': summary(change.before, change.after),
+        'reason': change.reason, 'requested_by': change.requested_by_id,
+        'requested_by_name': change.requested_by.name if change.requested_by else None,
+        'decided_by_name': change.decided_by.name if change.decided_by else None,
+        'reject_reason': change.reject_reason,
+        'created_at': change.created_at,
+    }
+
+
+def _newest(payment, status):
+    return next((change for change in payment.changes.all() if change.status == status), None)
+
+
 def pending_change_of(payment):
-    """The edit waiting on a payment, short, or None. Uses the prefetch when there is one."""
-    for change in payment.changes.all():
-        if change.status == Status.PENDING:
-            return {
-                'id': change.id, 'after': change.after, 'summary': summary(change.before, change.after),
-                'reason': change.reason, 'requested_by': change.requested_by_id,
-                'requested_by_name': change.requested_by.name if change.requested_by else None,
-                'created_at': change.created_at,
-            }
-    return None
+    """The edit waiting on a payment, or None."""
+    return _short(_newest(payment, Status.PENDING))
+
+
+def latest_correction_of(payment):
+    """The last edit applied to a payment, or None."""
+    return _short(_newest(payment, Status.APPROVED))
+
+
+def my_rejected_change_of(payment, user):
+    """The user's own last edit of a payment if it was rejected, or None. Asking again clears it."""
+    mine = next((change for change in payment.changes.all() if _is_own(change, user)), None)
+    return _short(mine) if mine and mine.status == Status.REJECTED else None
 
 
 def edit_count_of(payment):
