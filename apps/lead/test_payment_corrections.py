@@ -271,6 +271,49 @@ class RejectAndWithdrawTests(CorrectionBase):
         self.assertUnchanged()
         self.assertIn('already rejected', self.decide(correction, 'approve', 400)['detail'])
 
+    def rejected_on_rows(self, user):
+        """rejected_correction on the enrollment's payments and on the all-payments list, which must agree."""
+        self.act_as(user)
+        rows = []
+        for url in (self.url(self.enrollment, 'payments/'), '/api/payments/'):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, response.data)
+            rows.append(next(r for r in response.data['results'] if r['id'] == self.payment.id)['rejected_correction'])
+        self.assertEqual(rows[0], rows[1])
+        return rows[0]
+
+    def test_who_asked_sees_the_rejection_on_the_payment(self):
+        self.assertIsNone(self.rejected_on_rows(self.asker))
+        correction = self.ask(amount='6000', reason='Typed 5000')
+        self.assertIsNone(self.rejected_on_rows(self.asker))
+        self.decide(correction, 'reject', reason='The bank shows 5000')
+
+        row = self.rejected_on_rows(self.asker)
+        self.assertEqual(
+            (row['id'], row['summary'], row['reason'], row['reject_reason'], row['decided_by_name']),
+            (correction['id'], ['Amount: NPR 5,000 → NPR 6,000'], 'Typed 5000', 'The bank shows 5000', 'Approver'),
+        )
+        self.assertIsNone(self.rejected_on_rows(self.approver))
+
+    def test_the_rejection_goes_once_the_payment_is_asked_about_again(self):
+        self.decide(self.ask(amount='6000'), 'reject', reason='No')
+        self.act_as(self.asker)
+        again = self.ask(amount='5500')
+        self.assertIsNone(self.rejected_on_rows(self.asker))
+        self.decide(again, 'withdraw', user=self.asker)
+        self.assertEqual(self.rejected_on_rows(self.asker)['reject_reason'], 'No')
+        self.act_as(self.asker)
+        self.decide(self.ask(amount='5500'), 'approve')
+        self.assertIsNone(self.rejected_on_rows(self.asker))
+
+    def test_someone_elses_rejection_does_not_hide_mine(self):
+        self.decide(self.ask(amount='6000'), 'reject', reason='Mine')
+        other = self.person('Other', *SEE, ASK)
+        self.act_as(other)
+        self.decide(self.ask(amount='5500'), 'reject', reason='Theirs')
+        self.assertEqual(self.rejected_on_rows(self.asker)['reject_reason'], 'Mine')
+        self.assertEqual(self.rejected_on_rows(other)['reject_reason'], 'Theirs')
+
     def test_only_who_asked_withdraws_it(self):
         correction = self.ask(amount='6000')
         self.decide(correction, 'withdraw', 403, user=self.approver)
@@ -469,6 +512,27 @@ class QueryTests(CorrectionBase):
         self.act_as(self.approver)
         with self.assertNumQueries(queries):
             self.assertEqual(len(self.client.get(INBOX).data['results']), 6)
+
+    def test_the_payments_list_has_no_query_per_rejected_correction(self):
+        def reject_all():
+            PaymentChangeRequest.objects.filter(status='waiting').update(
+                status='rejected', decided_by=self.approver, decided_at=timezone.now(), reject_reason='No',
+            )
+
+        self.more(1)
+        reject_all()
+        self.act_as(self.asker)
+        self.client.get('/api/payments/')
+        with CaptureQueriesContext(connection) as few:
+            self.client.get('/api/payments/')
+        queries = len(few)
+        self.assertGreater(queries, 0)
+        self.more(5)
+        reject_all()
+        self.act_as(self.asker)
+        with self.assertNumQueries(queries):
+            rows = self.client.get('/api/payments/', {'page_size': 100}).data['results']
+        self.assertEqual(sum(1 for r in rows if r['rejected_correction']), 6)
 
     def test_the_payments_list_has_no_query_per_waiting_correction(self):
         self.more(1)
