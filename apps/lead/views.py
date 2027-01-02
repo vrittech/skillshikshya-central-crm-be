@@ -1414,7 +1414,9 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Payment.objects.select_related(
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by', 'corrections__requested_by')
+        ).prefetch_related(
+            'invoices', 'changes__requested_by', 'corrections__requested_by', 'corrections__decided_by',
+        )
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
@@ -2085,7 +2087,9 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
             'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by', 'corrections__requested_by')
+        ).prefetch_related(
+            'invoices', 'changes__requested_by', 'corrections__requested_by', 'corrections__decided_by',
+        )
 
     @transaction.atomic
     def perform_create(self, serializer):
