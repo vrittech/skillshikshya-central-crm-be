@@ -78,8 +78,10 @@ SECTIONS = [
     ]),
     ('Money', [
         ('lead.payment', ALL),
-        # Asking for a payment edit; lead.change_payment edits at once and approves.
+        # Not checked any more, but roles still hold it, so it stays listed.
         ('lead.paymentchange', ['add_paymentchange']),
+        # Asking for a correction uses lead.change_payment; deciding one is its own right.
+        ('lead.paymentchangerequest', ['approve_paymentchangerequest']),
         ('lead.paymentplan', ALL),
         ('lead.installment', ALL),
         ('lead.adjustment', ALL),
@@ -148,6 +150,7 @@ TITLES = {
     'lead.adjustment': 'Money entries',
     'lead.mentorpayment': 'Mentor payments (batches)',
     'lead.paymentchange': 'Payment edits',
+    'lead.paymentchangerequest': 'Payment corrections',
     'lead.refundcase': 'Refund cases',
     'otj.otjbatch': 'OTJ batches',
     'otj.otjmember': 'OTJ members',
@@ -191,9 +194,8 @@ LABELS = {
     'course.issue_early': ('Issue early', 'Give a certificate before the batch is complete.'),
     'course.choose_chat_notices': ('Choose Google Chat notices', 'When giving certificates.'),
     'lead.view_payment': ('See', 'Payments, and the money reports: revenue, who owes, batch profit.'),
-    'lead.change_payment': ('Edit', 'Edit a payment at once (amount, date, account, reference, note) and approve or '
-                            'reject the edits others ask for. Also confirm, void, move to another account and '
-                            'make a new receipt.'),
+    'lead.change_payment': ('Edit', 'Ask for a correction of a payment (amount, date, account, reference, note), '
+                            'applied when someone else approves it. Also confirm, void and make a new receipt.'),
     'lead.view_refundcase': ('See all', 'The Refunds section with every case, and the refund report. Without '
                              'it, a user sees only the cases given to them or that they opened.'),
     'lead.add_refundcase': ('Open a case', 'Pick a student and open a refund case: amount asked, reason, files, '
@@ -203,8 +205,10 @@ LABELS = {
     'lead.delete_refundcase': ('Delete', 'Delete a case that wasn’t approved.'),
     'lead.decide_refundcase': ('Approve or reject', 'Approve a case with the amount refunded (it adds a refund to '
                                'the enrollment), or reject it, each with a reason.'),
-    'lead.add_paymentchange': ('Ask for an edit', 'Ask to change a payment’s amount, date, account, reference or '
-                               'note. It is applied when someone who can edit payments approves it.'),
+    'lead.add_paymentchange': ('Ask for an edit (not used any more)', 'Does nothing now. Asking for a payment '
+                               'correction needs Payment: Edit.'),
+    'lead.approve_paymentchangerequest': ('Approve or reject', 'See the payment corrections others ask for, and '
+                                          'approve or reject them. Nobody decides their own.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),
