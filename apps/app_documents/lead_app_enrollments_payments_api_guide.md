@@ -210,27 +210,70 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/` | Ask for a payment correction | `lead.change_payment` permission |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
+| GET | `/api/payment-changes/` | The correction inbox and record | `lead.approve_paymentchangerequest` |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+### POST `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/`
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+Payments are never edited directly. `PATCH` and `PUT` are refused; send a
+request with only the fields to change and the reason. The same request is
+also accepted at the older `.../edit/` path.
+
+Editable fields: `amount`, `payment_date`, `account`, `transaction_reference`,
+`notes`. A Fonepay payment keeps its amount and account.
 
 **Request:**
 ```json
 {
-    "amount": "21000.00",
-    "status": "successful"
+    "amount": "6000.00",
+    "transaction_reference": "TX-1",
+    "reason": "Typed 5,000, the student paid 6,000"
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `202 Accepted`:** the correction is waiting. The payment itself is
+not changed yet.
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+```json
+{
+  "applied": false,
+  "change": { "id": 12, "status": "pending", "summary": ["Amount: NPR 5,000 → NPR 6,000"], "can_decide": false, "can_cancel": true },
+  "payment": { "id": 40, "pending_change": { "id": 12, "summary": ["Amount: NPR 5,000 → NPR 6,000"] } }
+}
+```
+
+The amount is checked like a new payment, and the payment's own current amount
+counts as paid back. Only pending and successful payments can be asked about;
+one request waits per payment. The requester can withdraw it while it waits.
+
+### Approve, reject and the correction inbox
+
+`GET /api/payment-changes/` lists corrections, newest first, with
+`?status=pending|approved|rejected|outdated` and optional `lead`,
+`enrollment`, `payment` and `mine=true` filters. It needs
+`lead.approve_paymentchangerequest`.
+
+| Action | Endpoint | Who |
+|---|---|---|
+| Approve | `POST /api/payment-changes/{id}/approve/` | `lead.approve_paymentchangerequest`, not the requester |
+| Reject | `POST /api/payment-changes/{id}/reject/` with `{"reason": "..."}` | `lead.approve_paymentchangerequest`, not the requester |
+| Withdraw | `POST /api/payment-changes/{id}/withdraw/` (or `/cancel/`) | the requester |
+
+Approval applies the change, writes the enrollment history row with
+`action: "correct_payment"`, and records the requester and approver. It is one
+transaction. It rechecks the snapshot and the amount left. If the payment moved,
+was voided or deleted, or the amount no longer fits, the request becomes
+`outdated` and the approval answers `400` with a clear `detail`.
+
+A change to the amount or date cancels the old receipt and issues a new one. A
+reference or note change keeps the receipt. Sending the replacement receipt to
+the student is a follow-up; this endpoint creates the receipt but does not email
+it.
+
+> **Invoice side-effects:** a new payment gets its receipt from the normal
+> payment flow. A correction changes the existing payment; it does not create a
+> second payment row.
 
 ### Model Fields
 

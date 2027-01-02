@@ -38,7 +38,7 @@ def enrollment_counts(ids):
     """Payments, invoices, money entries, certificates and seat rows of these enrollments."""
     from apps.course.models import Certificate
     from apps.invoices.models import Invoice
-    from apps.lead.models import Adjustment, Payment, Placement
+    from apps.lead.models import Adjustment, Payment, PaymentChange, Placement
 
     return {
         'enrollments': len(ids),
@@ -59,8 +59,8 @@ def delete_enrollments(ids):
     from apps.global_config.models import EmailLog
     from apps.invoices.models import Invoice
     from apps.lead.models import (
-        Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment, PaymentPlan,
-        Placement, ReminderLog, TeamsLicence,
+        Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment, PaymentChange,
+        PaymentPlan, Placement, ReminderLog, TeamsLicence,
     )
 
     ids = set(ids)
@@ -83,6 +83,7 @@ def delete_enrollments(ids):
     EmailLog._base_manager.filter(invoice__in=invoices).update(invoice=None)
     invoices.delete()
     OnlinePayment._base_manager.filter(enrollment_id__in=ids).delete()
+    PaymentChange._base_manager.filter(payment__enrollment_id__in=ids).delete()
     Payment._base_manager.filter(enrollment_id__in=ids).delete()
     Adjustment._base_manager.filter(Q(enrollment_id__in=ids) | Q(linked_enrollment_id__in=ids)).delete()
     Installment._base_manager.filter(plan__enrollment_id__in=ids).delete()
@@ -177,6 +178,9 @@ def delete_payment(payment, *, reason, user):
         raise ActionRefused('Give a reason.')
     payment = Payment._base_manager.select_for_update().select_related('enrollment').get(pk=payment.pk)
     enrollment = payment.enrollment
+    from apps.lead.payment_edits import expire_pending
+
+    expire_pending(payment, 'The payment was deleted after this request.')
     balance_before = enrollment.remaining_amount
     receipts = Invoice._base_manager.filter(payment=payment)
     receipt_numbers = list(receipts.values_list('invoice_number', flat=True))
