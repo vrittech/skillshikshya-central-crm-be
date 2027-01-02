@@ -86,6 +86,7 @@ All CRUD endpoints are nested under a specific lead.
 | `branch` | int (FK, nullable) | Branch owning this enrollment |
 | `total_paid` | decimal (read-only) | Sum of successful payments |
 | `remaining_amount` | decimal (read-only) | `agreed_amount - total_paid` |
+| `pending_total` | decimal (read-only) | Sum of `pending` payments. What can be taken now is `remaining_amount - pending_total` |
 | `is_full_paid` | bool (read-only) | `remaining_amount <= 0` |
 | `created_by` | int (FK, read-only) | |
 | `created_by_name` | string (read-only) | |
@@ -124,6 +125,7 @@ All CRUD endpoints are nested under a specific lead.
     "created_by_name": "Admin",
     "total_paid": "0.00",
     "remaining_amount": "43000.00",
+    "pending_total": "0.00",
     "is_full_paid": false,
     "course": 1,
     "student": null,
@@ -210,27 +212,106 @@ A flat read-only list across all enrollments/leads is available at `GET /api/pay
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | List payments (paginated) | Authenticated |
 | POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/` | Record a payment | Staff or `lead.add_payment` permission |
 | GET | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Get payment detail | Authenticated |
-| PATCH/PUT | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Correct a payment | Staff or `lead.change_payment` permission |
+| POST | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/` | Ask for a correction | `lead.change_payment` permission |
+| GET | `/api/payment-changes/` | List corrections (paginated, newest first) | `lead.approve_paymentchangerequest` permission |
+| POST | `/api/payment-changes/{id}/approve/` | Approve a correction and apply it | `lead.approve_paymentchangerequest` permission, not the person who asked |
+| POST | `/api/payment-changes/{id}/reject/` | Reject a correction | `lead.approve_paymentchangerequest` permission, not the person who asked |
+| POST | `/api/payment-changes/{id}/cancel/` | Withdraw a correction | The person who asked |
 | DELETE | `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/` | Delete payment | Staff or `lead.delete_payment` permission |
 
-### PATCH `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/`
+### Correcting a payment
 
-Partial update for corrections (wrong amount, method, reference, status…). Editable fields: `amount`, `payment_date`, `payment_method`, `transaction_reference`, `status`, `notes`. Read-only: `enrollment`, `received_by`, `created_at`.
+Payments are never edited directly (`PATCH` and `PUT` answer `405`). One person asks for a correction and another approves it, the super admin included. Only `pending` and `successful` payments can be corrected, one request at a time.
+
+### POST `/api/leads/{lead_id}/enrollments/{enrollment_id}/payments/{id}/request-change/`
+
+Send only the fields to change, and a `reason` (required). Fields: `amount`, `payment_date`, `account`, `transaction_reference`, `notes`.
 
 **Request:**
 ```json
 {
     "amount": "21000.00",
-    "status": "successful"
+    "reason": "Typed 20000, the student paid 21000"
 }
 ```
 
-**Response `200 OK`:** same shape as the POST response.
+**Response `201 Created`:**
+```json
+{
+    "id": 12,
+    "payment": 7,
+    "enrollment": 1,
+    "lead": 3,
+    "lead_name": "Ram Thapa",
+    "course_name": "Python with Django",
+    "payment_amount": "20000.00",
+    "payment_status": "successful",
+    "before": {"amount": "20000.00"},
+    "after": {"amount": "21000.00"},
+    "summary": ["Amount: NPR 20,000 → NPR 21,000"],
+    "reason": "Typed 20000, the student paid 21000",
+    "status": "pending",
+    "status_display": "Waiting for approval",
+    "requested_by": 2,
+    "requested_by_name": "Sita Rai",
+    "decided_by": null,
+    "decided_by_name": null,
+    "decided_at": null,
+    "reject_reason": "",
+    "created_at": "2026-07-21T12:05:00Z",
+    "can_decide": false,
+    "can_cancel": true
+}
+```
 
-> **Invoice side-effects:**
-> - A payment created with `status: "successful"` gets an invoice emailed automatically.
-> - If a payment was recorded as `pending` and later **corrected to `successful` via PATCH**, the invoice is generated at that moment (once — no duplicates on further edits).
-> - Editing a *successful* payment's amount does NOT regenerate its already-issued receipt. Prefer correcting before marking successful; otherwise issue a manual adjustment and inform the student.
+**Refused: `400 Bad Request`:**
+```json
+{"amount": ["This is more than what is left to pay (NPR 30,000). Check the amount."]}
+```
+```json
+{"detail": "Nothing changed. Change a value first."}
+```
+
+> The amount follows the rule of a new payment, with this payment's own amount counted as free again. It also can't drop below what was refunded. A Fonepay payment keeps its amount and account.
+
+### GET `/api/payment-changes/`
+
+Corrections of the current workspace. One from another workspace answers `404`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `status` | string | `pending`, `approved`, `rejected`, `cancelled`, `outdated` |
+| `lead`, `enrollment`, `payment` | int | Filter by id |
+| `mine` | bool | `true`: only what I asked for. Needs just `lead.change_payment` |
+| `page`, `page_size` | int | Paging |
+
+`payment`, `payment_amount` and `payment_status` are `null` once the payment was deleted.
+
+### POST `/api/payment-changes/{id}/approve/`
+
+No body. **Response `200 OK`:** the correction, with `status: "approved"`. In one transaction it:
+
+- changes the payment, after checking the amount again
+- adds a **Payment corrected** row (`correct_payment`) to the enrollment's history, with the before and after values, `requested_by` and `approved_by`
+- when the amount or date of a successful payment changed, cancels its receipt and emails a new one. Any other change keeps the receipt.
+
+**Outdated: `400 Bad Request`.** The payment was changed, confirmed, voided or deleted after the request. Nothing is applied and the request becomes `outdated`. Voiding or deleting a payment makes its waiting request `outdated` at once.
+```json
+{"detail": "This request is outdated: the payment was changed, voided or deleted after it was asked. Ask again if it is still wrong."}
+```
+
+**Own request: `403 Forbidden`:**
+```json
+{"detail": "You asked for this correction, so someone else has to approve or reject it."}
+```
+
+### POST `/api/payment-changes/{id}/reject/`
+
+**Request:** `{"reason": "The bank shows 20000"}` (required). **Response `200 OK`:** the correction, with `status: "rejected"`.
+
+### POST `/api/payment-changes/{id}/cancel/`
+
+No body. **Response `200 OK`:** the correction, with `status: "cancelled"`. Only while it waits.
 
 ### Model Fields
 
@@ -247,6 +328,9 @@ Partial update for corrections (wrong amount, method, reference, status…). Edi
 | `branch` | int (FK, nullable, read-only) | Set to the recording user's branch context |
 | `received_by` | int (FK, read-only) | Auto-set to the logged-in user |
 | `received_by_name` | string (read-only) | |
+| `pending_change` | object or null (read-only) | The correction waiting for approval |
+| `last_correction` | object or null (read-only) | The last correction applied |
+| `my_rejected_change` | object or null (read-only) | My own last request, when it was rejected |
 | `created_at` | datetime (read-only) | |
 
 > Only `status: "successful"` payments count toward `total_paid` on the enrollment.

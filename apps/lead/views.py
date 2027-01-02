@@ -1353,7 +1353,7 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
         return with_seat(Enrollment.objects.select_related(
             'lead', 'student', 'course', 'batch', 'current_batch', 'sold_by',
-        ).prefetch_related('adjustments'))
+        ).prefetch_related('adjustments', 'payments'))
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
@@ -1414,7 +1414,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Payment.objects.select_related(
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'changes__decided_by')
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
@@ -2045,9 +2045,9 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
-    POST {id}/edit/ changes the amount, date, account, reference or note, with
-    a reason: at once with lead.change_payment, else as an edit that waits for
-    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
+    POST {id}/request-change/ asks to correct the amount, date, account,
+    reference or note, with a reason. It is applied when someone else approves
+    it (apps.lead.payment_edits). Void (reason) still takes a payment out.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2069,7 +2069,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
             'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'changes__decided_by')
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -2113,24 +2113,25 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'destroy':
             return [IsAuthenticated(), needs('lead.delete_payment')()]
-        if self.action in ['confirm', 'void', 'receipt', 'account']:
+        if self.action in ['confirm', 'void', 'receipt', 'account', 'request_change']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
-        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
         return [IsAuthenticated()]
 
-    @action(detail=True, methods=['post'])
-    def edit(self, request, *args, **kwargs):
+    @action(detail=True, methods=['post'], url_path='request-change')
+    def request_change(self, request, *args, **kwargs):
         from apps.lead import payment_edits
 
-        body = payment_edits.EditPaymentSerializer(data=request.data)
+        body = payment_edits.RequestChangeSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         data = dict(body.validated_data)
         reason = data.pop('reason')
         change = payment_edits.ask(self.get_object(), data=data, reason=reason, actor=request.user)
-        payment = self.get_queryset().get(pk=change.payment_id)
-        return payment_edits.edit_reply(change, self.get_serializer(payment).data, request)
+        return Response(
+            payment_edits.PaymentChangeSerializer(change, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, *args, **kwargs):
