@@ -1056,6 +1056,66 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
+class PaymentChangeRequest(models.Model):
+    """A correction to a payment, asked for by one person and decided by another
+    (apps.lead.payment_changes). Kept for the record.
+
+    The enrollment is kept beside the payment, so the request stays in its
+    workspace and on its enrollment after the payment is deleted for good.
+    """
+
+    objects = ByEnrollment()
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        # The payment changed, or was voided or deleted, after this was asked.
+        OUTDATED = 'outdated', 'Outdated'
+        # Taken back by the person who asked.
+        WITHDRAWN = 'withdrawn', 'Withdrawn'
+
+    enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.PROTECT, related_name='payment_changes',
+    )
+    payment = models.ForeignKey(
+        Payment, on_delete=models.SET_NULL, null=True, related_name='change_requests',
+    )
+    # Only the fields being changed, with their new values.
+    changes = models.JSONField()
+    # The payment's fields when this was asked: what "before" shows, and how a
+    # payment that changed since is noticed.
+    snapshot = models.JSONField()
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='payment_changes_requested',
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='payment_changes_decided',
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'payment_change_requests'
+        ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve payment corrections')]
+        constraints = [
+            # Also holds when two people ask at the same moment.
+            models.UniqueConstraint(
+                fields=['payment'], condition=models.Q(status='pending'),
+                name='one_waiting_change_per_payment',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
+
+
 class OnlinePayment(models.Model):
     """A fee payment a student started on the fee page, through Fonepay.
 
@@ -1211,6 +1271,8 @@ class EnrollmentHistory(models.Model):
         MOVE_BRANCH = 'move_branch', 'Moved branch'
         CHANGE_AGENT = 'change_agent', 'Counselor changed'
         CHANGE_ACCOUNT = 'change_account', 'Payment account changed'
+        # A payment corrected after someone else approved it (apps.lead.payment_changes).
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         # Change course: on both the old and the new enrollment.
         CHANGE_COURSE = 'change_course', 'Course changed'
         # A repeat seat was added for this enrollment in another batch.

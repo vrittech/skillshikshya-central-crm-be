@@ -32,7 +32,7 @@ from apps.global_config.models import EmailLog
 from apps.invoices.models import Invoice
 from apps.lead.models import (
     Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, Lead,
-    LeadCourseInterest, LeadSource, Notification, Payment, PaymentPlan, Placement,
+    LeadCourseInterest, LeadSource, Notification, Payment, PaymentChangeRequest, PaymentPlan, Placement,
     ReminderLog, TeamsAccount, TeamsLicence,
 )
 from apps.orbitchat.models import OrbitChatSettings
@@ -72,6 +72,7 @@ def plan(*, batches=False, teams_accounts=False):
          FollowUp.objects.filter(lead_id__in=leads, enrollment__in=gone)),
         ('Due dates', Installment.objects.filter(plan__enrollment__in=gone)),
         ('Payment plans', PaymentPlan.objects.filter(enrollment__in=gone)),
+        ('Payment corrections', PaymentChangeRequest.objects.filter(enrollment__in=gone)),
         ('Payments', Payment.objects.filter(enrollment__in=gone)),
         ('Adjustments', Adjustment.objects.filter(enrollment__in=gone)),
         ('Enrollment history', EnrollmentHistory.objects.filter(enrollment__in=gone)),

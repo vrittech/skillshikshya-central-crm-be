@@ -59,8 +59,8 @@ def delete_enrollments(ids):
     from apps.global_config.models import EmailLog
     from apps.invoices.models import Invoice
     from apps.lead.models import (
-        Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment, PaymentPlan,
-        Placement, ReminderLog, TeamsLicence,
+        Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment,
+        PaymentChangeRequest, PaymentPlan, Placement, ReminderLog, TeamsLicence,
     )
 
     ids = set(ids)
@@ -83,6 +83,7 @@ def delete_enrollments(ids):
     EmailLog._base_manager.filter(invoice__in=invoices).update(invoice=None)
     invoices.delete()
     OnlinePayment._base_manager.filter(enrollment_id__in=ids).delete()
+    PaymentChangeRequest._base_manager.filter(enrollment_id__in=ids).delete()
     Payment._base_manager.filter(enrollment_id__in=ids).delete()
     Adjustment._base_manager.filter(Q(enrollment_id__in=ids) | Q(linked_enrollment_id__in=ids)).delete()
     Installment._base_manager.filter(plan__enrollment_id__in=ids).delete()

@@ -11,7 +11,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.lead.models import (
-    Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment,
+    Adjustment, Enrollment, EnrollmentHistory, FollowUp, Installment, OnlinePayment, Payment, PaymentChangeRequest,
     PaymentPlan, Placement, ReminderLog, TeamsLicence,
 )
 
@@ -53,6 +53,7 @@ def purge_lead(lead):
     # Children first: these point at enrollments or payments and protect them.
     Invoice._base_manager.filter(Q(enrollment_id__in=ids) | Q(payment__enrollment_id__in=ids)).delete()
     OnlinePayment._base_manager.filter(enrollment_id__in=ids).delete()
+    PaymentChangeRequest._base_manager.filter(enrollment_id__in=ids).delete()
     Payment._base_manager.filter(enrollment_id__in=ids).delete()
     Installment._base_manager.filter(plan__enrollment_id__in=ids).delete()
     PaymentPlan._base_manager.filter(enrollment_id__in=ids).delete()
