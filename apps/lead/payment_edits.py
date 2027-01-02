@@ -293,6 +293,8 @@ def reject(change, *, reason, actor):
         raise PermissionDenied('You can’t reject payment edits.')
     change = _pending(change)
     _check_decider(change, actor)
+    if not (reason or '').strip():
+        raise ValidationError({'reason': ['Say why you reject it.']})
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -481,7 +483,7 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
     POST payment-changes/{id}/reject/    (lead.approve_paymentchangerequest) {"reason": "..."}
     POST payment-changes/{id}/cancel/    the person who asked, while it waits
     """
-    read_perm = 'lead.view_payment'
+    read_perm = ('lead.view_payment', APPROVE)
     serializer_class = PaymentChangeSerializer
     pagination_class = CustomPagination
     filter_backends = [filters.DjangoFilterBackend]
@@ -492,6 +494,13 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
         return PaymentChange.objects.select_related(
             'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
         )
+
+    def list(self, request, *args, **kwargs):
+        # The whole inbox is for approvers. Others may list their own, or one record's.
+        narrowed = any(request.query_params.get(key) for key in ('mine', 'payment', 'enrollment', 'lead'))
+        if not narrowed and not can_approve(request.user):
+            raise PermissionDenied('You can’t see the payment corrections inbox.')
+        return super().list(request, *args, **kwargs)
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)

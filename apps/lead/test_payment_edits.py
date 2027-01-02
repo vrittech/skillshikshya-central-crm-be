@@ -3,6 +3,8 @@ with lead.approve_paymentchangerequest, approves it."""
 from datetime import timedelta
 from decimal import Decimal
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.account.models import User
@@ -192,3 +194,44 @@ class PaymentEditTests(FlowBase):
         receipt = self.receipts()
         self.correct(transaction_reference='TX-9', reason='Reference')
         self.assertEqual(self.receipts(), receipt)
+
+    def test_the_inbox_needs_the_approve_right(self):
+        self._as(self.asker)
+        self.edit(202, amount='7000', reason='Wrong amount')
+        self.assertEqual(self.client.get('/api/payment-changes/', {'status': 'pending'}).status_code, 403)
+        self.assertEqual(self.client.get('/api/payment-changes/', {'mine': 'true'}).status_code, 200)
+        self._as(self._person('Manager', 'lead.approve_paymentchangerequest'))
+        self.assertEqual(self.client.get('/api/payment-changes/', {'status': 'pending'}).status_code, 200)
+
+    def test_rejecting_needs_a_reason(self):
+        self._as(self.asker)
+        change = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
+        self._as(self.approver)
+        response = self.client.post(f'/api/payment-changes/{change}/reject/', {'reason': ' '})
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(PaymentChange.objects.get(pk=change).status, 'pending')
+
+    def test_the_inbox_runs_the_same_queries_for_more_requests(self):
+        self._as(self.asker)
+        self.edit(202, amount='7000', reason='One')
+        self._as(self.approver)
+        url = '/api/payment-changes/?status=pending'
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as one:
+            self.client.get(url)
+        expected = len(one)  # read now: the next request clears the query log
+        self.assertGreater(expected, 0)
+        for number in range(3):
+            payment = Payment.objects.create(
+                enrollment=self.enrollment, amount=100 + number, status='pending',
+                payment_date=timezone.now(), payment_method='cash',
+            )
+            PaymentChange.objects.create(
+                payment=payment, before={'notes': None}, after={'notes': 'x'},
+                reason='More', requested_by=self.asker,
+            )
+        self._as(self.approver)
+        self.client.get(url)
+        with self.assertNumQueries(expected):
+            response = self.client.get(url)
+        self.assertEqual(len(response.data['results']), 4)
