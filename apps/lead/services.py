@@ -1117,6 +1117,11 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    # A waiting correction was checked against a payment that counted as paid.
+    # It can no longer apply, so it leaves the approval inbox as Outdated.
+    from apps.lead.payment_edits import outdate_waiting_for
+
+    outdate_waiting_for(payment, reason='The payment was voided after this correction was requested.')
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,
