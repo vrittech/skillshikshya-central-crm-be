@@ -18,14 +18,16 @@ All CRUD endpoints are nested under a specific lead. A flat cross-lead call log 
 
 ## Global Call Log — `GET /api/calls/`
 
-Read-only list of every call across all leads, **branch-scoped** (staff see all / `?branch_id=X`; non-staff locked to their branch). Ordered by `call_timestamp` descending by default.
+Read-only list of every call across the leads of the open workspace (`X-Workspace` header). Needs `lead.view_leadcall` (staff have it). Branches do not limit what a user sees. Ordered by `call_timestamp` descending by default.
 
 **Query params:**
 
 | Parameter | Description |
 |-----------|-------------|
-| `direction` | `inbound` or `outbound` |
+| `direction` | `inbound`, `outbound` or `whatsapp` |
 | `created_by` | User ID — calls logged by that user |
+| `date_from` / `date_to` | Whole days in Nepal time, `YYYY-MM-DD` |
+| `outcome` | Exact outcome text |
 | `student` | Student ID — calls on the lead linked to that student |
 | `lead` | Lead ID |
 | `call_timestamp__gte` / `__lte` | Date/time range (ISO 8601) |
@@ -54,6 +56,32 @@ Read-only list of every call across all leads, **branch-scoped** (staff see all 
 ```
 
 The `lead` field is auto-set from the URL. `created_by` is auto-set to the requesting user.
+
+## Call Summary — `GET /api/calls/summary/`
+
+Totals for the calls picked by the same query params as the list (paging is ignored). A call is connected when it lasted more than 0 seconds. Days are Nepal days.
+
+```json
+{
+    "calls": 3, "inbound": 1, "outbound": 2, "whatsapp": 0,
+    "leads": 2, "talk_seconds": 330, "average_seconds": 110,
+    "connected": 2, "connect_rate": 66.7,
+    "per_day": [{"date": "2026-12-30", "calls": 3}],
+    "top_callers": [{"caller": "Shikhar", "calls": 2}]
+}
+```
+
+`per_day` lists only days with calls. `top_callers` has at most 10 rows.
+
+## Call Export — `GET /api/calls/export/`
+
+Every call picked by the same query params and ordering, across all pages, as `calls-YYYY-MM-DD.csv` (UTF-8 with BOM).
+
+Columns: `Date & time (NPT)`, `Direction`, `Lead`, `Reference`, `Phone`, `Caller`, `Logged by`, `Duration (MM:SS)`, `Seconds`, `Outcome`, `Notes`, `Recording`.
+
+Text starting with `=`, `+`, `-`, `@`, a tab or a return gets a leading `'`, so a spreadsheet never runs it as a formula. `Recording` is the recording link, or `Uploaded in CRM` for an uploaded one.
+
+---
 
 ## Call Minutes Deduction
 

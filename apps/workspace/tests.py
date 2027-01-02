@@ -251,3 +251,28 @@ class WorkspaceIntakeTests(WorkspaceBase):
     def test_unknown_workspace_is_a_bad_request(self):
         response = self.post({'name': 'X', 'phone_number': '9844444444', 'workspace': 'nope'})
         self.assertEqual(response.status_code, 400)
+
+
+class CallReportWorkspaceTests(APITestCase):
+    """The calls list, summary and export keep to the open workspace."""
+
+    def test_calls_stay_in_their_workspace(self):
+        from django.utils import timezone
+
+        from apps.lead.models import LeadCall
+
+        b2c, mc = Workspace.objects.order_by('id')[:2]
+        admin = User.objects.create_user(email='a@ws.test', name='A', password='x', is_staff=True, is_superuser=True)
+        for workspace, name in ((b2c, 'B2C Person'), (mc, 'Master Person')):
+            with use_workspace(workspace.id):
+                lead = Lead.objects.create(full_name=name, phone='9800000001')
+                LeadCall.objects.create(
+                    lead=lead, call_timestamp=timezone.now(), caller='A', phone_number='9800000001',
+                )
+        token = AccessToken.for_user(admin)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}', HTTP_X_WORKSPACE=b2c.slug)
+        self.assertEqual(self.client.get('/api/calls/').data['count'], 1)
+        self.assertEqual(self.client.get('/api/calls/summary/').data['calls'], 1)
+        text = self.client.get('/api/calls/export/').content.decode('utf-8-sig')
+        self.assertIn('B2C Person', text)
+        self.assertNotIn('Master Person', text)
