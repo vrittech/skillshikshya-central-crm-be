@@ -1057,10 +1057,10 @@ class Payment(models.Model):
 class PaymentChange(models.Model):
     """An edit of a payment, kept for the record (apps.lead.payment_edits).
 
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    Someone with lead.change_payment or lead.add_paymentchange asks for the
+    edit. It waits until a different person with
+    lead.approve_paymentchangerequest approves it, and is applied then, or
+    rejects it.
     """
     objects = ByPayment()
 
@@ -1091,6 +1091,7 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve payment edits')]
 
     def __str__(self):
         return f'Edit of payment {self.payment_id} ({self.get_status_display()})'

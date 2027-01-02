@@ -446,9 +446,10 @@ How to read it:
 |---|---|---|
 | `lead.view_payment` | Payment: See | Payments, and the money reports: revenue, who owes, batch profit. |
 | `lead.add_payment` | Payment: Add | Shows the Add / New buttons for payment. |
-| `lead.change_payment` | Payment: Edit | Edit a payment at once (amount, date, account, reference, note) and approve or reject the edits others ask for. Also confirm, void, move to another account and make a new receipt. |
+| `lead.change_payment` | Payment: Edit | Confirm, void, move to another account and make a new receipt. Also ask for an edit (amount, date, account, reference, note), which someone else approves. |
 | `lead.delete_payment` | Payment: Delete | Shows Delete for payment. |
-| `lead.add_paymentchange` | Payment edits: Ask for an edit | Ask to change a payment’s amount, date, account, reference or note. It is applied when someone who can edit payments approves it. |
+| `lead.add_paymentchange` | Payment edits: Ask for an edit | Ask to change a payment’s amount, date, account, reference or note. It is applied when someone else approves it. |
+| `lead.approve_paymentchangerequest` | Payment edits: Approve or reject | See every payment edit that waits, and approve or reject it. Nobody decides their own, not even the super admin. |
 | `lead.view_paymentplan` | Payment plan: See | Shows payment plan: the page or tab, its nav item and the lists. |
 | `lead.add_paymentplan` | Payment plan: Add | Shows the Add / New buttons for payment plan. |
 | `lead.change_paymentplan` | Payment plan: Edit | Shows Edit / Save for payment plan. |

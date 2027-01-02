@@ -78,8 +78,8 @@ SECTIONS = [
     ]),
     ('Money', [
         ('lead.payment', ALL),
-        # Asking for a payment edit; lead.change_payment edits at once and approves.
-        ('lead.paymentchange', ['add_paymentchange']),
+        # Asking for a payment edit (lead.change_payment can too), and deciding what others ask.
+        ('lead.paymentchange', ['add_paymentchange', 'approve_paymentchangerequest']),
         ('lead.paymentplan', ALL),
         ('lead.installment', ALL),
         ('lead.adjustment', ALL),
@@ -191,9 +191,8 @@ LABELS = {
     'course.issue_early': ('Issue early', 'Give a certificate before the batch is complete.'),
     'course.choose_chat_notices': ('Choose Google Chat notices', 'When giving certificates.'),
     'lead.view_payment': ('See', 'Payments, and the money reports: revenue, who owes, batch profit.'),
-    'lead.change_payment': ('Edit', 'Edit a payment at once (amount, date, account, reference, note) and approve or '
-                            'reject the edits others ask for. Also confirm, void, move to another account and '
-                            'make a new receipt.'),
+    'lead.change_payment': ('Edit', 'Confirm, void, move to another account and make a new receipt. Also ask for '
+                            'an edit (amount, date, account, reference, note), which someone else approves.'),
     'lead.view_refundcase': ('See all', 'The Refunds section with every case, and the refund report. Without '
                              'it, a user sees only the cases given to them or that they opened.'),
     'lead.add_refundcase': ('Open a case', 'Pick a student and open a refund case: amount asked, reason, files, '
@@ -204,7 +203,9 @@ LABELS = {
     'lead.decide_refundcase': ('Approve or reject', 'Approve a case with the amount refunded (it adds a refund to '
                                'the enrollment), or reject it, each with a reason.'),
     'lead.add_paymentchange': ('Ask for an edit', 'Ask to change a payment’s amount, date, account, reference or '
-                               'note. It is applied when someone who can edit payments approves it.'),
+                               'note. It is applied when someone else approves it.'),
+    'lead.approve_paymentchangerequest': ('Approve or reject', 'See every payment edit that waits, and approve or '
+                                          'reject it. Nobody decides their own, not even the super admin.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),

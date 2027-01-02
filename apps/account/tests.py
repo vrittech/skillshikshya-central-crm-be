@@ -184,6 +184,9 @@ class DefaultRolesMigrationTests(APITestCase):
             # Roles that record payments may ask for a payment edit (lead 0090).
             if ('lead', 'add_payment') in expected:
                 expected.add(('lead', 'add_paymentchange'))
+            # Roles that edit payments approve the edits others ask for (lead 0094).
+            if ('lead', 'change_payment') in expected:
+                expected.add(('lead', 'approve_paymentchangerequest'))
             # Attendance was taken out, with its rights (student 0008).
             expected = {(app, code) for app, code in expected if not code.endswith('_attendance')}
             got = set(
