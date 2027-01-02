@@ -316,18 +316,64 @@ def outdate_waiting_for_payment(payment_id):
     ).update(status=Status.OUTDATED, decided_at=timezone.now())
 
 
-def _payment_value(payment, field, account_name=None):
+def _payment_value(payment, field):
     if field == 'amount':
         return _amount(payment.amount)
     if field == 'payment_date':
         return _iso(payment.payment_date)
     if field == 'account':
-        return account_name if account_name is not None else (payment.account_name or '')
+        return payment.account_name or ''
     if field == 'transaction_reference':
         return _reference(payment)
     if field == 'notes':
         return _notes(payment)
     return None
+
+
+def _apply_amount(payment, value, enrollment):
+    amount = Decimal(str(value))
+    refusal = payment_refusal(enrollment, amount, leave_out=payment)
+    if refusal:
+        raise ActionRefused(refusal)
+    payment.amount = amount
+    return _amount(amount)
+
+
+def _apply_payment_date(payment, value, enrollment):
+    when = parse_datetime(value)
+    if when is None:
+        raise ActionRefused('The new payment date is not valid.')
+    payment.payment_date = when
+    return _iso(when)
+
+
+def _apply_account(payment, value, enrollment):
+    account = None
+    if value is not None:
+        account = PaymentAccount.objects.filter(pk=value, is_active=True).first()
+        if account is None:
+            raise ActionRefused('Pick an active payment account.')
+    payment.account = account
+    return account.name if account else ''
+
+
+def _apply_transaction_reference(payment, value, enrollment):
+    payment.transaction_reference = value
+    return _reference(payment)
+
+
+def _apply_notes(payment, value, enrollment):
+    payment.notes = value
+    return _notes(payment)
+
+
+APPLIERS = {
+    'amount': _apply_amount,
+    'payment_date': _apply_payment_date,
+    'account': _apply_account,
+    'transaction_reference': _apply_transaction_reference,
+    'notes': _apply_notes,
+}
 
 
 def _apply(change, payment, actor):
@@ -338,51 +384,12 @@ def _apply(change, payment, actor):
         field: _payment_value(payment, field)
         for field in changes
     }
-
-    update_fields = []
-    new_account_name = None
-    if 'amount' in changes:
-        amount = Decimal(str(changes['amount']))
-        refusal = payment_refusal(enrollment, amount, leave_out=payment)
-        if refusal:
-            raise ActionRefused(refusal)
-        payment.amount = amount
-        update_fields.append('amount')
-    if 'payment_date' in changes:
-        when = parse_datetime(changes['payment_date'])
-        if when is None:
-            raise ActionRefused('The new payment date is not valid.')
-        payment.payment_date = when
-        update_fields.append('payment_date')
-    if 'account' in changes:
-        account_id = changes['account']
-        if account_id is None:
-            account = None
-        else:
-            account = PaymentAccount.objects.filter(
-                pk=account_id, is_active=True,
-            ).first()
-            if account is None:
-                raise ActionRefused('Pick an active payment account.')
-            new_account_name = account.name
-        payment.account = account
-        update_fields.append('account')
-    if 'transaction_reference' in changes:
-        payment.transaction_reference = changes['transaction_reference']
-        update_fields.append('transaction_reference')
-    if 'notes' in changes:
-        payment.notes = changes['notes']
-        update_fields.append('notes')
-
-    if update_fields:
-        payment.save(update_fields=update_fields)
-
     new_values = {
-        field: _payment_value(payment, field, new_account_name if field == 'account' else None)
-        for field in changes
+        field: APPLIERS[field](payment, value, enrollment)
+        for field, value in changes.items()
     }
-    if 'account' in changes and changes['account'] is None:
-        new_values['account'] = ''
+    if changes:
+        payment.save(update_fields=list(changes))
 
     requester_name = change.requested_by.name if change.requested_by_id else None
     before = {'payment': payment.id, 'requested_by': requester_name, **old_values}
@@ -417,40 +424,42 @@ def _apply(change, payment, actor):
     return change
 
 
+@transaction.atomic
+def _approve(change, *, actor):
+    change = _lock_change(change)
+    _ensure_pending(change)
+    can_decide(change, actor)
+
+    payment = None
+    if change.payment_id:
+        payment = Payment.objects.select_for_update(of=('self',)).select_related(
+            'account', 'enrollment',
+        ).filter(pk=change.payment_id).first()
+    if payment is None:
+        _mark_outdated(change)
+        return change, (
+            'The payment was deleted after this correction was asked. '
+            'The request is now outdated.'
+        )
+    if snapshot_of(payment) != change.snapshot:
+        _mark_outdated(change)
+        return change, (
+            'The payment changed after this correction was asked. '
+            'The request is now outdated; ask for a new correction.'
+        )
+    _apply(change, payment, actor)
+    return change, None
+
+
 def approve(change, *, actor):
     """Apply a waiting correction, or mark it Outdated if the payment moved on.
 
     The request and payment are locked in one transaction; if anything fails,
     nothing changes. When the payment changed, voided or was deleted after the
-    request was made, the request is saved as Outdated and the refusal raised
-    after that save commits (so the Outdated status stays).
+    request was made, the request is saved as Outdated in that transaction and
+    the refusal is raised after it commits (so the Outdated status stays).
     """
-    outdated_message = None
-    with transaction.atomic():
-        change = _lock_change(change)
-        _ensure_pending(change)
-        can_decide(change, actor)
-
-        payment = None
-        if change.payment_id:
-            payment = Payment.objects.select_for_update(of=('self',)).select_related(
-                'account', 'enrollment',
-            ).filter(pk=change.payment_id).first()
-        if payment is None:
-            _mark_outdated(change)
-            outdated_message = (
-                'The payment was deleted after this correction was asked. '
-                'The request is now outdated.'
-            )
-        elif snapshot_of(payment) != change.snapshot:
-            _mark_outdated(change)
-            outdated_message = (
-                'The payment changed after this correction was asked. '
-                'The request is now outdated; ask for a new correction.'
-            )
-        else:
-            _apply(change, payment, actor)
-
+    change, outdated_message = _approve(change, actor=actor)
     if outdated_message:
         raise ActionRefused(outdated_message)
     return change
