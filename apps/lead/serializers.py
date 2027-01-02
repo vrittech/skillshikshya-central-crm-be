@@ -367,6 +367,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     write_offs_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     # Change course: paid on the earlier course and counted here, and the
     # part of this course's fee dropped when the student left it.
@@ -395,7 +396,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             # the seat changes only through the seat actions.
             'lead', 'student', 'current_batch',
             'created_by', 'updated_by', 'created_at', 'updated_at',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'pending_total', 'remaining_amount', 'is_full_paid',
             # The listed fee is the price set on the course. It follows the course.
             'listed_fee',
             # The sale day is set by Confirm enrollment.
@@ -691,7 +692,38 @@ def active_receipt_number(payment):
     return None
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class PaymentCorrectionFieldsSerializer(serializers.ModelSerializer):
+    """The correction markers on a payment: waiting, approved, and my rejected one."""
+
+    pending_change = serializers.SerializerMethodField()
+    pending_change_mine = serializers.SerializerMethodField()
+    latest_correction = serializers.SerializerMethodField()
+    my_rejected_change = serializers.SerializerMethodField()
+
+    def get_pending_change(self, payment):
+        from apps.lead.payment_changes import pending_change_of
+
+        return pending_change_of(payment)
+
+    def get_pending_change_mine(self, payment):
+        from apps.lead.payment_changes import pending_change_mine_of
+
+        request = self.context.get('request')
+        return pending_change_mine_of(payment, request.user if request else None)
+
+    def get_latest_correction(self, payment):
+        from apps.lead.payment_changes import latest_correction_of
+
+        return latest_correction_of(payment)
+
+    def get_my_rejected_change(self, payment):
+        from apps.lead.payment_changes import my_rejected_change_of
+
+        request = self.context.get('request')
+        return my_rejected_change_of(payment, request.user if request else None)
+
+
+class PaymentSerializer(PaymentCorrectionFieldsSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     voided_by_name = serializers.CharField(source='voided_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
@@ -705,22 +737,9 @@ class PaymentSerializer(serializers.ModelSerializer):
         max_digits=12, decimal_places=2, required=False, allow_null=True, write_only=True,
     )
     discount_reason = serializers.CharField(required=False, allow_blank=True, write_only=True)
-    # An edit waiting for approval, and how many edits were applied (apps.lead.payment_edits).
-    pending_change = serializers.SerializerMethodField()
-    edit_count = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
-
-    def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
-
-    def get_edit_count(self, payment):
-        from apps.lead.payment_edits import edit_count_of
-
-        return edit_count_of(payment)
 
     class Meta:
         model = Payment
@@ -1728,6 +1747,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
     sold_by_name = serializers.CharField(source='sold_by.name', read_only=True, default=None)
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     seat_state = serializers.SerializerMethodField()
     paused_on = serializers.SerializerMethodField()
@@ -1744,7 +1764,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
             'status', 'enrollment_date', 'confirmed_at',
             'sold_by', 'sold_by_name',
             'listed_fee', 'agreed_amount',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'remaining_amount', 'pending_total', 'is_full_paid',
             'created_at',
         ]
         read_only_fields = fields
@@ -1764,27 +1784,29 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
         return obj.seat_from_name if self.get_seat_state(obj) == 'paused' else None
 
 
-class GlobalPaymentSerializer(serializers.ModelSerializer):
+class GlobalPaymentSerializer(PaymentCorrectionFieldsSerializer):
     lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
     lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
     course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
-    pending_change = serializers.SerializerMethodField()
-    edit_count = serializers.SerializerMethodField()
+    # The enrollment's money figures, so a correction can check a new amount
+    # before Save on the Payments page too.
+    enrollment_remaining = serializers.DecimalField(
+        source='enrollment.remaining_amount', max_digits=12, decimal_places=2, read_only=True,
+    )
+    enrollment_pending_total = serializers.DecimalField(
+        source='enrollment.pending_total', max_digits=12, decimal_places=2, read_only=True,
+    )
+    enrollment_total_paid = serializers.DecimalField(
+        source='enrollment.total_paid', max_digits=12, decimal_places=2, read_only=True,
+    )
+    enrollment_refunds_total = serializers.DecimalField(
+        source='enrollment.refunds_total', max_digits=12, decimal_places=2, read_only=True,
+    )
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
-
-    def get_pending_change(self, payment):
-        from apps.lead.payment_edits import pending_change_of
-
-        return pending_change_of(payment)
-
-    def get_edit_count(self, payment):
-        from apps.lead.payment_edits import edit_count_of
-
-        return edit_count_of(payment)
 
     class Meta:
         model = Payment
@@ -1793,10 +1815,12 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'lead', 'lead_name',
             'course_name',
             'amount', 'payment_date',
-            'account', 'account_name', 'payment_method', 'transaction_reference',
+            'account', 'account_name', 'payment_method', 'transaction_reference', 'notes',
+            'enrollment_remaining', 'enrollment_pending_total',
+            'enrollment_total_paid', 'enrollment_refunds_total',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
-            'receipt_number', 'pending_change', 'edit_count',
+            'receipt_number', 'pending_change', 'pending_change_mine', 'latest_correction', 'my_rejected_change',
         ]
         read_only_fields = fields
 

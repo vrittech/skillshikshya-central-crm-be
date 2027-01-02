@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import (
-    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPayment, ByPaymentPlan, ByRefundCase, ByTraining,
+    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByRefundCase, ByTraining,
     WorkspaceManager, workspace_field,
 )
 
@@ -893,8 +893,21 @@ class Enrollment(models.Model):
 
     @property
     def total_paid(self):
+        """Sum of successful payments. Uses the prefetch cache when the view loaded it."""
+        prefetched = getattr(self, '_prefetched_objects_cache', {}).get('payments')
+        if prefetched is not None:
+            return sum((p.amount for p in prefetched if p.status == Payment.Status.SUCCESSFUL), Decimal('0'))
         result = self.payments.filter(status='successful').aggregate(Sum('amount'))
         return result['amount__sum'] or 0
+
+    @property
+    def pending_total(self):
+        """Sum of payments still pending. Uses the prefetch cache when the view loaded it."""
+        prefetched = getattr(self, '_prefetched_objects_cache', {}).get('payments')
+        if prefetched is not None:
+            return sum((p.amount for p in prefetched if p.status == Payment.Status.PENDING), Decimal('0'))
+        result = self.payments.filter(status='pending').aggregate(total=Sum('amount'))
+        return result['total'] or Decimal('0')
 
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
@@ -1047,46 +1060,56 @@ class Payment(models.Model):
         return self.get_payment_method_display() if self.payment_method else ''
 
 
-class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
+class PaymentChangeRequest(models.Model):
+    """A request to correct a payment (apps.lead.payment_changes).
 
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    One person asks; a different person with lead.approve_paymentchangerequest
+    approves (applying it) or rejects it. The requester can withdraw it while
+    it waits. Kept for the record.
     """
-    objects = ByPayment()
+    objects = ByEnrollment()
 
     class Status(models.TextChoices):
         PENDING = 'pending', 'Waiting for approval'
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
-        CANCELLED = 'cancelled', 'Cancelled'
+        OUTDATED = 'outdated', 'Outdated'
+        WITHDRAWN = 'withdrawn', 'Withdrawn'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
-    # The payment's values when it was asked, and the new ones. Only the fields
-    # that change: amount, payment_date, account, transaction_reference, notes.
-    before = models.JSONField(default=dict)
-    after = models.JSONField(default=dict)
+    payment = models.ForeignKey(
+        Payment, on_delete=models.SET_NULL, null=True, blank=True, related_name='change_requests',
+    )
+    # Kept so the record and its workspace stay even if the payment is deleted.
+    enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.CASCADE, related_name='payment_change_requests',
+    )
+    # The values the payment had when asked, and only the fields to change:
+    # amount, payment_date, account (id + name), transaction_reference, notes.
+    snapshot = models.JSONField(default=dict)
+    changes = models.JSONField(default=dict)
     reason = models.TextField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     requested_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='payment_changes_requested',
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='payment_corrections_requested',
     )
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        related_name='payment_changes_decided',
+        related_name='payment_corrections_decided',
     )
     decided_at = models.DateTimeField(null=True, blank=True)
     reject_reason = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
-        db_table = 'payment_changes'
+        db_table = 'payment_change_requests'
         ordering = ['-created_at', '-id']
+        permissions = [
+            ('approve_paymentchangerequest', 'Can approve or reject payment corrections'),
+        ]
 
     def __str__(self):
-        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1233,6 +1256,8 @@ class EnrollmentHistory(models.Model):
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
         EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        # An approved payment correction (apps.lead.payment_changes).
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
