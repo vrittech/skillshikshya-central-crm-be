@@ -195,24 +195,20 @@ def mark_pending_outdated(payment, *, actor=None):
 
 @transaction.atomic
 def ask(payment, *, data, reason, actor):
-    """Edit the payment, at once with lead.change_payment, else ask for it."""
-    direct = can_edit(actor)
-    if not direct and not can_ask(actor):
-        raise PermissionDenied('You can’t edit payments or ask for an edit.')
+    """Ask for a payment correction. It waits for someone else to approve it."""
+    if not can_edit(actor):
+        raise PermissionDenied("You can't ask for a payment correction.")
     payment = _lock(payment)
     before, after = _diff(payment, data)
     if not after:
         raise ValidationError('Nothing changed. Change a value first.')
     if PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).exists():
-        raise ValidationError('An edit of this payment is already waiting. Approve or reject it first.')
+        raise ValidationError('A correction for this payment is already waiting. Approve or reject it first.')
     check(payment, after)
     change = PaymentChange.objects.create(
         payment=payment, before=before, after=after, reason=reason.strip(), requested_by=actor,
     )
-    if direct:
-        _apply(change, payment, actor)
-    else:
-        transaction.on_commit(lambda: _notify_approvers(change))
+    transaction.on_commit(lambda: _notify_approvers(change))
     return change
 
 
@@ -274,6 +270,8 @@ def approve(change, *, actor):
     if not can_approve(actor):
         raise PermissionDenied("You can't approve payment corrections.")
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied("You can't approve your own correction request.")
     payment = _lock(change.payment)
     for field, old in change.before.items():
         if field != 'account_name' and _value(payment, field) != old:
@@ -293,6 +291,8 @@ def reject(change, *, reason, actor):
     if not can_approve(actor):
         raise PermissionDenied("You can't reject payment corrections.")
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied("You can't reject your own correction request.")
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -430,7 +430,14 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_approve(self._user())
+        user = self._user()
+        if not user or change.status != Status.PENDING:
+            return False
+        allowed = self.context.get('_can_approve')
+        if allowed is None:
+            allowed = can_approve(user)
+            self.context['_can_approve'] = allowed
+        return allowed
 
     def get_can_cancel(self, change):
         user = self._user()
@@ -513,9 +520,15 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return PaymentChange.objects.select_related(
+        from apps.workspace.context import current_workspace_id
+
+        qs = PaymentChange.objects.select_related(
             'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
         )
+        ws = current_workspace_id()
+        if ws is not None:
+            qs = qs.filter(payment__enrollment__course__workspace_id=ws)
+        return qs
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)
