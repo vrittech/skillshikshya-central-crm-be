@@ -184,6 +184,44 @@ class PaymentAvailabilityTests(MoneyFlowBase):
         self.assertEqual(self.client.post(self.url(enrollment, f'payments/{pending}/confirm/')).status_code, 200)
         self.assertEqual(self.card(enrollment)['pending_total'], '0.00')
 
+    def test_correction_updates_paid_due_receipt_and_batch_together(self):
+        enrollment = self.confirmed(paid='15000', batch=self.batch)
+        payment = enrollment.payments.get()
+        self.paid_id(enrollment, '4000', status='pending')
+        url = self.url(enrollment, f'payments/{payment.pk}/request-change/')
+        too_much = self.client.post(url, {'amount': '26000.01', 'reason': 'Check'})
+        self.assertEqual(too_much.status_code, 400)
+        self.assertIn('amount', too_much.data)
+        request = self.client.post(url, {'amount': '10000', 'reason': 'Typo'})
+        self.assertEqual(request.status_code, 202, request.data)
+        self.assertEqual(self.card(enrollment)['total_paid'], '15000.00')
+        other = User.objects.create_superuser(email='other@test.invalid', name='Second manager')
+        self.client.force_authenticate(other)
+        approval = self.client.post(f"/api/payment-changes/{request.data['change']['id']}/approve/")
+        self.assertEqual(approval.status_code, 200, approval.data)
+        card = self.card(enrollment)
+        self.assertEqual((card['total_paid'], card['remaining_amount'], card['pending_total']),
+                         ('10000.00', '20000.00', '4000.00'))
+        receipt = payment.invoices.get(status='active')
+        self.assertEqual((receipt.amount, receipt.remaining_balance), (10000, 20000))
+        row = self.batch_row(self.batch)
+        self.assertEqual((money(row['collected']), money(row['owed'])), (10000, 20000))
+
+    def test_discount_and_pending_funds_are_each_deducted_once(self):
+        enrollment = self.confirmed(paid='20000')
+        self.paid_id(enrollment, '4000', status='pending')
+        body = {
+            'payment_date': timezone.now().isoformat(), 'payment_method': 'cash', 'status': 'successful',
+            'discount': '1000', 'discount_reason': 'Student discount',
+        }
+        url = self.url(enrollment, 'payments/')
+        too_much = self.client.post(url, {**body, 'amount': '5000.01'}, format='json')
+        self.assertEqual(too_much.status_code, 400)
+        self.assertIn('amount', too_much.data)
+        self.assertFalse(enrollment.adjustments.exists())
+        self.assertEqual(self.client.post(url, {**body, 'amount': '5000'}, format='json').status_code, 201)
+        self.assertEqual(self.card(enrollment)['remaining_amount'], '4000.00')
+
     def test_enrollment_list_query_count_is_constant(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
