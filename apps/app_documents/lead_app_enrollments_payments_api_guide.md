@@ -86,6 +86,7 @@ All CRUD endpoints are nested under a specific lead.
 | `branch` | int (FK, nullable) | Branch owning this enrollment |
 | `total_paid` | decimal (read-only) | Sum of successful payments |
 | `remaining_amount` | decimal (read-only) | `agreed_amount - total_paid` |
+| `pending_total` | decimal (read-only) | Sum of pending payments. A new payment can be at most `remaining_amount - pending_total` |
 | `is_full_paid` | bool (read-only) | `remaining_amount <= 0` |
 | `created_by` | int (FK, read-only) | |
 | `created_by_name` | string (read-only) | |
