@@ -360,6 +360,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     has_fee_invoice = serializers.SerializerMethodField()
     teams_licence = serializers.SerializerMethodField()
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     extra_charges_total = serializers.DecimalField(
         max_digits=12, decimal_places=2, read_only=True,
     )
@@ -454,20 +455,20 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             {'id': r.id, 'batch': r.current_batch_id or r.batch_id,
              'batch_name': (r.current_batch or r.batch).name if (r.current_batch_id or r.batch_id) else None,
              'status': r.status}
-            for r in obj.repeats.select_related('batch', 'current_batch').exclude(status='cancelled')
+            for r in obj.repeats.all() if r.status != Enrollment.Status.CANCELLED
         ]
 
     def get_changed_to(self, obj):
         """The enrollment Change course made from this one: {id, course_name}, or None."""
         if not obj.pk:
             return None
-        new = obj.changed_to.select_related('course').order_by('-id').first()
+        new = max(obj.changed_to.all(), key=lambda e: e.pk, default=None)
         return {'id': new.id, 'course': new.course_id, 'course_name': new.course.name} if new else None
 
     def get_otj(self, obj):
         if obj.join_type != JoinType.OTJ or not obj.pk:
             return None
-        member = obj.otj_members.select_related('otj_batch__partner').first()
+        member = next(iter(obj.otj_members.all()), None)
         if member is None:
             return None
         return {

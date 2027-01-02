@@ -1647,12 +1647,17 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
 
     def get_queryset(self):
+        from apps.otj.models import OtjMember
+
         return Enrollment.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
-            'course', 'student', 'batch', 'current_batch', 'shift__shift', 'created_by', 'updated_by', 'sold_by',
+            'lead', 'course', 'student', 'batch', 'current_batch', 'shift__shift', 'created_by', 'updated_by', 'sold_by',
         ).prefetch_related(
             'payments', 'adjustments', 'payment_plans__installments', 'invoices',
             'placements__course_batch', 'placements__from_batch', 'placements__created_by',
             'teams_licences',
+            Prefetch('repeats', queryset=Enrollment.objects.select_related('batch', 'current_batch')),
+            Prefetch('changed_to', queryset=Enrollment.objects.select_related('course').order_by('-id')),
+            Prefetch('otj_members', queryset=OtjMember.objects.select_related('otj_batch__partner')),
         )
 
     def perform_create(self, serializer):

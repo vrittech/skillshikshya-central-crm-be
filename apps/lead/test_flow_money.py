@@ -169,6 +169,40 @@ class MoneyFlowBase(APITestCase):
         return Payment.objects.filter(enrollment=enrollment).order_by('id').first()
 
 
+class PaymentAvailabilityTests(MoneyFlowBase):
+    def test_only_pending_payments_reserve_the_balance(self):
+        enrollment = self.confirmed(paid='20000')
+        voided = self.paid_id(enrollment, '1000', status='pending')
+        self.assertEqual(self.void(enrollment, voided).status_code, 200)
+        pending = self.paid_id(enrollment, '4000', status='pending')
+        card = self.card(enrollment)
+        self.assertEqual(card['remaining_amount'], '10000.00')
+        self.assertEqual(card['pending_total'], '4000.00')
+        self.assertIn('amount', self.pay(enrollment, '6000.01').data)
+        self.assertEqual(self.pay(enrollment, '6000').status_code, 201)
+        self.assertIn('amount', self.pay(enrollment, '0.01').data)
+        self.assertEqual(self.client.post(self.url(enrollment, f'payments/{pending}/confirm/')).status_code, 200)
+        self.assertEqual(self.card(enrollment)['pending_total'], '0.00')
+
+    def test_enrollment_list_query_count_is_constant(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        enrollment = self.confirmed()
+        self.paid_id(enrollment, '250', status='pending')
+        url = f'/api/leads/{enrollment.lead_id}/enrollments/'
+        with CaptureQueriesContext(connection) as first:
+            self.assertEqual(self.client.get(url).data['results'][0]['pending_total'], '250.00')
+        query_count = len(first)
+        for i in range(3):
+            course = Course.objects.create(name=f'Course {i}', full_amount=30000)
+            other = self.confirmed(course=course, lead=enrollment.lead)
+            self.paid_id(other, '250', status='pending')
+        with self.assertNumQueries(query_count):
+            rows = self.client.get(url).data['results']
+        self.assertEqual([row['pending_total'] for row in rows], ['250.00'] * 4)
+
+
 class HappyPathTests(MoneyFlowBase):
     """A lead pays in three parts and becomes a fully paid student."""
 

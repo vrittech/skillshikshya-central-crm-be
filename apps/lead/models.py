@@ -891,10 +891,19 @@ class Enrollment(models.Model):
     def __str__(self):
         return f'{self.lead.reference_number} → {self.course.name} ({self.status})'
 
+    def _payment_total(self, status):
+        # The enrollment list already loads these rows. Writes use fresh aggregates.
+        if 'payments' in getattr(self, '_prefetched_objects_cache', {}):
+            return sum((p.amount for p in self.payments.all() if p.status == status), Decimal('0'))
+        return self.payments.filter(status=status).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
     @property
     def total_paid(self):
-        result = self.payments.filter(status='successful').aggregate(Sum('amount'))
-        return result['amount__sum'] or 0
+        return self._payment_total(Payment.Status.SUCCESSFUL)
+
+    @property
+    def pending_total(self):
+        return self._payment_total(Payment.Status.PENDING)
 
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
