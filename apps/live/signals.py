@@ -31,6 +31,7 @@ TRACKED = {
     'lead.EnquiryStageChange': ('enquiry', 'enquiry.lead_id'),
     'lead.Enrollment': ('money', 'lead_id'),
     'lead.Payment': ('money', 'enrollment.lead_id'),
+    'lead.PaymentChangeRequest': ('money', 'enrollment.lead_id'),
     'lead.Adjustment': ('money', 'enrollment.lead_id'),
     'lead.EnrollmentHistory': ('money', 'enrollment.lead_id'),
     'lead.Placement': ('money', 'enrollment.lead_id'),
