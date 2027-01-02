@@ -4,7 +4,9 @@ import importlib
 from django.apps import apps as django_apps
 from django.utils import timezone
 
+from apps.account.models import User
 from apps.global_config.models import EmailLog
+from apps.global_config.testing import give_rights
 from apps.lead.models import EnrollmentHistory, Payment, PaymentAccount
 from apps.lead.test_flow_money import MoneyFlowBase, money
 from apps.lead.timeline import lead_timeline
@@ -166,7 +168,7 @@ class FillPaymentAccountsTests(MoneyFlowBase):
 
 
 class ChangePaymentAccountTests(MoneyFlowBase):
-    """A payment put in the wrong account is moved, with a reason in the history."""
+    """A payment put in the wrong account is moved once someone else approves it."""
 
     def setUp(self):
         super().setUp()
@@ -184,25 +186,40 @@ class ChangePaymentAccountTests(MoneyFlowBase):
             {'account': account.id, 'reason': reason}, format='json',
         )
 
-    def test_change_moves_the_payment_and_logs_it(self):
-        response = self.change(self.laxmi)
+    def approve(self, correction):
+        """By another person: nobody approves their own, the super admin included."""
+        other = User.objects.create_user(email='other@test.com', name='Other', password='x')
+        self.client.force_authenticate(give_rights(other, 'lead.approve_paymentchangerequest'))
+        response = self.client.post(f'/api/payment-corrections/{correction}/approve/')
+        self.client.force_authenticate(self.admin)
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data['account_name'], 'Laxmi Bank')
+        return other
+
+    def test_change_moves_the_payment_once_approved_and_logs_it(self):
+        response = self.change(self.laxmi)
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(response.data['account_name'], 'Bank Transfer')
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.account_id, self.old.id)
+
+        other = self.approve(response.data['waiting_correction']['id'])
         self.payment.refresh_from_db()
         self.assertEqual((self.payment.account_id, self.payment.amount), (self.laxmi.id, money(5000)))
         row = EnrollmentHistory.objects.filter(
-            enrollment=self.enrollment, action=EnrollmentHistory.Action.CHANGE_ACCOUNT,
+            enrollment=self.enrollment, action=EnrollmentHistory.Action.CORRECT_PAYMENT,
         ).get()
-        self.assertEqual(row.reason, 'Bank Transfer → Laxmi Bank: Wrong account picked')
-        self.assertEqual((row.before['account'], row.after['account']), ('Bank Transfer', 'Laxmi Bank'))
-        self.assertEqual(row.performed_by, self.admin)
+        self.assertIn('Account: Bank Transfer → Laxmi Bank. Wrong account picked', row.reason)
+        self.assertEqual(
+            (row.before['account_name'], row.after['account_name']), ('Bank Transfer', 'Laxmi Bank'),
+        )
+        self.assertEqual(row.performed_by, other)
 
     def test_a_reason_is_needed(self):
         self.assertEqual(self.change(self.laxmi, reason='  ').status_code, 400)
 
     def test_only_an_active_other_account(self):
         self.assertEqual(self.change(self.old).status_code, 400)
-        self.change(self.laxmi)
+        self.approve(self.change(self.laxmi).data['waiting_correction']['id'])
         self.assertEqual(self.change(self.laxmi).status_code, 400)
 
     def test_move_and_delete_an_account(self):
