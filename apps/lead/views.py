@@ -1349,11 +1349,11 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ordering = ['-enrollment_date']
 
     def get_queryset(self):
-        from apps.lead.services import with_seat
+        from apps.lead.services import with_payment_sums, with_seat
 
-        return with_seat(Enrollment.objects.select_related(
+        return with_payment_sums(with_seat(Enrollment.objects.select_related(
             'lead', 'student', 'course', 'batch', 'current_batch', 'sold_by',
-        ).prefetch_related('adjustments'))
+        ).prefetch_related('adjustments')))
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
@@ -1414,7 +1414,7 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Payment.objects.select_related(
             'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'corrections__requested_by')
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve', 'summary']:
@@ -1647,12 +1647,27 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
 
     def get_queryset(self):
-        return Enrollment.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
+        enrollments = Enrollment.objects.filter(lead_id=self.kwargs['lead_pk']).select_related(
             'course', 'student', 'batch', 'current_batch', 'shift__shift', 'created_by', 'updated_by', 'sold_by',
         ).prefetch_related(
             'payments', 'adjustments', 'payment_plans__installments', 'invoices',
             'placements__course_batch', 'placements__from_batch', 'placements__created_by',
             'teams_licences',
+        )
+        if self.action != 'list':
+            return enrollments
+        # The rest of a row, so the list has no query per enrollment.
+        return services.with_payment_sums(enrollments).select_related(
+            'lead', 'repeat_of__batch', 'changed_from__course',
+        ).prefetch_related(
+            Prefetch(
+                'repeats', to_attr='live_repeats',
+                queryset=Enrollment.objects.select_related('batch', 'current_batch').exclude(status='cancelled'),
+            ),
+            Prefetch(
+                'changed_to', to_attr='changes_newest_first',
+                queryset=Enrollment.objects.select_related('course').order_by('-id'),
+            ),
         )
 
     def perform_create(self, serializer):
@@ -2045,9 +2060,10 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
-    POST {id}/edit/ changes the amount, date, account, reference or note, with
-    a reason: at once with lead.change_payment, else as an edit that waits for
-    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
+    The amount, date, account, reference and note change only as a correction
+    that a second person approves (apps.lead.payment_corrections): POST
+    {id}/request-correction/ asks for one, as do the older {id}/edit/ and
+    {id}/account/. Void (reason) still takes a payment out.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2069,7 +2085,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_queryset(self):
         return Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
             'received_by', 'voided_by', 'account',
-        ).prefetch_related('invoices', 'changes__requested_by')
+        ).prefetch_related('invoices', 'changes__requested_by', 'corrections__requested_by')
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -2113,24 +2129,42 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'destroy':
             return [IsAuthenticated(), needs('lead.delete_payment')()]
-        if self.action in ['confirm', 'void', 'receipt', 'account']:
+        if self.action in ['confirm', 'void', 'receipt', 'request_correction', 'edit', 'account']:
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
-        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
         return [IsAuthenticated()]
 
-    @action(detail=True, methods=['post'])
-    def edit(self, request, *args, **kwargs):
-        from apps.lead import payment_edits
+    def _ask_correction(self, request):
+        """Ask for a correction that someone else approves (apps.lead.payment_corrections)."""
+        from apps.lead import payment_corrections
 
-        body = payment_edits.EditPaymentSerializer(data=request.data)
+        payment = self.get_object()
+        body = payment_corrections.AskCorrectionSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         data = dict(body.validated_data)
         reason = data.pop('reason')
-        change = payment_edits.ask(self.get_object(), data=data, reason=reason, actor=request.user)
-        payment = self.get_queryset().get(pk=change.payment_id)
-        return payment_edits.edit_reply(change, self.get_serializer(payment).data, request)
+        correction = payment_corrections.ask(payment, data=data, reason=reason, actor=request.user)
+        return payment_corrections.PaymentChangeRequestSerializer(
+            correction, context=self.get_serializer_context(),
+        ).data
+
+    def _payment_now(self):
+        """The payment as it is: unchanged, with the correction now waiting on it."""
+        return self.get_serializer(self.get_queryset().get(pk=self.kwargs['pk'])).data
+
+    @action(detail=True, methods=['post'], url_path='request-correction')
+    def request_correction(self, request, *args, **kwargs):
+        return Response(self._ask_correction(request), status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def edit(self, request, *args, **kwargs):
+        """Older address of request-correction, with its own reply. Changes nothing by itself."""
+        correction = self._ask_correction(request)
+        return Response(
+            {'applied': False, 'change': correction, 'payment': self._payment_now()},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, *args, **kwargs):
@@ -2138,16 +2172,18 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         return Response(self.get_serializer(payment).data)
 
     @action(detail=True, methods=['post'])
-    @transaction.atomic
     def account(self, request, *args, **kwargs):
-        """Move the payment to another account, with a reason in the enrollment's history."""
+        """Older address to ask for a correction of the account only. Changes nothing by itself."""
+        from apps.lead import payment_corrections
+
+        payment = self.get_object()
         body = ChangeAccountSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        payment = services.change_payment_account(
-            self.get_object(), account=body.validated_data['account'],
-            reason=body.validated_data['reason'].strip(), user=request.user,
+        payment_corrections.ask(
+            payment, data={'account': body.validated_data['account']},
+            reason=body.validated_data['reason'], actor=request.user,
         )
-        return Response(self.get_serializer(payment).data)
+        return Response(self._payment_now(), status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=['post'])
     def void(self, request, *args, **kwargs):
