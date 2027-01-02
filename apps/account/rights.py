@@ -78,8 +78,10 @@ SECTIONS = [
     ]),
     ('Money', [
         ('lead.payment', ALL),
-        # Asking for a payment edit; lead.change_payment edits at once and approves.
-        ('lead.paymentchange', ['add_paymentchange']),
+        # Correcting a payment, two-person: lead.change_payment asks, this approves.
+        # (add_paymentchange is the superseded "ask" right, kept so existing roles
+        # that hold it still see it on the screen.)
+        ('lead.paymentchange', ['add_paymentchange', 'approve_paymentchangerequest']),
         ('lead.paymentplan', ALL),
         ('lead.installment', ALL),
         ('lead.adjustment', ALL),
@@ -147,7 +149,7 @@ TITLES = {
     'course.batch': 'Shifts',
     'lead.adjustment': 'Money entries',
     'lead.mentorpayment': 'Mentor payments (batches)',
-    'lead.paymentchange': 'Payment edits',
+    'lead.paymentchange': 'Payment corrections',
     'lead.refundcase': 'Refund cases',
     'otj.otjbatch': 'OTJ batches',
     'otj.otjmember': 'OTJ members',
@@ -191,8 +193,8 @@ LABELS = {
     'course.issue_early': ('Issue early', 'Give a certificate before the batch is complete.'),
     'course.choose_chat_notices': ('Choose Google Chat notices', 'When giving certificates.'),
     'lead.view_payment': ('See', 'Payments, and the money reports: revenue, who owes, batch profit.'),
-    'lead.change_payment': ('Edit', 'Edit a payment at once (amount, date, account, reference, note) and approve or '
-                            'reject the edits others ask for. Also confirm, void, move to another account and '
+    'lead.change_payment': ('Edit', 'Ask to correct a payment (amount, date, account, reference, note), with a '
+                            'reason: someone else approves it. Also confirm, void, move to another account and '
                             'make a new receipt.'),
     'lead.view_refundcase': ('See all', 'The Refunds section with every case, and the refund report. Without '
                              'it, a user sees only the cases given to them or that they opened.'),
@@ -205,6 +207,9 @@ LABELS = {
                                'the enrollment), or reject it, each with a reason.'),
     'lead.add_paymentchange': ('Ask for an edit', 'Ask to change a payment’s amount, date, account, reference or '
                                'note. It is applied when someone who can edit payments approves it.'),
+    'lead.approve_paymentchangerequest': (
+        'Approve corrections', 'See the Payment corrections inbox and approve or reject the corrections others ask '
+        'for. Nobody can approve their own request.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
     'invoices.resend_invoice': ('Email again', 'Send an invoice or receipt to the student again.'),

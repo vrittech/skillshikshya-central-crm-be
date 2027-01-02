@@ -1,22 +1,32 @@
-"""Editing a payment (requirement 20).
+"""Correcting a payment, two-person (US-1, US-3, US-4).
 
-A payment's amount, date, account, reference and note can change, with a
-reason. Every edit is kept as a PaymentChange:
+A payment is never edited directly. To fix a wrong amount, date, account,
+reference or note, someone asks for a correction, with a reason, and someone
+else decides it. Each request is a PaymentChange, built on the same idea as
+the sign-in email change (apps.account.email_change):
 
-- Someone with lead.change_payment edits at once (the change is approved
-  straight away), and approves or rejects what others asked for.
-- Someone with only lead.add_paymentchange asks for the edit. It waits, and
-  is applied when approved. They can cancel it while it waits.
-- One edit at a time: while one waits, the payment can't be edited.
+- Someone with lead.change_payment asks for the correction. It waits.
+- Someone else with lead.approve_paymentchangerequest approves it (it is
+  applied then) or rejects it with a reason. Nobody can decide their own
+  request, not even the super admin; the requester can withdraw it while it
+  waits.
+- One request at a time: while one waits, the payment can't get another.
 
-Only pending and successful payments can be edited. A payment made online
+Only pending and successful payments can be corrected. A payment made online
 (Fonepay) keeps its amount and account. The new amount is checked like a new
-payment: it can't be more than what is left to pay, and a successful payment
-can't drop below what was refunded.
+payment, both when asked and again at approval (other payments may have come
+in since): it can't be more than what is left to pay, and a successful
+payment can't drop below what was refunded.
 
-When a successful payment's amount, date, account or reference changes, its
-receipt is cancelled and a new one (new number) is made and emailed, as with
-"New receipt". The enrollment's history gets a "Payment edited" row.
+A request is applied in one transaction: the payment changes, the enrollment's
+history gets a "Payment corrected" row with both people's names, and when the
+amount or date changes the old receipt is cancelled and a new one (new number)
+is made and emailed. If any step fails, nothing changes.
+
+An approved correction must match the payment as it was asked. If the payment
+changed, was voided or deleted in the meantime (its fields no longer match the
+snapshot), approving fails and the request becomes Outdated. Voiding or
+deleting a payment with a waiting request also makes the request Outdated.
 """
 from decimal import Decimal
 
@@ -36,8 +46,8 @@ from apps.global_config.permissions import ReadRights, can
 from apps.lead.models import EnrollmentHistory, Notification, OnlinePayment, Payment, PaymentAccount, PaymentChange
 from apps.global_config.pagination import CustomPagination
 
-EDIT = 'lead.change_payment'
-ASK = 'lead.add_paymentchange'
+ASK = 'lead.change_payment'                      # ask to correct a payment
+APPROVE = 'lead.approve_paymentchangerequest'    # approve or reject the request
 FIELDS = ['amount', 'payment_date', 'account', 'transaction_reference', 'notes']
 # What a receipt shows: a change to one of these makes a new receipt.
 ON_RECEIPT = {'amount', 'payment_date', 'account', 'transaction_reference'}
@@ -48,12 +58,12 @@ LABELS = {
 Status = PaymentChange.Status
 
 
-def can_edit(user):
-    return can(user, EDIT)
-
-
 def can_ask(user):
     return can(user, ASK)
+
+
+def can_approve(user):
+    return can(user, APPROVE)
 
 
 # ---------------------------------------------------------------- values
@@ -181,24 +191,20 @@ def _lock(payment):
 
 @transaction.atomic
 def ask(payment, *, data, reason, actor):
-    """Edit the payment, at once with lead.change_payment, else ask for it."""
-    direct = can_edit(actor)
-    if not direct and not can_ask(actor):
-        raise PermissionDenied('You can’t edit payments or ask for an edit.')
+    """Ask to correct the payment. It waits for a different person to approve it."""
+    if not can_ask(actor):
+        raise PermissionDenied('You can’t ask to correct payments.')
     payment = _lock(payment)
     before, after = _diff(payment, data)
     if not after:
         raise ValidationError('Nothing changed. Change a value first.')
     if PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).exists():
-        raise ValidationError('An edit of this payment is already waiting. Approve or reject it first.')
+        raise ValidationError('A correction of this payment is already waiting. Approve or reject it first.')
     check(payment, after)
     change = PaymentChange.objects.create(
         payment=payment, before=before, after=after, reason=reason.strip(), requested_by=actor,
     )
-    if direct:
-        _apply(change, payment, actor)
-    else:
-        transaction.on_commit(lambda: _notify_approvers(change))
+    transaction.on_commit(lambda: _notify_approvers(change))
     return change
 
 
@@ -244,41 +250,77 @@ def _new_receipt(payment, *, reason, actor):
     from apps.lead.services import _make_receipt
 
     for receipt in payment.invoices.filter(status='active'):
-        cancel_invoice(receipt, reason=f'Payment edited: {reason}', user=actor)
+        cancel_invoice(receipt, reason=f'Payment corrected: {reason}', user=actor)
     invoice_again(_make_receipt(payment, user=actor), user=actor)
 
 
 def _pending(change):
     change = PaymentChange._base_manager.select_for_update().get(pk=change.pk)
     if change.status != Status.PENDING:
-        raise ValidationError(f'This edit was already {change.get_status_display().lower()}.')
+        raise ValidationError(f'This correction was already {change.get_status_display().lower()}.')
     return change
 
 
-@transaction.atomic
+def _snapshot_matches(payment, before):
+    """The payment still has the values it had when the correction was asked."""
+    for field, old in before.items():
+        if field == 'account_name':
+            continue
+        if _value(payment, field) != old:
+            return False
+    return True
+
+
+def _mark(change, status, *, actor=None):
+    change.status = status
+    if actor is not None:
+        change.decided_by = actor
+    change.decided_at = timezone.now()
+    change.save(update_fields=['status', 'decided_by', 'decided_at'])
+
+
 def approve(change, *, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t approve payment edits.')
-    change = _pending(change)
-    payment = _lock(change.payment)
-    for field, old in change.before.items():
-        if field != 'account_name' and _value(payment, field) != old:
-            raise ValidationError('The payment changed since this was asked. Reject it and ask again.')
-    check(payment, change.after)
-    _apply(change, payment, actor)
-    transaction.on_commit(lambda: _notify_requester(change))
+    """Apply an approved correction, safely and by a second person (US-3, US-4)."""
+    if not can_approve(actor):
+        raise PermissionDenied('You can’t approve payment corrections.')
+    outdated = False
+    with transaction.atomic():
+        change = _pending(change)
+        if change.requested_by_id == actor.pk:
+            # Two different people, always: nobody approves their own (US-4).
+            raise PermissionDenied('You can’t approve your own correction. Someone else must.')
+        payment = _lock(change.payment)
+        # The payment must be what it was when asked; the amount is checked again
+        # because other payments may have come in since (US-3).
+        if not _snapshot_matches(payment, change.before):
+            _mark(change, Status.OUTDATED, actor=actor)
+            outdated = True
+        else:
+            check(payment, change.after)
+            _apply(change, payment, actor)
+            transaction.on_commit(lambda: _notify_requester(change))
+    if outdated:
+        raise ValidationError(
+            'The payment changed since this was asked, so this correction is now outdated. '
+            'Ask again if it still needs correcting.',
+        )
     return change
 
 
 @transaction.atomic
 def reject(change, *, reason, actor):
-    if not can_edit(actor):
-        raise PermissionDenied('You can’t reject payment edits.')
+    if not can_approve(actor):
+        raise PermissionDenied('You can’t reject payment corrections.')
     change = _pending(change)
+    if change.requested_by_id == actor.pk:
+        raise PermissionDenied('You can’t reject your own correction. You can withdraw it instead.')
+    reason = (reason or '').strip()
+    if not reason:
+        raise ValidationError({'reason': ['Say why the correction is rejected.']})
     change.status = Status.REJECTED
     change.decided_by = actor
     change.decided_at = timezone.now()
-    change.reject_reason = (reason or '').strip()
+    change.reject_reason = reason
     change.save(update_fields=['status', 'decided_by', 'decided_at', 'reject_reason'])
     transaction.on_commit(lambda: _notify_requester(change))
     return change
@@ -286,14 +328,24 @@ def reject(change, *, reason, actor):
 
 @transaction.atomic
 def cancel(change, *, actor):
+    """Withdraw a waiting request. Only the person who asked can."""
     change = _pending(change)
     if change.requested_by_id != actor.pk:
-        raise PermissionDenied('Only the person who asked can cancel this edit.')
+        raise PermissionDenied('Only the person who asked can withdraw this correction.')
     change.status = Status.CANCELLED
     change.decided_by = actor
     change.decided_at = timezone.now()
     change.save(update_fields=['status', 'decided_by', 'decided_at'])
     return change
+
+
+def mark_outdated(payment, *, actor=None):
+    """Any correction waiting on this payment goes Outdated: the payment was
+    voided or is being deleted, so the snapshot can never match again (US-3)."""
+    for change in PaymentChange._base_manager.select_for_update().filter(
+        payment=payment, status=Status.PENDING,
+    ):
+        _mark(change, Status.OUTDATED, actor=actor)
 
 
 # ---------------------------------------------------------------- notices
@@ -308,10 +360,13 @@ def _link(change):
 
 
 def approvers(change):
-    """Active users who can approve the edit and open its workspace: the super admin and holders of the edit right."""
+    """Active users who can decide the correction and open its workspace: the
+    super admin and holders of the approve right, never the requester (US-4)."""
     from apps.workspace.access import can_open_q
 
-    perm = Permission.objects.filter(content_type__app_label='lead', codename='change_payment').first()
+    perm = Permission.objects.filter(
+        content_type__app_label='lead', codename='approve_paymentchangerequest',
+    ).first()
     who = Q(is_superuser=True)
     if perm is not None:
         who |= Q(user_permissions=perm) | Q(groups__permissions=perm)
@@ -330,8 +385,8 @@ def _notify_approvers(change):
         Notification._base_manager.create(
             workspace_id=_workspace_id(change),
             recipient=user,
-            title='Payment edit to approve',
-            message=f'{who} asked to edit a payment of {lead.display_name}: '
+            title='Payment correction to approve',
+            message=f'{who} asked to correct a payment of {lead.display_name}: '
                     f'{"; ".join(summary(change.before, change.after))}. Reason: {change.reason}',
             link=_link(change),
         )
@@ -345,13 +400,13 @@ def _notify_requester(change):
         return
     lead = change.payment.enrollment.lead
     decided = 'approved and applied' if change.status == Status.APPROVED else 'rejected'
-    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your edit of a payment of {lead.display_name}.'
+    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your correction of a payment of {lead.display_name}.'
     if change.reject_reason:
         message += f' Reason: {change.reject_reason}'
     Notification._base_manager.create(
         workspace_id=_workspace_id(change),
         recipient=change.requested_by,
-        title=f'Payment edit {"approved" if change.status == Status.APPROVED else "rejected"}',
+        title=f'Payment correction {"approved" if change.status == Status.APPROVED else "rejected"}',
         message=message,
         link=_link(change),
     )
@@ -376,7 +431,7 @@ class EditPaymentSerializer(serializers.Serializer):
 
     def validate_reason(self, value):
         if not value.strip():
-            raise serializers.ValidationError('Say why the payment is edited.')
+            raise serializers.ValidationError('Say why the payment needs correcting.')
         return value.strip()
 
 
@@ -412,7 +467,14 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
         return summary(change.before, change.after)
 
     def get_can_decide(self, change):
-        return change.status == Status.PENDING and can_edit(self._user())
+        # A second person with the approve right, never the requester (US-4).
+        user = self._user()
+        return (
+            change.status == Status.PENDING
+            and can_approve(user)
+            and user is not None
+            and change.requested_by_id != user.pk
+        )
 
     def get_can_cancel(self, change):
         user = self._user()
@@ -454,12 +516,13 @@ class PaymentChangeFilter(filters.FilterSet):
 
 
 class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    """Payment edits: the ones waiting and the record of past ones.
+    """Payment corrections: the inbox of waiting requests and the record of past ones.
 
     GET  payment-changes/?status=pending&lead=&enrollment=&payment=&mine=true
-    POST payment-changes/{id}/approve/   (lead.change_payment) applies it
-    POST payment-changes/{id}/reject/    (lead.change_payment) {"reason": "..."}
-    POST payment-changes/{id}/cancel/    the person who asked, while it waits
+    GET  payment-changes/waiting-count/  {"count": n} for the menu badge
+    POST payment-changes/{id}/approve/   (lead.approve_paymentchangerequest) applies it
+    POST payment-changes/{id}/reject/    (lead.approve_paymentchangerequest) {"reason": "..."}
+    POST payment-changes/{id}/cancel/    the person who asked withdraws it, while it waits
     """
     read_perm = 'lead.view_payment'
     serializer_class = PaymentChangeSerializer
@@ -469,9 +532,19 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return PaymentChange.objects.select_related(
+        # Scoped to the current workspace: a request from another workspace is
+        # not found (404), never a 403 (US-4). Users without the approve right
+        # see only their own requests, so they can read a rejection (US-5).
+        from apps.global_config.permissions import is_super_admin
+        from apps.workspace.context import current_workspace_id
+
+        qs = PaymentChange.objects.select_related(
             'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
-        )
+        ).filter(payment__enrollment__course__workspace_id=current_workspace_id())
+        user = self.request.user
+        if not (is_super_admin(user) or can_approve(user)):
+            qs = qs.filter(requested_by=user)
+        return qs
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)
@@ -489,6 +562,11 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
     @action(detail=True, methods=['post'])
     def cancel(self, request, *args, **kwargs):
         return self._reply(cancel(self.get_object(), actor=request.user))
+
+    @action(detail=False, methods=['get'], url_path='waiting-count')
+    def waiting_count(self, request, *args, **kwargs):
+        """How many corrections are waiting in this workspace, for the menu badge (US-2)."""
+        return Response({'count': self.get_queryset().filter(status=Status.PENDING).count()})
 
 
 def edit_reply(change, payment_data, request):
