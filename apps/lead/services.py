@@ -854,11 +854,15 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
     if enrollment.join_type == JoinType.OTJ:
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
+    # Correcting a successful payment gives its own amount back to the
+    # correction: it is already counted in what was paid.
+    if leave_out is not None and leave_out.status == Payment.Status.SUCCESSFUL:
+        left += leave_out.amount
     if pending_too:
-        pending = enrollment.payments.filter(status=Payment.Status.PENDING)
-        if leave_out is not None:
-            pending = pending.exclude(pk=leave_out.pk)
-        left -= pending.aggregate(total=Sum('amount'))['total'] or 0
+        pending = Decimal(enrollment.pending_total)
+        if leave_out is not None and leave_out.status == Payment.Status.PENDING:
+            pending -= leave_out.amount
+        left -= pending
     if left <= 0:
         return 'Nothing is left to pay on this enrollment.'
     if Decimal(amount) > left:
@@ -1091,6 +1095,9 @@ def confirm_payment(payment, *, user):
         raise ActionRefused(refusal)
     payment.status = Payment.Status.SUCCESSFUL
     payment.save(update_fields=['status'])
+    from apps.lead.payment_edits import expire_pending
+
+    expire_pending(payment, 'The payment was confirmed after this request.')
     issue_receipt(payment, user=user)
     return payment
 
@@ -1117,6 +1124,9 @@ def void_payment(payment, *, reason, user):
     payment.voided_by = user
     payment.voided_at = timezone.now()
     payment.save(update_fields=['status', 'void_reason', 'voided_by', 'voided_at'])
+    from apps.lead.payment_edits import expire_pending
+
+    expire_pending(payment, 'The payment was voided after this request.')
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.VOID_PAYMENT,
@@ -1141,6 +1151,9 @@ def change_payment_account(payment, *, account, reason, user):
     before = payment.account_name
     payment.account = account
     payment.save(update_fields=['account'])
+    from apps.lead.payment_edits import expire_pending
+
+    expire_pending(payment, 'The payment moved to another account after this request.')
     EnrollmentHistory.record(
         enrollment=payment.enrollment,
         action=EnrollmentHistory.Action.CHANGE_ACCOUNT,
