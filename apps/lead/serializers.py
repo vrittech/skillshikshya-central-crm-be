@@ -367,6 +367,8 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     write_offs_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    # What can be taken now is remaining_amount less this (services.payment_refusal).
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     # Change course: paid on the earlier course and counted here, and the
     # part of this course's fee dropped when the student left it.

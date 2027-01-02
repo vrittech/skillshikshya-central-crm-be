@@ -956,6 +956,15 @@ class Enrollment(models.Model):
     def is_full_paid(self):
         return self.remaining_amount <= 0
 
+    @property
+    def pending_total(self):
+        """Payments recorded but not confirmed yet. They count as on their way when
+        a new payment is checked (services.payment_refusal). Added up in Python,
+        so it uses the prefetch when the view loaded it."""
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == Payment.Status.PENDING), Decimal('0'),
+        )
+
 
 class PaymentAccount(models.Model):
     """Where money is received: a bank account, a wallet or cash. Set on Settings."""
