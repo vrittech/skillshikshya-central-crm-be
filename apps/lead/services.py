@@ -7,7 +7,8 @@ check the request and call these functions.
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, Subquery, Sum
+from django.db.models import DecimalField, Exists, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
@@ -314,6 +315,24 @@ def with_seat(queryset):
         seat_kind=latest_placement('kind'),
         seat_on=latest_placement('started_on'),
         seat_from_name=latest_placement('from_batch__name'),
+    )
+
+
+def with_payment_sums(queryset):
+    """Adds what Enrollment.total_paid and pending_total read, so a list has no query per row.
+
+    Only for reads: the sums don't follow a payment made after the row was loaded.
+    Subqueries, not joins, so a filter that joins other rows can't count a payment twice.
+    """
+    def total(status):
+        payments = Payment._base_manager.filter(enrollment=OuterRef('pk'), status=status)
+        return Coalesce(
+            Subquery(payments.order_by().values('enrollment').annotate(total=Sum('amount')).values('total')),
+            Decimal('0'), output_field=DecimalField(max_digits=12, decimal_places=2),
+        )
+
+    return queryset.annotate(
+        successful_sum=total(Payment.Status.SUCCESSFUL), pending_sum=total(Payment.Status.PENDING),
     )
 
 
@@ -855,10 +874,9 @@ def payment_refusal(enrollment, amount, *, pending_too=True, leave_out=None):
         return "This is an OTJ student: the partner pays. Record it on the partner's OTJ batch."
     left = Decimal(enrollment.remaining_amount)
     if pending_too:
-        pending = enrollment.payments.filter(status=Payment.Status.PENDING)
-        if leave_out is not None:
-            pending = pending.exclude(pk=leave_out.pk)
-        left -= pending.aggregate(total=Sum('amount'))['total'] or 0
+        left -= enrollment.pending_total
+        if leave_out is not None and leave_out.status == Payment.Status.PENDING:
+            left += leave_out.amount
     if left <= 0:
         return 'Nothing is left to pay on this enrollment.'
     if Decimal(amount) > left:
@@ -1130,11 +1148,18 @@ def void_payment(payment, *, reason, user):
 
     for receipt in payment.invoices.filter(status='active'):
         cancel_invoice(receipt, reason=f'Payment voided: {reason}', user=user)
+    from apps.lead.payment_corrections import outdate_waiting
+
+    outdate_waiting(payment)
     return payment
 
 
 def change_payment_account(payment, *, account, reason, user):
-    """Move a payment to another account. The amount and status stay; the change is logged."""
+    """Move a payment to another account. The amount and status stay; the change is logged.
+
+    Only for remove_payment_account. Changing one payment's account takes two
+    people (apps.lead.payment_corrections).
+    """
     payment = _lock(payment)
     if payment.account_id == account.pk:
         raise ActionRefused('The payment is already in this account.')
