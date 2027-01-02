@@ -812,3 +812,46 @@ class HistoryTests(MoneyFlowBase):
             (void['reason'], void['before']['amount'], void['after']['status']), ('Cheque bounced', '4000.00', 'voided'),
         )
         self.assertEqual(self.card(enrollment)['remaining_amount'], '20000.00')
+from django.test.utils import CaptureQueriesContext
+from django.db import connection
+
+
+class PendingTotalTests(MoneyFlowBase):
+    def test_pending_total_counts_only_pending_payments(self):
+        enrollment = self.confirmed(paid='5000')  # agreed 30000, paid 5000 successful
+        # a pending payment (counts toward pending_total, not total_paid)
+        r = self.pay(enrollment, '2000', status='pending')
+        self.assertEqual(r.status_code, 201, r.data)
+        # voided and successful must not count
+        void_id = self.paid_id(enrollment, '1000')
+        self.void(enrollment, void_id)
+
+        response = self.client.get(self.url(enrollment))
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        self.assertEqual(Decimal(data['pending_total']), Decimal('2000.00'))
+        self.assertEqual(Decimal(data['total_paid']), Decimal('5000.00'))
+
+    def test_enrollments_list_does_not_add_query_per_enrollment(self):
+        lead = self.lead()
+        for _ in range(2):
+            e = self.enroll(lead=lead, agreed='10000')
+            self.confirm(e, paid='1000')
+            self.pay(e, '500', status='pending')
+
+        with CaptureQueriesContext(connection) as ctx2:
+            r1 = self.client.get(f'/api/enrollments/?lead={lead.id}')
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(len(r1.data['results']), 2)
+
+        for _ in range(3):
+            e = self.enroll(lead=lead, agreed='10000')
+            self.confirm(e, paid='1000')
+            self.pay(e, '500', status='pending')
+
+        with CaptureQueriesContext(connection) as ctx5:
+            r2 = self.client.get(f'/api/enrollments/?lead={lead.id}')
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(len(r2.data['results']), 5)
+
+        self.assertEqual(len(ctx5), len(ctx2))

@@ -366,6 +366,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
     discounts_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     write_offs_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     refunds_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     # Change course: paid on the earlier course and counted here, and the
@@ -395,7 +396,7 @@ class EnrollmentSerializer(serializers.ModelSerializer):
             # the seat changes only through the seat actions.
             'lead', 'student', 'current_batch',
             'created_by', 'updated_by', 'created_at', 'updated_at',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'pending_total', 'remaining_amount', 'is_full_paid',
             # The listed fee is the price set on the course. It follows the course.
             'listed_fee',
             # The sale day is set by Confirm enrollment.
@@ -1707,6 +1708,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
     current_batch_name = serializers.CharField(source='current_batch.name', read_only=True)
     sold_by_name = serializers.CharField(source='sold_by.name', read_only=True, default=None)
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    pending_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     is_full_paid = serializers.BooleanField(read_only=True)
     seat_state = serializers.SerializerMethodField()
@@ -1724,7 +1726,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
             'status', 'enrollment_date', 'confirmed_at',
             'sold_by', 'sold_by_name',
             'listed_fee', 'agreed_amount',
-            'total_paid', 'remaining_amount', 'is_full_paid',
+            'total_paid', 'pending_total', 'remaining_amount', 'is_full_paid',
             'created_at',
         ]
         read_only_fields = fields
