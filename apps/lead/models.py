@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from apps.workspace.context import workspace_for_new_row, workspace_or_default
 from apps.workspace.scoping import (
-    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPayment, ByPaymentPlan, ByRefundCase, ByTraining,
+    ByCourseBatch, ByEnquiry, ByEnrollment, ByEnrollmentCourse, ByLead, ByPaymentPlan, ByRefundCase, ByTraining,
     WorkspaceManager, workspace_field,
 )
 
@@ -896,6 +896,13 @@ class Enrollment(models.Model):
         result = self.payments.filter(status='successful').aggregate(Sum('amount'))
         return result['amount__sum'] or 0
 
+    @property
+    def pending_total(self):
+        """Payments not confirmed yet. Uses the prefetch cache when the view loaded it."""
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == Payment.Status.PENDING), Decimal('0'),
+        )
+
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
         totals = {kind: Decimal('0') for kind in Adjustment.Kind.values}
@@ -1048,22 +1055,28 @@ class Payment(models.Model):
 
 
 class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
+    """A correction of a payment, kept for the record (apps.lead.payment_edits).
 
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    Someone with lead.change_payment asks for it, with a reason. It waits
+    until someone else, with lead.approve_paymentchangerequest, approves it
+    (it is applied then) or rejects it. It becomes outdated when the payment
+    is changed, voided or deleted first.
     """
-    objects = ByPayment()
+    objects = ByEnrollment()
 
     class Status(models.TextChoices):
         PENDING = 'pending', 'Waiting for approval'
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
-        CANCELLED = 'cancelled', 'Cancelled'
+        CANCELLED = 'cancelled', 'Withdrawn'
+        OUTDATED = 'outdated', 'Outdated'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
+    # Empty once the payment was deleted. The enrollment stays, so the record
+    # keeps its student, course and workspace.
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, related_name='changes')
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.CASCADE, related_name='payment_changes')
+    # The whole payment when it was asked. It must still match to be approved.
+    snapshot = models.JSONField(default=dict)
     # The payment's values when it was asked, and the new ones. Only the fields
     # that change: amount, payment_date, account, transaction_reference, notes.
     before = models.JSONField(default=dict)
@@ -1084,9 +1097,16 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [('approve_paymentchangerequest', 'Can approve and reject payment corrections')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['payment'], condition=models.Q(status='pending'),
+                name='one_waiting_change_per_payment',
+            ),
+        ]
 
     def __str__(self):
-        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1232,7 +1252,9 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
+        # Rows from before corrections needed a second person.
         EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
