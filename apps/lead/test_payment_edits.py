@@ -109,6 +109,13 @@ class PaymentCorrectionTests(FlowBase):
         missing = self.request_correction(400, amount='6000', reason=' ')
         self.assertIn('reason', missing)
 
+    def test_global_payment_list_includes_notes_for_correction_prefill(self):
+        Payment.objects.filter(pk=self.payment.pk).update(notes='Paid by the father')
+        self._as(self.viewer)
+        listed = self.client.get('/api/payments/', {'page_size': 100}).data['results']
+        row = next(item for item in listed if item['id'] == self.payment.id)
+        self.assertEqual(row['notes'], 'Paid by the father')
+
     def test_the_correction_can_use_the_payments_own_amount_and_refuses_more(self):
         self._as(self.asker)
         # Fee 30000, 5000 paid by this payment: it can be corrected to 30000.

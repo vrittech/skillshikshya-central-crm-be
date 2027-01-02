@@ -1820,7 +1820,7 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'id', 'enrollment',
             'lead', 'lead_name',
             'course_name',
-            'amount', 'payment_date',
+            'amount', 'payment_date', 'notes',
             'account', 'account_name', 'payment_method', 'transaction_reference',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
