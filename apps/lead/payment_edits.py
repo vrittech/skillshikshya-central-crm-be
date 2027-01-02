@@ -40,8 +40,8 @@ EDIT = 'lead.change_payment'
 ASK = 'lead.add_paymentchange'
 APPROVE = 'lead.approve_paymentchangerequest'
 FIELDS = ['amount', 'payment_date', 'account', 'transaction_reference', 'notes']
-# What a receipt shows: a change to one of these makes a new receipt.
-ON_RECEIPT = {'amount', 'payment_date', 'account', 'transaction_reference'}
+# What a receipt shows: a change to amount or date makes a new receipt.
+ON_RECEIPT = {'amount', 'payment_date'}
 LABELS = {
     'amount': 'Amount', 'payment_date': 'Date', 'account': 'Account',
     'transaction_reference': 'Reference', 'notes': 'Note',
@@ -184,6 +184,15 @@ def _lock(payment):
     return Payment._base_manager.select_for_update().select_related('enrollment').get(pk=payment.pk)
 
 
+def mark_pending_outdated(payment, *, actor=None):
+    """Mark any waiting correction request for this payment as Outdated."""
+    return PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).update(
+        status=Status.OUTDATED,
+        decided_by=actor,
+        decided_at=timezone.now(),
+    )
+
+
 @transaction.atomic
 def ask(payment, *, data, reason, actor):
     """Edit the payment, at once with lead.change_payment, else ask for it."""
@@ -268,7 +277,11 @@ def approve(change, *, actor):
     payment = _lock(change.payment)
     for field, old in change.before.items():
         if field != 'account_name' and _value(payment, field) != old:
-            raise ValidationError('The payment changed since this was asked. Reject it and ask again.')
+            change.status = Status.OUTDATED
+            change.decided_by = actor
+            change.decided_at = timezone.now()
+            change.save(update_fields=['status', 'decided_by', 'decided_at'])
+            raise ValidationError('The payment changed since this was asked. This request is now outdated.')
     check(payment, change.after)
     _apply(change, payment, actor)
     transaction.on_commit(lambda: _notify_requester(change))
@@ -387,12 +400,12 @@ class EditPaymentSerializer(serializers.Serializer):
 
 class PaymentChangeSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
-    enrollment = serializers.IntegerField(source='payment.enrollment_id', read_only=True)
-    lead = serializers.IntegerField(source='payment.enrollment.lead_id', read_only=True)
-    lead_name = serializers.CharField(source='payment.enrollment.lead.display_name', read_only=True)
-    course_name = serializers.CharField(source='payment.enrollment.course.name', read_only=True)
-    payment_amount = serializers.DecimalField(source='payment.amount', max_digits=12, decimal_places=2, read_only=True)
-    payment_status = serializers.CharField(source='payment.status', read_only=True)
+    enrollment = serializers.SerializerMethodField()
+    lead = serializers.SerializerMethodField()
+    lead_name = serializers.SerializerMethodField()
+    course_name = serializers.SerializerMethodField()
+    payment_amount = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
     requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
     decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
     summary = serializers.SerializerMethodField()
@@ -422,6 +435,32 @@ class PaymentChangeSerializer(serializers.ModelSerializer):
     def get_can_cancel(self, change):
         user = self._user()
         return change.status == Status.PENDING and user is not None and change.requested_by_id == user.pk
+
+    def get_enrollment(self, change):
+        return change.payment.enrollment_id if change.payment_id else None
+
+    def get_lead(self, change):
+        return change.payment.enrollment.lead_id if change.payment_id and change.payment.enrollment_id else None
+
+    def get_lead_name(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.enrollment.lead.display_name
+
+    def get_course_name(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.enrollment.course.name
+
+    def get_payment_amount(self, change):
+        if not change.payment_id:
+            return None
+        return str(change.payment.amount)
+
+    def get_payment_status(self, change):
+        if not change.payment_id:
+            return None
+        return change.payment.status
 
 
 def pending_change_of(payment):

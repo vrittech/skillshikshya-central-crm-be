@@ -1075,7 +1075,7 @@ class PaymentChange(models.Model):
         CANCELLED = 'cancelled', 'Cancelled'
         OUTDATED = 'outdated', 'Outdated'
 
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, blank=True, related_name='changes')
     # The payment's values when it was asked, and the new ones. Only the fields
     # that change: amount, payment_date, account, transaction_reference, notes.
     before = models.JSONField(default=dict)
@@ -1245,7 +1245,7 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
-        EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        EDIT_PAYMENT = 'edit_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
