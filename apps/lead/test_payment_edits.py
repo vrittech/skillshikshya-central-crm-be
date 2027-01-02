@@ -1,154 +1,173 @@
-"""Requirement 20: editing a payment. With lead.change_payment it applies at once;
-with only lead.add_paymentchange it waits for an approval and applies then."""
-from datetime import timedelta
+"""No payment is changed by one person. The older addresses payments/{id}/edit/ and
+payments/{id}/account/ only ask for a correction (US-4), and the edits left waiting from
+before corrections (PaymentChange) need a second person too."""
 from decimal import Decimal
 
-from django.utils import timezone
-
-from apps.account.models import User
-from apps.course.test_flow_batches import FlowBase
-from apps.global_config.testing import give_rights
 from apps.invoices.models import Invoice
-from apps.lead.models import EnrollmentHistory, Notification, Payment, PaymentAccount, PaymentChange
-from apps.workspace.context import default_workspace_id
+from apps.lead.models import EnrollmentHistory, Notification, Payment, PaymentChange, PaymentChangeRequest
+from apps.lead.test_payment_corrections import ASK, DECIDE, SEE, CorrectionBase
 
-SEE = ('lead.view_lead', 'lead.view_enrollment', 'lead.view_payment')
+FIELDS = ('amount', 'payment_date', 'account_id', 'transaction_reference', 'notes', 'status')
 
 
-class PaymentEditTests(FlowBase):
-    def setUp(self):
-        super().setUp()
-        # Fee 30000, 5000 paid (successful, with a receipt) at confirm.
-        self.enrollment = self._student(self._batch('Python B1'), paid='5000')
-        self.payment = self.enrollment.payments.get()
-        self.bank = PaymentAccount.objects.create(name='Nabil Bank')
-        self.asker = self._person('Asker', *SEE, 'lead.add_paymentchange')
-        self.approver = self._person('Approver', *SEE, 'lead.change_payment')
-
-    def _person(self, name, *rights):
-        user = User.objects.create_user(email=f'{name.lower()}@pe.test', name=name, password='x')
-        user.workspaces.add(default_workspace_id())
-        return give_rights(user, *rights)
-
-    def edit(self, expect, payment=None, **body):
+class OlderAddressTests(CorrectionBase):
+    def post(self, tail, body, expect, payment=None):
         payment = payment or self.payment
-        response = self.client.post(self._url(self.enrollment, f'payments/{payment.id}/edit/'), body, format='json')
-        self.assertEqual(response.status_code, expect, getattr(response, 'data', None))
+        response = self.client.post(self.url(self.enrollment, f'payments/{payment.id}/{tail}/'), body, format='json')
+        self.assertEqual(response.status_code, expect, response.data)
         return response.data
 
-    def receipts(self, status='active'):
-        return list(Invoice.objects.filter(payment=self.payment, status=status).values_list('invoice_number', flat=True))
+    def stored(self):
+        return Payment.objects.filter(pk=self.payment.pk).values(*FIELDS).get()
 
-    def test_the_edit_right_edits_at_once_with_a_new_receipt_and_history(self):
-        old_receipt = self.receipts()
-        self.assertEqual(len(old_receipt), 1)
-        when = (timezone.now() - timedelta(days=2)).replace(microsecond=0)
-        data = self.edit(200, amount='6000', payment_date=when.isoformat(), account=self.bank.id,
-                         transaction_reference='TX-1', reason='Typed 5000, paid 6000')
-        self.assertTrue(data['applied'])
-        self.assertEqual(data['change']['status'], 'approved')
-        self.assertEqual(data['change']['summary'][0], 'Amount: NPR 5,000 → NPR 6,000')
-        self.assertEqual((data['payment']['amount'], data['payment']['edit_count']), ('6000.00', 1))
-        self.assertIsNone(data['payment']['pending_change'])
+    def strongest(self):
+        """Everyone with the most rights there are: both payment rights, and the super admin."""
+        return [self.person('Both', *SEE, ASK, DECIDE, 'lead.add_paymentchange'), self.admin]
+
+    def test_edit_changes_nothing_by_itself_whoever_asks(self):
+        before, receipts = self.stored(), self.receipts()
+        when = '2026-01-05T10:00:00Z'
+        for user in [self.asker, *self.strongest()]:
+            for body in (
+                {'amount': '6000'}, {'payment_date': when}, {'account': self.bank.id},
+                {'transaction_reference': 'TX-1'}, {'notes': 'Paid by the father'},
+                {'amount': '6000', 'payment_date': when, 'account': self.bank.id, 'transaction_reference': 'T', 'notes': 'N'},
+            ):
+                self.act_as(user)
+                data = self.post('edit', {**body, 'reason': 'Typed wrong'}, 202)
+                self.assertEqual((data['applied'], data['change']['status']), (False, 'waiting'))
+                self.assertEqual(data['payment']['amount'], '5000.00')
+                self.assertEqual(data['payment']['waiting_correction']['id'], data['change']['id'])
+                self.assertEqual((self.stored(), self.receipts()), (before, receipts), (user.name, body))
+                # Nor can they wave it through themselves, at either address.
+                self.decide(data['change'], 'approve', 403, user=user)
+                self.assertEqual(self.stored(), before)
+                self.decide(data['change'], 'withdraw', user=user)
+        self.assertFalse(EnrollmentHistory.objects.filter(action__in=['edit_payment', 'correct_payment', 'change_account']).exists())
+        self.assertFalse(PaymentChange.objects.exists())
+
+    def test_account_changes_nothing_by_itself_whoever_asks(self):
+        before = self.stored()
+        for user in [self.asker, *self.strongest()]:
+            self.act_as(user)
+            data = self.post('account', {'account': self.bank.id, 'reason': 'Wrong account'}, 202)
+            self.assertEqual((data['id'], data['account_name']), (self.payment.id, 'Cash'))
+            self.assertEqual(data['waiting_correction']['summary'], ['Account: Cash → Nabil Bank'])
+            self.assertEqual(self.stored(), before, user.name)
+            self.decide(data['waiting_correction'], 'approve', 403, user=user)
+            self.decide(data['waiting_correction'], 'withdraw', user=user)
+        self.assertFalse(EnrollmentHistory.objects.filter(action='change_account').exists())
+
+    def test_it_is_applied_when_someone_else_approves(self):
+        change = self.post('edit', {'amount': '6000', 'reason': 'Typed 5000'}, 202)['change']
+        self.decide(change, 'approve')
+        self.act_as(self.asker)
+        self.post('account', {'account': self.bank.id, 'reason': 'Wrong account'}, 202)
+        self.decide({'id': PaymentChangeRequest.objects.get(status='waiting').id}, 'approve')
         self.payment.refresh_from_db()
-        self.assertEqual((self.payment.amount, self.payment.account, self.payment.transaction_reference),
-                         (Decimal('6000'), self.bank, 'TX-1'))
-        self.assertEqual(self.payment.payment_date, when)
-        # The old receipt is cancelled and a new one made.
-        self.assertEqual(self.receipts('cancelled'), old_receipt)
-        self.assertEqual(len(self.receipts()), 1)
-        self.assertNotEqual(self.receipts(), old_receipt)
-        self.enrollment.refresh_from_db()
-        self.assertEqual(Decimal(self.enrollment.remaining_amount), Decimal('24000'))
-        row = EnrollmentHistory.objects.get(enrollment=self.enrollment, action='edit_payment')
-        self.assertIn('Typed 5000, paid 6000', row.reason)
-        self.assertEqual((row.before['amount'], row.after['amount']), ('5000.00', '6000.00'))
+        self.assertEqual((self.payment.amount, self.payment.account), (Decimal('6000'), self.bank))
+        rows = EnrollmentHistory.objects.filter(enrollment=self.enrollment, action='correct_payment')
+        self.assertEqual({row.performed_by for row in rows}, {self.approver})
+        self.assertEqual(rows.count(), 2)
 
-    def test_a_note_alone_keeps_the_receipt(self):
-        receipt = self.receipts()
-        self.edit(200, notes='Paid by the father', reason='Note')
-        self.assertEqual(self.receipts(), receipt)
-        self.payment.refresh_from_db()
-        self.assertEqual(self.payment.notes, 'Paid by the father')
+    def test_both_need_the_same_right_as_asking(self):
+        """lead.add_paymentchange used to be enough to ask; the approve right alone isn't either."""
+        for user in (self.person('Recorder', *SEE, 'lead.add_payment', 'lead.add_paymentchange'), self.approver):
+            self.act_as(user)
+            self.post('edit', {'amount': '6000', 'reason': 'x'}, 403)
+            self.post('account', {'account': self.bank.id, 'reason': 'x'}, 403)
+        self.assertFalse(PaymentChangeRequest.objects.exists())
 
-    def test_without_the_right_it_waits_and_applies_when_approved(self):
-        self._as(self.asker)
+    def test_they_follow_the_rules_of_a_correction(self):
+        self.assertIn('reason', self.post('edit', {'amount': '6000', 'reason': ' '}, 400))
+        self.assertIn('amount', self.post('edit', {'amount': '30001', 'reason': 'x'}, 400))
+        self.assertIn('Nothing changed', self.post('edit', {'amount': '5000', 'reason': 'x'}, 400)['detail'])
+        self.assertIn('reason', self.post('account', {'account': self.bank.id, 'reason': ' '}, 400))
+        self.post('edit', {'amount': '6000', 'reason': 'x'}, 202)
+        self.assertIn('already waiting', self.post('account', {'account': self.bank.id, 'reason': 'x'}, 400)['detail'])
+
+
+class EarlierEditTests(CorrectionBase):
+    """A PaymentChange that was waiting when corrections came."""
+
+    def setUp(self):
+        super().setUp()
+        self.both = self.person('Both', *SEE, ASK, DECIDE)
+        self.change = PaymentChange.objects.create(
+            payment=self.payment, before={'amount': '5000.00'}, after={'amount': '7000.00'},
+            reason='Wrong amount', requested_by=self.both,
+        )
+
+    def act(self, verb, user, expect, **body):
+        self.act_as(user)
+        response = self.client.post(f'/api/payment-changes/{self.change.id}/{verb}/', body, format='json')
+        self.assertEqual(response.status_code, expect, response.data)
+        return response.data
+
+    def test_deciding_takes_the_approve_right_and_another_person(self):
+        for user in (self.asker, self.both):  # no approve right; asked for it
+            self.act('approve', user, 403)
+            self.act('reject', user, 403)
+        PaymentChange.objects.update(requested_by=self.admin)
+        self.act('approve', self.admin, 403)
+        self.assertUnchanged()
+        row = self.client.get(f'/api/payment-changes/{self.change.id}/').data
+        self.assertEqual((row['status'], row['can_decide'], row['can_cancel']), ('pending', False, True))
+
+    def test_another_approver_applies_it(self):
         with self.captureOnCommitCallbacks(execute=True):
-            data = self.edit(202, amount='7000', reason='Wrong amount')
-        self.assertFalse(data['applied'])
-        self.assertEqual((data['change']['status'], data['change']['can_cancel'], data['change']['can_decide']),
-                         ('pending', True, False))
-        self.payment.refresh_from_db()
-        self.assertEqual(self.payment.amount, Decimal('5000'))
-        self.assertEqual(data['payment']['pending_change']['summary'], ['Amount: NPR 5,000 → NPR 7,000'])
-        # One at a time.
-        self.assertIn('already waiting', str(self.edit(400, amount='8000', reason='Again')))
-        # Approvers hear of it; the asker can't approve.
-        self.assertTrue(Notification.objects.filter(recipient=self.approver, title='Payment edit to approve').exists())
-        self.assertFalse(Notification.objects.filter(recipient=self.asker).exists())
-        url = f"/api/payment-changes/{data['change']['id']}/"
-        self.assertEqual(self.client.post(f'{url}approve/').status_code, 403)
-
-        self._as(self.approver)
-        listed = self.client.get('/api/payment-changes/', {'status': 'pending', 'lead': self.enrollment.lead_id})
-        self.assertEqual([row['id'] for row in listed.data['results']], [data['change']['id']])
-        self.assertTrue(listed.data['results'][0]['can_decide'])
-        with self.captureOnCommitCallbacks(execute=True):
-            approved = self.client.post(f'{url}approve/')
-        self.assertEqual((approved.status_code, approved.data['status']), (200, 'approved'))
+            self.assertEqual(self.act('approve', self.approver, 200)['status'], 'approved')
         self.payment.refresh_from_db()
         self.assertEqual(self.payment.amount, Decimal('7000'))
         row = EnrollmentHistory.objects.get(enrollment=self.enrollment, action='edit_payment')
-        self.assertEqual(row.performed_by, self.approver)
-        self.assertIn('Asked by Asker', row.reason)
-        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment edit approved').exists())
+        self.assertIn('Asked by Both', row.reason)
+        self.assertEqual(Invoice.objects.filter(payment=self.payment, status='active').get().amount, Decimal('7000'))
+        self.assertTrue(Notification.objects.filter(recipient=self.both, title='Payment edit approved').exists())
+        self.act('approve', self.approver, 400)
 
     def test_rejected_or_cancelled_changes_nothing(self):
-        self._as(self.asker)
-        first = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
-        self._as(self.approver)
+        self.act('cancel', self.approver, 403)
+        self.assertEqual(self.act('cancel', self.both, 200)['status'], 'cancelled')
+        PaymentChange.objects.update(status='pending')
+        self.assertEqual(self.act('reject', self.approver, 200, reason='Bank shows 5000')['reject_reason'], 'Bank shows 5000')
+        self.assertUnchanged()
+
+    def test_a_payment_changed_meanwhile_stops_it(self):
+        Payment.objects.filter(pk=self.payment.pk).update(amount=6000)
+        self.assertIn('changed since', str(self.act('approve', self.approver, 400)))
+
+    def test_no_correction_is_asked_for_while_it_waits(self):
+        self.act_as(self.asker)
+        self.assertIn('An edit of this payment is already waiting', self.ask(400, amount='6000')['detail'])
+        self.act('cancel', self.both, 200)
+        self.act_as(self.asker)
+        self.ask(amount='6000')
+
+
+class NoticeTests(CorrectionBase):
+    def titles(self, user):
+        return list(Notification._base_manager.filter(recipient=user).values_list('title', flat=True))
+
+    def test_approvers_hear_of_it_and_the_asker_hears_the_decision(self):
+        away = self.person('Away', DECIDE)
+        away.workspaces.clear()  # can't open this workspace
         with self.captureOnCommitCallbacks(execute=True):
-            rejected = self.client.post(f'/api/payment-changes/{first}/reject/', {'reason': 'Bank shows 5000'})
-        self.assertEqual((rejected.data['status'], rejected.data['reject_reason']), ('rejected', 'Bank shows 5000'))
-        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment edit rejected').exists())
+            correction = self.ask(amount='6000', reason='Typed 5000')
+        note = Notification._base_manager.get(recipient=self.approver)
+        self.assertEqual(note.title, 'Payment correction to approve')
+        self.assertIn('Amount: NPR 5,000 → NPR 6,000. Reason: Typed 5000', note.message)
+        self.assertEqual(note.link, f'/leads/{self.enrollment.lead_id}?enrollment={self.enrollment.id}')
+        self.assertEqual(len(self.titles(self.admin)), 1)
+        self.assertEqual((self.titles(self.asker), self.titles(away)), ([], []))
 
-        self._as(self.asker)
-        second = self.edit(202, notes='x', reason='Note')['change']['id']
-        self._as(self.approver)
-        self.assertEqual(self.client.post(f'/api/payment-changes/{second}/cancel/').status_code, 403)
-        self._as(self.asker)
-        self.assertEqual(self.client.post(f'/api/payment-changes/{second}/cancel/').data['status'], 'cancelled')
-        self.payment.refresh_from_db()
-        self.assertEqual((self.payment.amount, self.payment.notes), (Decimal('5000'), None))
-        self.assertEqual(self.client.post(f'/api/payment-changes/{second}/cancel/').status_code, 400)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.decide(correction, 'reject', reason='The bank shows 5000')
+        note = Notification._base_manager.get(recipient=self.asker)
+        self.assertEqual(note.title, 'Payment correction rejected')
+        self.assertIn('Reason: The bank shows 5000', note.message)
 
-    def test_refusals(self):
-        # Fee 30000: this payment can be at most 30000 (25000 left + its own 5000).
-        self.assertIn('more than what is left', str(self.edit(400, amount='30001', reason='x')['amount']))
-        self.edit(200, amount='30000', reason='Paid in full')
-        self.assertIn('Nothing changed', str(self.edit(400, amount='30000', reason='x')))
-        self.assertIn('Say why', str(self.edit(400, amount='100', reason=' ')['reason']))
-        self.assertIn('more than 0', str(self.edit(400, amount='0', reason='x')['amount']))
-        inactive = PaymentAccount.objects.create(name='Old wallet', is_active=False)
-        self.assertIn('in use', str(self.edit(400, account=inactive.id, reason='x')['account']))
-        Payment.objects.filter(pk=self.payment.pk).update(payment_method='fonepay')
-        self.assertIn('online', str(self.edit(400, amount='100', reason='x')))
-        self.edit(200, transaction_reference='FP-9', reason='Reference')
-        Payment.objects.filter(pk=self.payment.pk).update(status='voided')
-        self.assertIn('voided payment', str(self.edit(400, notes='x', reason='x')))
-        nobody = self._person('Nobody', *SEE)
-        self._as(nobody)
-        self.edit(403, notes='x', reason='x')
-
-    def test_an_edit_made_meanwhile_stops_the_approval(self):
-        self._as(self.asker)
-        change = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
-        PaymentChange.objects.filter(pk=change).update(status='cancelled')
-        self._as(self.approver)
-        self.edit(200, amount='6000', reason='Fixed it myself')
-        PaymentChange.objects.filter(pk=change).update(status='pending')
-        refused = self.client.post(f'/api/payment-changes/{change}/approve/')
-        self.assertEqual(refused.status_code, 400)
-        self.assertIn('changed since', str(refused.data))
-        self.payment.refresh_from_db()
-        self.assertEqual(self.payment.amount, Decimal('6000'))
+        self.act_as(self.asker)
+        correction = self.ask(amount='6000')
+        with self.captureOnCommitCallbacks(execute=True):
+            self.decide(correction, 'approve')
+        self.assertIn('Payment correction approved', self.titles(self.asker))
