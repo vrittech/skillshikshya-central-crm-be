@@ -284,10 +284,12 @@ class GlobalCallListTests(APITestCase):
             created_by=self.counselor, branch=self.branch,
         )
         data = self.client.get('/api/calls/summary/').data
-        self.assertEqual(data, {
-            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2,
-            'leads': 2, 'average_seconds': 110,
-        })
+        expected = {
+            'calls': 3, 'talk_seconds': 330, 'inbound': 1, 'outbound': 2, 'whatsapp': 0,
+            'connected': 2, 'connect_rate': 66.7, 'leads': 2, 'average_seconds': 110,
+        }
+        self.assertEqual({k: data[k] for k in expected}, expected)
+        self.assertEqual(data['top_callers'][0], {'caller': 'Counselor Nine', 'calls': 2})
         data = self.client.get('/api/calls/summary/', {'direction': 'inbound'}).data
         self.assertEqual((data['calls'], data['talk_seconds'], data['leads']), (1, 60, 1))
         data = self.client.get('/api/calls/summary/', {'search': 'nobody'}).data
