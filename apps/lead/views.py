@@ -1424,31 +1424,36 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
 
 CALLS_EXPORT_HEADERS = [
-    'ID', 'Lead', 'Reference', 'Call time', 'Direction', 'Caller', 'Phone',
-    'Duration (sec)', 'Outcome', 'Notes', 'Recording', 'Next follow-up',
-    'Next action', 'Recorded by', 'Created at',
+    'Date & time (NPT)', 'Direction', 'Lead', 'Reference', 'Phone', 'Caller',
+    'Logged by', 'Duration (MM:SS)', 'Seconds', 'Outcome', 'Notes', 'Recording',
 ]
 
 
+def _csv_safe(value):
+    text = '' if value is None else str(value)
+    if text and text[0] in ('=', '+', '-', '@'):
+        return "'" + text
+    return text
+
+
 def _calls_export_rows(queryset):
+    from apps.callminutes.utils import format_duration
+
     yield CALLS_EXPORT_HEADERS
     for call in queryset.iterator(chunk_size=500):
         yield [
-            call.id,
-            call.lead.display_name,
-            call.lead.reference_number or '',
-            call.call_timestamp.isoformat(),
-            call.get_direction_display(),
-            call.caller,
-            call.phone_number,
+            _csv_safe(call.call_timestamp.astimezone(NEPAL).strftime('%Y-%m-%d %H:%M:%S')),
+            _csv_safe(call.get_direction_display()),
+            _csv_safe(call.lead.display_name),
+            _csv_safe(call.lead.reference_number or ''),
+            _csv_safe(call.phone_number or ''),
+            _csv_safe(call.caller or ''),
+            _csv_safe(call.created_by.name if call.created_by_id else ''),
+            _csv_safe(format_duration(call.duration_seconds)),
             call.duration_seconds,
-            call.outcome or '',
-            call.notes or '',
-            call.recording_url or '',
-            call.next_followup_at.isoformat() if call.next_followup_at else '',
-            call.next_action or '',
-            call.created_by.name if call.created_by_id else '',
-            call.created_at.isoformat(),
+            _csv_safe(call.outcome or ''),
+            _csv_safe(call.notes or ''),
+            _csv_safe(call.recording_url or ''),
         ]
 
 
@@ -1563,7 +1568,7 @@ class GlobalCallViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
         file_type = request.query_params.get('file_type', 'csv')
         if file_type not in ('csv', 'xlsx'):
             file_type = 'csv'
-        filename = f"calls-{timezone.now().strftime('%Y-%m-%d')}.{file_type}"
+        filename = f"calls-{timezone.now().astimezone(NEPAL).strftime('%Y-%m-%d')}.{file_type}"
         rows = _calls_export_rows(queryset)
         if file_type == 'xlsx':
             return _calls_xlsx_response(rows, filename)
