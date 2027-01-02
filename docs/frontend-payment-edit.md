@@ -37,7 +37,7 @@ The old calls still answer, so nothing crashes, but these screens are wrong:
 
 - Show the buttons from `can_decide` and `can_withdraw`, not from the rights.
 - On a payment, `waiting_correction` is `null` or `{ id, summary, reason, requested_by, requested_by_name, created_at }`. Hide "Ask for a correction" while it is set.
-- There is no list of one's own requests for someone without the approve right: use `waiting_correction` and the notification.
+- There is no list of one's own requests for someone without the approve right: use `waiting_correction`, and `rejected_correction` (`{ id, summary, reason, reject_reason, decided_by_name, decided_at }` or `null`), which only the person who asked gets.
 - After an approval, refresh the enrollment, its payments, receipts and history. A new amount or date makes a new receipt; another account, reference or note keeps it.
 - A correction can come back `outdated`: the payment was changed, voided or deleted first. Offer to ask again.
 - Enrollment history has a new action, `correct_payment` ("Payment corrected"). It is a money row.
