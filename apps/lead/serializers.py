@@ -18,7 +18,7 @@ from apps.lead.models import (
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
     Adjustment, Placement, ReminderLog, TeamsAccount, TeamsLicence, EnquiryStageChange,
     LeadCall, LeadActivity, FollowUp, LeadDocument, Notification, VoiceNote, PaymentAccount,
-    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact, JoinType,
+    EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact, JoinType, PaymentChangeRequest,
 )
 
 
@@ -693,7 +693,102 @@ def active_receipt_number(payment):
     return None
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class PaymentCorrectionSerializer(serializers.ModelSerializer):
+    """One correction: what changes, why, and who asked and decided."""
+
+    # [{field, before, after}], only the changed fields; accounts by name.
+    changed = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
+    decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
+
+    class Meta:
+        model = PaymentChangeRequest
+        fields = [
+            'id', 'payment', 'enrollment', 'changed', 'reason', 'status', 'status_display',
+            'requested_by', 'requested_by_name', 'decided_by', 'decided_by_name', 'decided_at',
+            'reject_reason', 'created_at',
+        ]
+        read_only_fields = fields
+
+    def get_changed(self, change):
+        from apps.lead.payment_changes import rows_of
+
+        return rows_of(change)
+
+
+class PaymentChangeSerializer(PaymentCorrectionSerializer):
+    """A row of the Payment corrections page: also whose payment it is."""
+
+    lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
+    lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
+    course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
+    # The payment's amount when this was asked; it stays when the payment is deleted.
+    amount = serializers.CharField(source='snapshot.amount', read_only=True)
+
+    class Meta(PaymentCorrectionSerializer.Meta):
+        fields = [*PaymentCorrectionSerializer.Meta.fields, 'lead', 'lead_name', 'course_name', 'amount']
+        read_only_fields = fields
+
+
+class AskPaymentChangeSerializer(serializers.Serializer):
+    """Body of request-change: the new values of the fields to correct, and why."""
+
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    payment_date = serializers.DateTimeField(required=False)
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.filter(is_active=True), required=False,
+    )
+    transaction_reference = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    reason = serializers.CharField()
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Amount must be more than 0.')
+        return value
+
+
+class PaymentCorrectionsMixin(serializers.Serializer):
+    """A payment's corrections (apps.lead.payment_changes), for its row. Reads the
+    prefetched change_requests, newest first, so it costs no query per payment."""
+
+    # The request waiting on this payment: its id, or null.
+    pending_change = serializers.SerializerMethodField()
+    # The signed-in user asked for the waiting one, so they can withdraw it.
+    can_withdraw_change = serializers.SerializerMethodField()
+    # The newest approved correction, or null.
+    last_correction = serializers.SerializerMethodField()
+    # The signed-in user's newest request on this payment when it was rejected, or null.
+    my_rejected_change = serializers.SerializerMethodField()
+
+    CORRECTION_FIELDS = ['pending_change', 'can_withdraw_change', 'last_correction', 'my_rejected_change']
+
+    def _waiting(self, payment):
+        return next((c for c in payment.change_requests.all() if c.status == c.Status.PENDING), None)
+
+    def _user_id(self):
+        request = self.context.get('request')
+        return request.user.pk if request is not None else None
+
+    def get_pending_change(self, payment):
+        waiting = self._waiting(payment)
+        return waiting.pk if waiting else None
+
+    def get_can_withdraw_change(self, payment):
+        waiting = self._waiting(payment)
+        return waiting is not None and waiting.requested_by_id == self._user_id()
+
+    def get_last_correction(self, payment):
+        change = next((c for c in payment.change_requests.all() if c.status == c.Status.APPROVED), None)
+        return PaymentCorrectionSerializer(change).data if change else None
+
+    def get_my_rejected_change(self, payment):
+        mine = next((c for c in payment.change_requests.all() if c.requested_by_id == self._user_id()), None)
+        return PaymentCorrectionSerializer(mine).data if mine and mine.status == mine.Status.REJECTED else None
+
+
+class PaymentSerializer(PaymentCorrectionsMixin, serializers.ModelSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     voided_by_name = serializers.CharField(source='voided_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
@@ -1733,7 +1828,7 @@ class GlobalEnrollmentSerializer(serializers.ModelSerializer):
         return obj.seat_from_name if self.get_seat_state(obj) == 'paused' else None
 
 
-class GlobalPaymentSerializer(serializers.ModelSerializer):
+class GlobalPaymentSerializer(PaymentCorrectionsMixin, serializers.ModelSerializer):
     lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
     lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
     course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
@@ -1750,10 +1845,10 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'lead', 'lead_name',
             'course_name',
             'amount', 'payment_date',
-            'account', 'account_name', 'payment_method', 'transaction_reference',
+            'account', 'account_name', 'payment_method', 'transaction_reference', 'notes',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
-            'receipt_number',
+            'receipt_number', *PaymentCorrectionsMixin.CORRECTION_FIELDS,
         ]
         read_only_fields = fields
 
