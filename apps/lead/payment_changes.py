@@ -15,8 +15,10 @@ lead.approve_paymentchangerequest approves or rejects it:
 - When the payment itself changed since the request (moved to another account,
   confirmed, voided, deleted), the request is Outdated and is never applied.
 
-Locks are always taken payment, enrollment, request, in the order void_payment
-takes them, so two actions on one payment wait for each other and can't deadlock.
+Locks are taken payment, enrollment, request, in the order void_payment takes
+them, so two actions on one payment wait for each other. Cancelling an
+enrollment with its payments locks the enrollment first: at the very same
+moment the database may stop one of the two, which then changes nothing.
 """
 from datetime import timezone as dt_timezone
 from decimal import Decimal
@@ -44,7 +46,8 @@ FIELDS = {
     'transaction_reference': 'reference',
     'notes': 'notes',
 }
-# These are printed on the receipt, so changing one makes a new receipt.
+# Changing one of these makes a new receipt. Account and reference are printed on it
+# too, but are read from the payment each time, so the same receipt shows them corrected.
 ON_RECEIPT = ('amount', 'payment_date')
 
 
