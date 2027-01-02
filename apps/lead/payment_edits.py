@@ -487,6 +487,46 @@ def edit_count_of(payment):
     return sum(1 for change in payment.changes.all() if change.status == Status.APPROVED)
 
 
+def latest_correction_of(payment):
+    """Latest approved correction, for the Corrected marker."""
+    latest = None
+    for change in payment.changes.all():
+        if change.status == Status.APPROVED:
+            if latest is None or change.created_at > latest.created_at:
+                latest = change
+    if latest is None:
+        return None
+    return {
+        'id': latest.id,
+        'summary': summary(latest.before, latest.after),
+        'reason': latest.reason,
+        'requested_by_name': latest.requested_by.name if latest.requested_by else None,
+        'decided_by_name': latest.decided_by.name if latest.decided_by else None,
+        'decided_at': latest.decided_at,
+    }
+
+
+def rejected_change_for(payment, user):
+    """Latest rejected correction requested by this user, so they can see why."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return None
+    latest = None
+    for change in payment.changes.all():
+        if change.status == Status.REJECTED and change.requested_by_id == user.pk:
+            if latest is None or change.created_at > latest.created_at:
+                latest = change
+    if latest is None:
+        return None
+    return {
+        'id': latest.id,
+        'summary': summary(latest.before, latest.after),
+        'reason': latest.reason,
+        'reject_reason': latest.reject_reason,
+        'decided_by_name': latest.decided_by.name if latest.decided_by else None,
+        'decided_at': latest.decided_at,
+    }
+
+
 class PaymentChangeFilter(filters.FilterSet):
     status = filters.ChoiceFilter(choices=Status.choices)
     payment = filters.NumberFilter(field_name='payment_id')

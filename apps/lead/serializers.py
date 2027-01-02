@@ -709,6 +709,8 @@ class PaymentSerializer(serializers.ModelSerializer):
     # An edit waiting for approval, and how many edits were applied (apps.lead.payment_edits).
     pending_change = serializers.SerializerMethodField()
     edit_count = serializers.SerializerMethodField()
+    latest_correction = serializers.SerializerMethodField()
+    rejected_correction = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -722,6 +724,18 @@ class PaymentSerializer(serializers.ModelSerializer):
         from apps.lead.payment_edits import edit_count_of
 
         return edit_count_of(payment)
+
+    def get_latest_correction(self, payment):
+        from apps.lead.payment_edits import latest_correction_of
+
+        return latest_correction_of(payment)
+
+    def get_rejected_correction(self, payment):
+        from apps.lead.payment_edits import rejected_change_for
+
+        request = self.context.get('request')
+        user = request.user if request else None
+        return rejected_change_for(payment, user)
 
     class Meta:
         model = Payment
@@ -1767,6 +1781,18 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
         from apps.lead.payment_edits import edit_count_of
 
         return edit_count_of(payment)
+
+    def get_latest_correction(self, payment):
+        from apps.lead.payment_edits import latest_correction_of
+
+        return latest_correction_of(payment)
+
+    def get_rejected_correction(self, payment):
+        from apps.lead.payment_edits import rejected_change_for
+
+        request = self.context.get('request')
+        user = request.user if request else None
+        return rejected_change_for(payment, user)
 
     class Meta:
         model = Payment
