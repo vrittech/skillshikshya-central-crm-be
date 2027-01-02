@@ -718,6 +718,8 @@ class PaymentSerializer(serializers.ModelSerializer):
     edit_count = serializers.SerializerMethodField()
     # A correction waiting for a second person (apps.lead.payment_corrections).
     waiting_correction = serializers.SerializerMethodField()
+    # The signed-in user's own correction, when it was rejected, with the reason.
+    rejected_correction = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -736,6 +738,12 @@ class PaymentSerializer(serializers.ModelSerializer):
         from apps.lead.payment_corrections import waiting_correction_of
 
         return waiting_correction_of(payment)
+
+    def get_rejected_correction(self, payment):
+        from apps.lead.payment_corrections import rejected_correction_of
+
+        request = self.context.get('request')
+        return rejected_correction_of(payment, request.user if request else None)
 
     class Meta:
         model = Payment
@@ -1790,6 +1798,8 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
     edit_count = serializers.SerializerMethodField()
     # A correction waiting for a second person (apps.lead.payment_corrections).
     waiting_correction = serializers.SerializerMethodField()
+    # The signed-in user's own correction, when it was rejected, with the reason.
+    rejected_correction = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -1809,6 +1819,12 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
 
         return waiting_correction_of(payment)
 
+    def get_rejected_correction(self, payment):
+        from apps.lead.payment_corrections import rejected_correction_of
+
+        request = self.context.get('request')
+        return rejected_correction_of(payment, request.user if request else None)
+
     class Meta:
         model = Payment
         fields = [
@@ -1820,6 +1836,7 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
             'receipt_number', 'pending_change', 'edit_count', 'waiting_correction',
+            'rejected_correction',
         ]
         read_only_fields = fields
 
