@@ -17,7 +17,7 @@ User = get_user_model()
 class CallReportTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
-            email='admin@test.com', name='Admin', password='pass', is_staff=True,
+            email='admin@test.com', name='Admin', password='pass', is_staff=True, is_superuser=True,
         )
         self.client.force_authenticate(self.admin)
         self.lead = Lead.objects.create(full_name='सीता शर्मा', phone='9800000001')

@@ -262,7 +262,7 @@ class CallReportWorkspaceTests(APITestCase):
         from apps.lead.models import LeadCall
 
         b2c, mc = Workspace.objects.order_by('id')[:2]
-        admin = User.objects.create_user(email='a@ws.test', name='A', password='x', is_staff=True)
+        admin = User.objects.create_user(email='a@ws.test', name='A', password='x', is_staff=True, is_superuser=True)
         for workspace, name in ((b2c, 'B2C Person'), (mc, 'Master Person')):
             with use_workspace(workspace.id):
                 lead = Lead.objects.create(full_name=name, phone='9800000001')
