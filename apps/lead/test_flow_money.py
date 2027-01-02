@@ -812,3 +812,38 @@ class HistoryTests(MoneyFlowBase):
             (void['reason'], void['before']['amount'], void['after']['status']), ('Cheque bounced', '4000.00', 'voided'),
         )
         self.assertEqual(self.card(enrollment)['remaining_amount'], '20000.00')
+
+
+class PendingTotalTests(MoneyFlowBase):
+    """US-6: the enrollment card returns pending_total, so the Record payment
+    dialog can count pending payments and agree with the server."""
+
+    def test_pending_total_counts_only_pending_payments(self):
+        # 30000 fee. 5000 paid at confirm (successful), remaining 25000.
+        enrollment = self.confirmed(paid='5000')
+        self.paid_id(enrollment, '4000', status='pending')   # on its way, counts to pending_total
+        self.paid_id(enrollment, '3000')                      # successful, counts to total_paid
+        voided = self.paid_id(enrollment, '2000')             # successful then voided, counts to neither
+        self.assertEqual(self.void(enrollment, voided).status_code, 200)
+
+        card = self.card(enrollment)
+        self.assertEqual(card['pending_total'], '4000.00')
+        self.assertEqual(card['total_paid'], '8000.00')        # 5000 + 3000, voided 2000 left out
+        self.assertEqual(card['remaining_amount'], '22000.00')  # 30000 - 8000
+
+    def test_pending_total_adds_no_query_per_pending_payment(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        enrollment = self.confirmed(paid='1000')
+        self.paid_id(enrollment, '500', status='pending')
+        self.card(enrollment)  # warm up cached content-type/permission lookups
+
+        with CaptureQueriesContext(connection) as one_pending:
+            self.card(enrollment)
+        baseline = len(one_pending)
+
+        self.paid_id(enrollment, '600', status='pending')
+        self.paid_id(enrollment, '700', status='pending')
+        with self.assertNumQueries(baseline):  # same count with three pending as with one
+            self.card(enrollment)

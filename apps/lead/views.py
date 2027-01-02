@@ -2045,9 +2045,10 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
-    POST {id}/edit/ changes the amount, date, account, reference or note, with
-    a reason: at once with lead.change_payment, else as an edit that waits for
-    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
+    POST {id}/request-correction/ asks to change the amount, date, account,
+    reference or note, with a reason (lead.change_payment). It waits for a
+    second person to approve it (apps.lead.payment_edits); a payment is never
+    edited directly. Void (reason) still takes a payment out.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2117,11 +2118,11 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
-        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
+        # request_correction: needs lead.change_payment (checked in payment_edits.ask).
         return [IsAuthenticated()]
 
-    @action(detail=True, methods=['post'])
-    def edit(self, request, *args, **kwargs):
+    @action(detail=True, methods=['post'], url_path='request-correction')
+    def request_correction(self, request, *args, **kwargs):
         from apps.lead import payment_edits
 
         body = payment_edits.EditPaymentSerializer(data=request.data)

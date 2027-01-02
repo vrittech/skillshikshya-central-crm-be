@@ -1130,6 +1130,10 @@ def void_payment(payment, *, reason, user):
 
     for receipt in payment.invoices.filter(status='active'):
         cancel_invoice(receipt, reason=f'Payment voided: {reason}', user=user)
+    # A correction waiting on this payment can never match it again (US-3).
+    from apps.lead import payment_edits
+
+    payment_edits.mark_outdated(payment, actor=user)
     return payment
 
 

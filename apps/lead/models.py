@@ -896,6 +896,20 @@ class Enrollment(models.Model):
         result = self.payments.filter(status='successful').aggregate(Sum('amount'))
         return result['amount__sum'] or 0
 
+    @property
+    def pending_total(self):
+        """Sum of this enrollment's pending payments: money on its way, not yet confirmed.
+
+        The server counts pending payments against what is left to pay (see
+        services.payment_refusal), so the frontend needs this to agree with it.
+        Iterates the prefetch cache when the view loaded payments, so it adds no
+        query per enrollment on the enrollments list.
+        """
+        return sum(
+            (p.amount for p in self.payments.all() if p.status == 'pending'),
+            Decimal('0'),
+        )
+
     def adjustment_totals(self):
         """Sum of each money-entry kind. Uses the prefetch cache when the view loaded it."""
         totals = {kind: Decimal('0') for kind in Adjustment.Kind.values}
@@ -1048,12 +1062,15 @@ class Payment(models.Model):
 
 
 class PaymentChange(models.Model):
-    """An edit of a payment, kept for the record (apps.lead.payment_edits).
+    """A correction of a payment, asked by one person and decided by another
+    (apps.lead.payment_edits), so money is never changed by one person alone.
 
-    Someone with lead.change_payment edits a payment at once (approved
-    straight away). Someone with only lead.add_paymentchange asks for the
-    edit: it waits until someone with lead.change_payment approves it, and is
-    applied then, or rejects it.
+    Someone with lead.change_payment asks to correct a payment's amount, date,
+    account, reference or note, with a reason. It waits until someone else with
+    lead.approve_paymentchangerequest approves it (and it is applied then) or
+    rejects it. The requester can withdraw it while it waits. If the payment
+    changes, is voided or is deleted in the meantime, the request goes Outdated.
+    Built on the same idea as the sign-in email change (apps.account.email_change).
     """
     objects = ByPayment()
 
@@ -1061,7 +1078,9 @@ class PaymentChange(models.Model):
         PENDING = 'pending', 'Waiting for approval'
         APPROVED = 'approved', 'Approved'
         REJECTED = 'rejected', 'Rejected'
-        CANCELLED = 'cancelled', 'Cancelled'
+        CANCELLED = 'cancelled', 'Withdrawn'
+        # The payment changed, was voided or deleted after the request was made.
+        OUTDATED = 'outdated', 'Outdated'
 
     payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name='changes')
     # The payment's values when it was asked, and the new ones. Only the fields
@@ -1084,9 +1103,12 @@ class PaymentChange(models.Model):
     class Meta:
         db_table = 'payment_changes'
         ordering = ['-created_at', '-id']
+        permissions = [
+            ('approve_paymentchangerequest', 'Can approve or reject payment correction requests'),
+        ]
 
     def __str__(self):
-        return f'Edit of payment {self.payment_id} ({self.get_status_display()})'
+        return f'Correction of payment {self.payment_id} ({self.get_status_display()})'
 
 
 class OnlinePayment(models.Model):
@@ -1232,7 +1254,7 @@ class EnrollmentHistory(models.Model):
         VOID_PAYMENT = 'void_payment', 'Void payment'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
-        EDIT_PAYMENT = 'edit_payment', 'Payment edited'
+        EDIT_PAYMENT = 'edit_payment', 'Payment corrected'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'
         CHANGE_DUE_DATES = 'change_due_dates', 'Change due dates'
         GIVE_LICENCE = 'give_licence', 'Teams licence given'
