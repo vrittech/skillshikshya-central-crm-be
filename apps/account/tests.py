@@ -181,11 +181,10 @@ class DefaultRolesMigrationTests(APITestCase):
             # B2B part 3 (lead 0075): each expense right with the same training right.
             b2b_rights = importlib.import_module('apps.lead.migrations.0075_b2b_expense_rights').GRANTS
             expected |= {('lead', right) for right, held in b2b_rights.items() if ('lead', held) in expected}
-            # Roles that record payments may ask for a payment edit (lead 0090).
-            if ('lead', 'add_payment') in expected:
-                expected.add(('lead', 'add_paymentchange'))
             # Attendance was taken out, with its rights (student 0008).
             expected = {(app, code) for app, code in expected if not code.endswith('_attendance')}
+            if name in ('Accountant', 'Branch Manager'):
+                expected.add(('lead', 'approve_paymentchangerequest'))
             got = set(
                 Group.objects.get(name=name).permissions.values_list('content_type__app_label', 'codename')
             )

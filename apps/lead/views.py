@@ -1353,7 +1353,7 @@ class GlobalEnrollmentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
 
         return with_seat(Enrollment.objects.select_related(
             'lead', 'student', 'course', 'batch', 'current_batch', 'sold_by',
-        ).prefetch_related('adjustments'))
+        ).prefetch_related('adjustments', 'payments'))
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
@@ -2045,9 +2045,9 @@ class EnrollmentViewSet(ReadRights, viewsets.ModelViewSet):
 class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
     """Payments of one enrollment.
 
-    POST {id}/edit/ changes the amount, date, account, reference or note, with
-    a reason: at once with lead.change_payment, else as an edit that waits for
-    approval (apps.lead.payment_edits). Void (reason) still takes a payment out.
+    POST {id}/edit/ requests a correction to the amount, date, account,
+    reference or note. A different user must approve it (apps.lead.payment_edits).
+    Void (reason) still takes a payment out.
 
     DELETE removes one for good, with a reason (body or ?reason=): its receipt
     and online payment go too, and the enrollment's history gets a
@@ -2117,7 +2117,7 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
             return [IsAuthenticated(), needs('lead.change_payment')()]
         if self.action == 'create':
             return [IsAuthenticated(), IsStaffOrHasPermission()]
-        # edit: lead.change_payment edits, lead.add_paymentchange asks (checked in payment_edits).
+        # Correction request: lead.change_payment (checked in payment_edits).
         return [IsAuthenticated()]
 
     @action(detail=True, methods=['post'])
