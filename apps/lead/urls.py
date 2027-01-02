@@ -16,7 +16,7 @@ from apps.lead.views import (
     LeadCallViewSet, LeadActivityViewSet, FollowUpViewSet, LeadDocumentViewSet, VoiceNoteViewSet,
     NotificationViewSet, EmailTemplateViewSet, SectorViewSet, LeadContactViewSet,
     GlobalFollowUpViewSet, GlobalEnrollmentViewSet, GlobalPaymentViewSet,
-    GlobalCallViewSet,
+    GlobalCallViewSet, PaymentChangeViewSet,
 )
 
 from apps.lead.counselling_views import CounsellingSessionViewSet, PhysicalCounsellingViewSet
@@ -50,6 +50,7 @@ router.register(r'leads', LeadViewSet)
 router.register(r'followups', GlobalFollowUpViewSet)
 router.register(r'enrollments', GlobalEnrollmentViewSet)
 router.register(r'payments', GlobalPaymentViewSet)
+router.register(r'payment-changes', PaymentChangeViewSet, basename='payment-change')
 router.register(r'calls', GlobalCallViewSet)
 router.register(r'teams-licences', TeamsLicenceViewSet, basename='teams-licence')
 router.register(r'teams-accounts', TeamsAccountViewSet, basename='teams-account')

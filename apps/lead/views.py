@@ -24,7 +24,7 @@ from apps.lead.students import student_q, wants_students
 from apps.lead.models import (
     LearningMode, Institution, Province, City, LeadSource, Campaign, LeadStatus, LeadPriority,
     LeadTag, Lead, LeadCourseInterest, Enrollment, Payment, EnrollmentHistory,
-    Adjustment, ReminderLog, TeamsLicence,
+    Adjustment, ReminderLog, TeamsLicence, PaymentChangeRequest,
     LeadCall, LeadActivity, LeadChange, FollowUp, LeadDocument, Notification, VoiceNote,
     PaymentAccount, EnquiryStageChange, EmailTemplate, LeadAction, LeadSheetRow, Sector, LeadContact,
     Expense, Training, Visit, JoinType,
@@ -1398,10 +1398,12 @@ class GlobalPaymentViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
     ordering = ['-payment_date']
 
     def get_queryset(self):
-        return payment_changes.with_pending_change(
-            Payment.objects.select_related(
-                'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
-            ).prefetch_related('invoices')
+        return payment_changes.prefetch_changes(
+            payment_changes.with_pending_change(
+                Payment.objects.select_related(
+                    'enrollment', 'enrollment__lead', 'enrollment__course', 'received_by', 'account',
+                ).prefetch_related('invoices')
+            )
         )
 
     def get_permissions(self):
@@ -2065,10 +2067,12 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
         return enrollments.filter(lead_id=self.kwargs['lead_pk'], pk=self.kwargs['enrollment_pk'])
 
     def get_queryset(self):
-        return payment_changes.with_pending_change(
-            Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
-                'received_by', 'voided_by', 'account',
-            ).prefetch_related('invoices')
+        return payment_changes.prefetch_changes(
+            payment_changes.with_pending_change(
+                Payment.objects.filter(enrollment__in=self._enrollments()).select_related(
+                    'received_by', 'voided_by', 'account',
+                ).prefetch_related('invoices')
+            )
         )
 
     @transaction.atomic
@@ -2165,6 +2169,55 @@ class PaymentViewSet(ReadRights, viewsets.ModelViewSet):
             self.get_object(), reason=reason, actor=request.user, **data,
         )
         return Response(PaymentChangeRequestSerializer(change).data, status=status.HTTP_201_CREATED)
+
+
+class PaymentChangeViewSet(ReadRights, viewsets.ReadOnlyModelViewSet):
+    """Payment correction requests: GET lists them (?status=pending), POST
+    {id}/approve/, {id}/reject/ (with a reason) decide one, and {id}/withdraw/
+    lets the requester take a waiting one back.
+
+    Seeing the inbox and deciding need lead.approve_paymentchangerequest; the
+    requester can never decide their own request (apps.lead.payment_changes).
+    """
+
+    read_perm = 'lead.approve_paymentchangerequest'
+    serializer_class = PaymentChangeRequestSerializer
+    pagination_class = CustomPagination
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_fields = ['status', 'payment', 'enrollment']
+    ordering_fields = ['created_at', 'decided_at']
+    ordering = ['-created_at', '-id']
+    http_method_names = ['get', 'post', 'head', 'options']
+
+    def get_queryset(self):
+        return PaymentChangeRequest.objects.select_related(
+            'enrollment', 'enrollment__lead', 'enrollment__student', 'enrollment__course',
+            'payment', 'requested_by', 'decided_by',
+        ).order_by('-created_at', '-id')
+
+    def get_permissions(self):
+        if self.action in ('approve', 'reject'):
+            return [IsAuthenticated(), needs('lead.approve_paymentchangerequest')()]
+        return [IsAuthenticated()]
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        change = payment_changes.approve(self.get_object(), actor=request.user)
+        return Response(self.get_serializer(change).data)
+
+    @action(detail=True, methods=['post'])
+    def reject(self, request, pk=None):
+        body = ReasonSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        change = payment_changes.reject(
+            self.get_object(), reason=body.validated_data['reason'], actor=request.user,
+        )
+        return Response(self.get_serializer(change).data)
+
+    @action(detail=True, methods=['post'])
+    def withdraw(self, request, pk=None):
+        change = payment_changes.withdraw(self.get_object(), actor=request.user)
+        return Response(self.get_serializer(change).data)
 
 
 class AdjustmentViewSet(ReadRights, 

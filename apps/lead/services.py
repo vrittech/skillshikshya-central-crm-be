@@ -1126,6 +1126,10 @@ def void_payment(payment, *, reason, user):
 
     for receipt in payment.invoices.filter(status='active'):
         cancel_invoice(receipt, reason=f'Payment voided: {reason}', user=user)
+    # A waiting correction can't apply to a voided payment any more.
+    from apps.lead.payment_changes import outdate_waiting_for_payment
+
+    outdate_waiting_for_payment(payment.id)
     return payment
 
 

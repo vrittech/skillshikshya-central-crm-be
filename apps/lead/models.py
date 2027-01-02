@@ -1262,6 +1262,8 @@ class EnrollmentHistory(models.Model):
         REFUND = 'refund', 'Refund'
         WRITE_OFF = 'write_off', 'Write-off'
         VOID_PAYMENT = 'void_payment', 'Void payment'
+        # An approved payment correction request (apps.lead.payment_changes).
+        CORRECT_PAYMENT = 'correct_payment', 'Payment corrected'
         # A payment removed for good (apps.lead.hard_delete.delete_payment).
         DELETE_PAYMENT = 'delete_payment', 'Payment deleted'
         CANCEL_INVOICE = 'cancel_invoice', 'Cancel invoice'

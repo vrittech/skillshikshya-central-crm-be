@@ -192,6 +192,10 @@ def delete_payment(payment, *, reason, user):
         'receipts': receipt_numbers,
         'balance': str(balance_before),
     }
+    # A waiting correction can't apply to a deleted payment any more.
+    from apps.lead.payment_changes import outdate_waiting_for_payment
+
+    outdate_waiting_for_payment(payment.id)
     Payment._base_manager.filter(pk=payment.pk).delete()
     EnrollmentHistory.record(
         enrollment=enrollment,

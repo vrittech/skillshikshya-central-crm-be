@@ -710,6 +710,9 @@ class PaymentSerializer(serializers.ModelSerializer):
     )
     account_name = serializers.CharField(read_only=True)
     pending_change = serializers.SerializerMethodField()
+    pending_change_by = serializers.SerializerMethodField()
+    latest_correction = serializers.SerializerMethodField()
+    my_rejected_change = serializers.SerializerMethodField()
     # Record payment can give more discount at the same time, with a reason:
     # a discount money entry added just before the payment (needs lead.add_adjustment).
     discount = serializers.DecimalField(
@@ -725,6 +728,22 @@ class PaymentSerializer(serializers.ModelSerializer):
 
         # Annotated by the list view, so listing payments stays a fixed number of queries.
         return pending_change_of(payment)
+
+    def get_pending_change_by(self, payment):
+        from apps.lead.payment_changes import pending_change_by_of
+
+        return pending_change_by_of(payment)
+
+    def get_latest_correction(self, payment):
+        from apps.lead.payment_changes import latest_correction_of
+
+        return latest_correction_of(payment)
+
+    def get_my_rejected_change(self, payment):
+        from apps.lead.payment_changes import my_rejected_change_of
+
+        request = self.context.get('request')
+        return my_rejected_change_of(payment, getattr(request, 'user', None))
 
     class Meta:
         model = Payment
@@ -809,11 +828,24 @@ class PaymentChangeRequestSerializer(serializers.ModelSerializer):
     requested_by_name = serializers.CharField(source='requested_by.name', read_only=True, default=None)
     decided_by_name = serializers.CharField(source='decided_by.name', read_only=True, default=None)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
+    lead = serializers.IntegerField(source='enrollment.lead_id', read_only=True)
+    lead_name = serializers.CharField(source='enrollment.lead.display_name', read_only=True)
+    student_name = serializers.CharField(
+        source='enrollment.student.full_name', read_only=True, default=None,
+    )
+    course_name = serializers.CharField(source='enrollment.course.name', read_only=True)
+    payment_status = serializers.SerializerMethodField()
+
+    def get_payment_status(self, change):
+        if change.payment_id and change.payment is not None:
+            return change.payment.status
+        return (change.snapshot or {}).get('status')
 
     class Meta:
         model = PaymentChangeRequest
         fields = [
-            'id', 'enrollment', 'payment', 'changes', 'snapshot', 'reason',
+            'id', 'enrollment', 'payment', 'lead', 'lead_name', 'student_name', 'course_name',
+            'payment_status', 'changes', 'snapshot', 'reason',
             'status', 'status_display',
             'requested_by', 'requested_by_name', 'decided_by', 'decided_by_name',
             'decided_at', 'reject_reason', 'created_at',
@@ -1803,6 +1835,9 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
     received_by_name = serializers.CharField(source='received_by.name', read_only=True)
     receipt_number = serializers.SerializerMethodField()
     pending_change = serializers.SerializerMethodField()
+    pending_change_by = serializers.SerializerMethodField()
+    latest_correction = serializers.SerializerMethodField()
+    my_rejected_change = serializers.SerializerMethodField()
 
     def get_receipt_number(self, payment):
         return active_receipt_number(payment)
@@ -1811,6 +1846,22 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
         from apps.lead.payment_changes import pending_change_of
 
         return pending_change_of(payment)
+
+    def get_pending_change_by(self, payment):
+        from apps.lead.payment_changes import pending_change_by_of
+
+        return pending_change_by_of(payment)
+
+    def get_latest_correction(self, payment):
+        from apps.lead.payment_changes import latest_correction_of
+
+        return latest_correction_of(payment)
+
+    def get_my_rejected_change(self, payment):
+        from apps.lead.payment_changes import my_rejected_change_of
+
+        request = self.context.get('request')
+        return my_rejected_change_of(payment, getattr(request, 'user', None))
 
     class Meta:
         model = Payment
@@ -1822,7 +1873,8 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'account', 'account_name', 'payment_method', 'transaction_reference',
             'notes', 'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
-            'receipt_number', 'pending_change',
+            'receipt_number', 'pending_change', 'pending_change_by',
+            'latest_correction', 'my_rejected_change',
         ]
         read_only_fields = fields
 
