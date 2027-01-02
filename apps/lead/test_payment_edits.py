@@ -153,7 +153,7 @@ class PaymentEditTests(FlowBase):
                 transaction_reference='TX-1', reason='Typed 5000, paid 6000',
             )
         # Those who can decide hear of it, and nobody else.
-        told = Notification.objects.filter(title='Payment edit to approve').values_list('recipient', flat=True)
+        told = Notification.objects.filter(title='Payment correction to approve').values_list('recipient', flat=True)
         self.assertEqual(set(told), {self.approver.pk, self.manager.pk, self.admin.pk})
         self._as(self.approver)
         listed = self.client.get(LIST, {'status': 'pending', 'lead': self.enrollment.lead_id})
@@ -181,7 +181,7 @@ class PaymentEditTests(FlowBase):
         # The note didn't change, so the row doesn't name it.
         self.assertEqual(set(row.before), set(row.after))
         self.assertNotIn('notes', row.before)
-        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment edit approved').exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment correction approved').exists())
 
     def test_a_reference_or_note_alone_keeps_the_receipt(self):
         receipt = self.receipts()
@@ -212,7 +212,7 @@ class PaymentEditTests(FlowBase):
         with self.captureOnCommitCallbacks(execute=True):
             rejected = self._ok(self.decide(self.approver, change, 'reject', reason='Bank shows 5000'))
         self.assertEqual((rejected['status'], rejected['reject_reason']), ('rejected', 'Bank shows 5000'))
-        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment edit rejected').exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.asker, title='Payment correction rejected').exists())
         self.assertEqual(self.amount(), Decimal('5000'))
         self.assertEqual(self.decide(self.approver, change).status_code, 400)
 
@@ -364,6 +364,11 @@ class PaymentEditTests(FlowBase):
         for action in ('approve', 'reject'):
             self.assertEqual(self.client.post(f'{LIST}{change}/{action}/').status_code, 404)
         self.assertEqual(PaymentChange._base_manager.get(pk=change).status, 'pending')
+
+    def test_the_payments_list_carries_the_note_for_the_dialog(self):
+        Payment.objects.filter(pk=self.payment.pk).update(notes='Paid by his father')
+        row = self._ok(self.client.get('/api/payments/'))['results'][0]
+        self.assertEqual(row['notes'], 'Paid by his father')
 
     def test_the_inbox_and_the_payments_list_run_a_fixed_number_of_queries(self):
         def waiting_edit():

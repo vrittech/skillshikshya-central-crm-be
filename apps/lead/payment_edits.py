@@ -152,7 +152,7 @@ def _is_online(payment):
 def check(payment, after):
     """Refuse an edit that can't be made to the payment as it is now."""
     if payment.status not in EDITABLE:
-        raise ValidationError(f'A {payment.get_status_display().lower()} payment can’t be edited.')
+        raise ValidationError(f'A {payment.get_status_display().lower()} payment can’t be corrected.')
     if _is_online(payment) and ({'amount', 'account'} & set(after)):
         raise ValidationError('This payment was made online (Fonepay): its amount and account can’t change.')
     if 'account' in after:
@@ -193,7 +193,7 @@ def _lock(payment_id):
 def ask(payment, *, data, reason, actor):
     """Ask for an edit of the payment. It waits until someone else approves it."""
     if not can(actor, ASK):
-        raise PermissionDenied('You can’t ask for a payment edit.')
+        raise PermissionDenied('You can’t ask for a payment correction.')
     payment = _lock(payment.pk)
     if payment is None:
         raise NotFound()
@@ -201,7 +201,7 @@ def ask(payment, *, data, reason, actor):
     if not after:
         raise ValidationError('Nothing changed. Change a value first.')
     if PaymentChange._base_manager.filter(payment=payment, status=Status.PENDING).exists():
-        raise ValidationError('An edit of this payment is already waiting. Approve or reject it first.')
+        raise ValidationError('A correction of this payment is already waiting. It has to be decided or withdrawn first.')
     check(payment, after)
     change = PaymentChange.objects.create(
         enrollment=payment.enrollment, payment=payment, before=before, after=after,
@@ -253,23 +253,23 @@ def _new_receipt(payment, *, reason, actor):
     from apps.lead.services import _make_receipt
 
     for receipt in payment.invoices.filter(status='active'):
-        cancel_invoice(receipt, reason=f'Payment edited: {reason}', user=actor)
+        cancel_invoice(receipt, reason=f'Payment corrected: {reason}', user=actor)
     invoice_again(_make_receipt(payment, user=actor), user=actor)
 
 
 def _pending(change):
     change = PaymentChange._base_manager.select_for_update().get(pk=change.pk)
     if change.status != Status.PENDING:
-        raise ValidationError(f'This edit was already {change.get_status_display().lower()}.')
+        raise ValidationError(f'This correction was already {change.get_status_display().lower()}.')
     return change
 
 
 def _check_can_decide(change, actor):
     if not can_approve(actor):
-        raise PermissionDenied('You can’t approve or reject payment edits.')
+        raise PermissionDenied('You can’t approve or reject payment corrections.')
     # Compares people, not rights: the super admin has every right.
     if _is_own(change, actor):
-        raise PermissionDenied('You can’t approve or reject your own edit. Someone else has to.')
+        raise PermissionDenied('You can’t approve or reject your own correction. Someone else has to.')
 
 
 def _is_outdated(change, payment):
@@ -291,7 +291,7 @@ def approve(change, *, actor):
     change = _approve_or_outdate(change, actor)
     # Raised out here, after the transaction: inside, it would undo the new status too.
     if change.status == Status.OUTDATED:
-        raise ValidationError('The payment changed since this was asked, so this edit is outdated. Ask again.')
+        raise ValidationError('The payment changed since this was asked, so this correction is outdated. Ask again.')
     return change
 
 
@@ -327,7 +327,7 @@ def reject(change, *, reason, actor):
 def cancel(change, *, actor):
     change = _pending(change)
     if not _is_own(change, actor):
-        raise PermissionDenied('Only the person who asked can cancel this edit.')
+        raise PermissionDenied('Only the person who asked can withdraw this correction.')
     change.status = Status.CANCELLED
     change.decided_by = actor
     change.decided_at = timezone.now()
@@ -369,8 +369,8 @@ def _notify_approvers(change):
         Notification._base_manager.create(
             workspace_id=_workspace_id(change),
             recipient=user,
-            title='Payment edit to approve',
-            message=f'{who} asked to edit a payment of {lead.display_name}: '
+            title='Payment correction to approve',
+            message=f'{who} asked to correct a payment of {lead.display_name}: '
                     f'{"; ".join(summary(change.before, change.after))}. Reason: {change.reason}',
             link=_link(change),
         )
@@ -384,13 +384,13 @@ def _notify_requester(change):
         return
     lead = change.enrollment.lead
     decided = 'approved and applied' if change.status == Status.APPROVED else 'rejected'
-    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your edit of a payment of {lead.display_name}.'
+    message = f'{change.decided_by.name if change.decided_by else "Someone"} {decided} your correction of a payment of {lead.display_name}.'
     if change.reject_reason:
         message += f' Reason: {change.reject_reason}'
     Notification._base_manager.create(
         workspace_id=_workspace_id(change),
         recipient=change.requested_by,
-        title=f'Payment edit {"approved" if change.status == Status.APPROVED else "rejected"}',
+        title=f'Payment correction {"approved" if change.status == Status.APPROVED else "rejected"}',
         message=message,
         link=_link(change),
     )
@@ -415,7 +415,7 @@ class EditPaymentSerializer(serializers.Serializer):
 
     def validate_reason(self, value):
         if not value.strip():
-            raise serializers.ValidationError('Say why the payment is edited.')
+            raise serializers.ValidationError('Say why the payment needs correcting.')
         return value.strip()
 
 

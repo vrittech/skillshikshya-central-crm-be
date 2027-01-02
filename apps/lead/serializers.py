@@ -1795,7 +1795,7 @@ class GlobalPaymentSerializer(serializers.ModelSerializer):
             'lead', 'lead_name',
             'course_name',
             'amount', 'payment_date',
-            'account', 'account_name', 'payment_method', 'transaction_reference',
+            'account', 'account_name', 'payment_method', 'transaction_reference', 'notes',
             'status', 'void_reason', 'voided_at',
             'received_by', 'received_by_name',
             'receipt_number', 'pending_change', 'edit_count',

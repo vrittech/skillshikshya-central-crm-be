@@ -147,7 +147,7 @@ TITLES = {
     'course.batch': 'Shifts',
     'lead.adjustment': 'Money entries',
     'lead.mentorpayment': 'Mentor payments (batches)',
-    'lead.paymentchange': 'Payment edits',
+    'lead.paymentchange': 'Payment corrections',
     'lead.refundcase': 'Refund cases',
     'otj.otjbatch': 'OTJ batches',
     'otj.otjmember': 'OTJ members',
@@ -202,9 +202,9 @@ LABELS = {
     'lead.delete_refundcase': ('Delete', 'Delete a case that wasn’t approved.'),
     'lead.decide_refundcase': ('Approve or reject', 'Approve a case with the amount refunded (it adds a refund to '
                                'the enrollment), or reject it, each with a reason.'),
-    'lead.add_paymentchange': ('Ask for an edit', 'Ask to change a payment’s amount, date, account, reference or '
+    'lead.add_paymentchange': ('Ask for a correction', 'Ask to change a payment’s amount, date, account, reference or '
                                'note. It is applied when someone else approves it.'),
-    'lead.approve_paymentchangerequest': ('Approve or reject', 'See every payment edit that waits, and approve or '
+    'lead.approve_paymentchangerequest': ('Approve or reject', 'See every payment correction that waits, and approve or '
                                           'reject it. Nobody decides their own, not even the super admin.'),
     'lead.view_mentorpayment': ('See', 'What each course batch’s mentors are paid, and the monthly totals.'),
     'lead.change_mentorpayment': ('Edit', 'Change a payment and mark payments paid.'),
