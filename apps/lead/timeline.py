@@ -302,7 +302,7 @@ VISIT_TITLES = {b2b_history.REMOVED: 'Visit removed', 'edited': 'Visit edited'}
 TRAINING_TITLES = {
     b2b_history.ADDED: 'Training added', b2b_history.REMOVED: 'Training removed', 'edited': 'Training edited',
 }
-PAYMENT_TITLES = {b2b_history.REMOVED: 'Payment removed', 'edited': 'Payment edited'}
+PAYMENT_TITLES = {b2b_history.REMOVED: 'Payment removed', 'edited': 'Payment corrected'}
 EXPENSE_TITLES = {b2b_history.REMOVED: 'Expense removed', 'edited': 'Expense edited'}
 B2B_CHANGES = {
     LeadChange.Field.VISIT: ('visit', VISIT_TITLES, set(b2b_history.VISIT_FIELDS.values())),

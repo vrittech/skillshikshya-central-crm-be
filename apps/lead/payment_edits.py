@@ -16,7 +16,7 @@ can't drop below what was refunded.
 
 When a successful payment's amount, date, account or reference changes, its
 receipt is cancelled and a new one (new number) is made and emailed, as with
-"New receipt". The enrollment's history gets a "Payment edited" row.
+"New receipt". The enrollment's history gets a "Payment corrected" row.
 """
 from decimal import Decimal
 
@@ -241,7 +241,7 @@ def _new_receipt(payment, *, reason, actor):
     from apps.lead.services import _make_receipt
 
     for receipt in payment.invoices.filter(status='active'):
-        cancel_invoice(receipt, reason=f'Payment edited: {reason}', user=actor)
+        cancel_invoice(receipt, reason=f'Payment corrected: {reason}', user=actor)
     invoice_again(_make_receipt(payment, user=actor), user=actor)
 
 
@@ -495,12 +495,13 @@ class PaymentChangeViewSet(ReadRights, mixins.ListModelMixin, mixins.RetrieveMod
             'payment__enrollment__lead', 'payment__enrollment__course', 'requested_by', 'decided_by',
         )
 
-    def list(self, request, *args, **kwargs):
-        # The whole inbox is for approvers. Others may list their own, or one record's.
-        narrowed = any(request.query_params.get(key) for key in ('mine', 'payment', 'enrollment', 'lead'))
-        if not narrowed and not can_approve(request.user):
-            raise PermissionDenied('You can’t see the payment corrections inbox.')
-        return super().list(request, *args, **kwargs)
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        # The whole inbox is for approvers. Others see only their own, or one record's.
+        narrowed = any(self.request.query_params.get(key) for key in ('mine', 'payment', 'enrollment', 'lead'))
+        if self.action == 'list' and not narrowed and not can_approve(self.request.user):
+            queryset = queryset.filter(requested_by=self.request.user)
+        return queryset
 
     def _reply(self, change):
         change = self.get_queryset().get(pk=change.pk)

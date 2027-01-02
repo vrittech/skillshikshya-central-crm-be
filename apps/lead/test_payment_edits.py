@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.account.models import User
 from apps.course.test_flow_batches import FlowBase
@@ -13,6 +14,7 @@ from apps.global_config.testing import give_rights
 from apps.invoices.models import Invoice
 from apps.lead.models import EnrollmentHistory, Notification, Payment, PaymentAccount, PaymentChange
 from apps.lead.services import void_payment
+from apps.workspace.models import Workspace
 from apps.workspace.context import default_workspace_id
 
 SEE = ('lead.view_lead', 'lead.view_enrollment', 'lead.view_payment')
@@ -198,10 +200,11 @@ class PaymentEditTests(FlowBase):
     def test_the_inbox_needs_the_approve_right(self):
         self._as(self.asker)
         self.edit(202, amount='7000', reason='Wrong amount')
-        self.assertEqual(self.client.get('/api/payment-changes/', {'status': 'pending'}).status_code, 403)
-        self.assertEqual(self.client.get('/api/payment-changes/', {'mine': 'true'}).status_code, 200)
+        url, waiting = '/api/payment-changes/', {'status': 'pending'}
+        self._as(self._person('Viewer', 'lead.view_payment'))
+        self.assertEqual(self.client.get(url, waiting).data['count'], 0)
         self._as(self._person('Manager', 'lead.approve_paymentchangerequest'))
-        self.assertEqual(self.client.get('/api/payment-changes/', {'status': 'pending'}).status_code, 200)
+        self.assertEqual(self.client.get(url, waiting).data['count'], 1)
 
     def test_rejecting_needs_a_reason(self):
         self._as(self.asker)
@@ -235,3 +238,16 @@ class PaymentEditTests(FlowBase):
         with self.assertNumQueries(expected):
             response = self.client.get(url)
         self.assertEqual(len(response.data['results']), 4)
+
+    def test_a_request_from_another_workspace_is_not_found(self):
+        self._as(self.asker)
+        change = self.edit(202, amount='7000', reason='Wrong amount')['change']['id']
+        self.approver.workspaces.add(Workspace.objects.get(slug='masterclass'))
+        self.client.force_authenticate(None)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {AccessToken.for_user(self.approver)}', HTTP_X_WORKSPACE='masterclass',
+        )
+        for action in ('approve', 'reject'):
+            response = self.client.post(f'/api/payment-changes/{change}/{action}/', {'reason': 'No'})
+            self.assertEqual(response.status_code, 404, response.data)
+        self.assertEqual(PaymentChange._base_manager.get(pk=change).status, 'pending')
